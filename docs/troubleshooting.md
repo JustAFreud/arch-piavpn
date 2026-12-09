@@ -139,3 +139,9 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
 - The image is a test build (`make test-image`), which trusts the test suite's keys instead of
   PIA's. Never run it for real: use the published image (`ghcr.io/justafreud/arch-piavpn`) or
   `make image`.
+
+### "ignoring the state file; it is rebuilt as piavpn runs"
+- `/state/state.json` could not be read (damaged, for example after the disk filled up). It
+  holds only what can be fetched again, so piavpn carries on: it logs in to PIA again and, with
+  port forwarding, gets a new port. Nothing needs doing unless it repeats, in which case check
+  free space on the Docker host.

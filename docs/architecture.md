@@ -59,7 +59,8 @@ STOPPED: on request (control API).    CONFIG_ERROR: set by the core; the supervi
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
 3. The next region in `PIA_REGIONS` order that is online with port forwarding, and a random
    WireGuard server in it.
-4. A token (cached, renewed on a 401), and a new WireGuard key, kept in memory only.
+4. A token (reused for 20 hours, also across restarts, and renewed on a 401), and a new
+   WireGuard key, kept in memory only.
 5. The server's address is added to the bootstrap set, and addKey is called (PIA's pinned CA).
 6. `wg0` is created if missing and configured; the firewall opens to that endpoint only, and
    the bootstrap set is emptied.
@@ -76,6 +77,21 @@ never gets there. A reconnect tries the same region first.
 
 **Status:** every change is written to `/run/piavpn/status.json`, which `piavpn status` prints
 and `piavpn health` reads.
+
+## What piavpn remembers (`/state`)
+
+The `/state` volume survives restarts and upgrades. It holds:
+
+- `serverlist`: the signed server list exactly as PIA sent it, verified again when read;
+- `state.json` (`internal/state`, mode 0600, written atomically, with a schema version):
+  - the PIA token, with a hash of the username it belongs to, so a changed username never
+    reuses it;
+  - the addresses PIA's API names resolved to. When the DoH servers cannot be reached, these
+    are used for up to 30 days; TLS still checks the names, so an old address can only fail;
+  - the forwarded port's lease (added with port forwarding).
+
+It never holds the PIA username or password, or the WireGuard private key. A file from another
+schema version, or a damaged one, is ignored and replaced: everything in it can be fetched again.
 
 ## The kill switch: two independent layers
 

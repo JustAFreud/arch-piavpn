@@ -3,6 +3,8 @@ package pia
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 )
 
 // TokenURL issues login tokens for the WireGuard API.
@@ -93,17 +96,20 @@ type TokenSource struct {
 	HTTP               *http.Client
 	URL                string // TokenURL, or a test server
 	Username, Password config.Secret
+	State              *state.Store     // keeps the token across restarts; nil: memory only
 	Now                func() time.Time // for tests; nil means time.Now
 
 	mu      sync.Mutex
 	token   config.Secret
 	fetched time.Time
+	loaded  bool // the saved token was looked at
 }
 
 // Token returns a valid token, requesting one if needed.
 func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.loadSaved()
 	now := s.now()
 	// A clock that jumped backwards also means "renew".
 	if age := now.Sub(s.fetched); s.token.IsSet() && age >= 0 && age < tokenRefreshAfter {
@@ -114,6 +120,7 @@ func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
 		return config.Secret{}, err
 	}
 	s.token, s.fetched = t, now
+	s.save(state.Token{Value: t, Fetched: now, Account: s.account()})
 	return t, nil
 }
 
@@ -121,7 +128,35 @@ func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
 func (s *TokenSource) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.loaded = true // never fall back to the saved one
 	s.token = config.Secret{}
+	s.save(state.Token{})
+}
+
+// loadSaved takes the saved token, once, if it belongs to this account.
+func (s *TokenSource) loadSaved() {
+	if s.loaded || s.State == nil {
+		return
+	}
+	s.loaded = true
+	st, err := s.State.Load()
+	if err == nil && st.Token.Value.IsSet() && st.Token.Account == s.account() {
+		s.token, s.fetched = st.Token.Value, st.Token.Fetched
+	}
+}
+
+// save keeps t in the state file. Failing to is not an error for the
+// caller: the token is still good, and the next restart logs in again.
+func (s *TokenSource) save(t state.Token) {
+	if s.State != nil {
+		_ = s.State.Update(func(st *state.State) { st.Token = t })
+	}
+}
+
+// account identifies the username without storing it.
+func (s *TokenSource) account() string {
+	sum := sha256.Sum256([]byte(s.Username.Value()))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (s *TokenSource) now() time.Time {
