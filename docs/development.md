@@ -106,7 +106,8 @@ Run `make help` for the full list. The most used ones:
   public, like PIA's addresses); the fake sits at `203.0.113.10`.
 - Knobs, as extra `KEY=VALUE` arguments to `stack_init`: `FAKEPIA_REGIONS`,
   `FAKEPIA_FAIL_REGIONS` (addKey answers 503 there), `FAKEPIA_PASS` (a different password
-  means bad credentials).
+  means bad credentials). At runtime, `docker exec <fakepia container> fakepia fail uk,nl`
+  changes the failing regions (`""` for none), to break PIA after the tunnel is up.
 
 The same fake runs in-process in unit tests (`fakepia.New(t)`), with more failure switches.
 

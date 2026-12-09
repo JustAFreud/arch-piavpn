@@ -43,19 +43,6 @@ through_tunnel() {
     -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" get http://10.13.128.1/ 2>&1 | tr -d '\n'
 }
 
-# wait_new_tunnel OLD_IP: wait for a connection with a new key (the fake hands
-# out a new tunnel address for each key).
-wait_new_tunnel() {
-  local deadline=$((SECONDS + 90))
-  until [[ "$(vpn_status state)" == CONNECTED && "$(vpn_status "tunnel ip")" != "$1" ]]; do
-    if (( SECONDS >= deadline )); then
-      fail "no new connection within 90 s (state '$(vpn_status state)', last error '$(vpn_status "last error")')"
-      return 1
-    fi
-    sleep 1
-  done
-}
-
 healthy() { docker exec "$(vpn)" piavpn health 2>&1 && echo healthy; }
 
 echo "==> connect"
@@ -74,6 +61,8 @@ if wait_new_tunnel "$tunnel_ip"; then
   pass "recreated and reconnected"
   tunnel_ip="$(vpn_status "tunnel ip")"
   expect "traffic goes through the new tunnel" "$(through_tunnel)" "$tunnel_ip"
+else
+  fail "not reconnected after wg0 was deleted"
 fi
 
 echo "==> core killed"
