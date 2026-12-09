@@ -94,3 +94,10 @@ Run `make help` for the full list. The most used ones:
 4. Add a valid case to `TestLoadValidSettings`, an error case to `TestLoadErrors`, and, if it takes
    free text, a parameter to `FuzzLoad` with an invariant in `checkInvariants`.
 5. Document it in the README configuration table.
+
+## Security changes and the threat model
+
+A change that adds a risk, or a protection, updates the table in `docs/security.md` and links
+the tests that prove the protection. `make threat-check` (part of `make check` and CI) fails if a
+threat has no test, or if a linked test was renamed or removed. A protection delivered by a later
+milestone is linked as `planned:M<n>` and replaced by real tests when that milestone lands.
