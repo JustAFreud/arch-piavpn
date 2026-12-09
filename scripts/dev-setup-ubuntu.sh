@@ -82,7 +82,9 @@ check_platform() {
     *) warn "tested on Ubuntu 26.04 and 24.04; found ${VERSION_ID:-unknown}, continuing anyway" ;;
   esac
   [[ "$EUID" -ne 0 ]] || die "run as your normal user, not root (sudo is used where needed)"
-  sudo -v || die "this user needs sudo rights"
+  # "sudo true", not "sudo -v": -v demands a password whenever any matching
+  # sudoers rule requires one, even if a NOPASSWD rule also matches.
+  sudo true || die "this user needs sudo rights"
 }
 
 install_apt_packages() {
