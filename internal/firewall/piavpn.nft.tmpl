@@ -1,0 +1,121 @@
+# piavpn kill switch, rendered by internal/firewall and applied atomically
+# with "nft -f -". Every base chain drops by default; each accept below is a
+# deliberate exception. IPv6 is never allowed: the tunnel is IPv4 only.
+#
+# Socket marks (only processes with NET_ADMIN or NET_RAW can set them, and
+# the qBittorrent container has neither):
+#   0xca6c  WireGuard's own UDP, to the endpoint only
+#   0x5150  piavpn's bootstrap calls while the tunnel is down
+#   0x5153  piavpn's DNS forwarder upstream traffic
+#   0x1     connections opened from the LAN to the WebUI (connection mark)
+
+# Replace only our own table, in one transaction. Docker's DNS rules live in
+# other tables of this namespace and must survive ("flush ruleset" would not).
+table inet piavpn
+delete table inet piavpn
+
+table inet piavpn {
+	# The WireGuard endpoint (address . port): the only UDP allowed out of eth0.
+	set wg_ep {
+		type ipv4_addr . inet_service
+{{- if .WGEndpoint.IsValid}}
+		elements = { {{.WGEndpoint.Addr}} . {{.WGEndpoint.Port}} }
+{{- end}}
+	}
+
+	# PIA API and DNS-over-HTTPS addresses piavpn may reach while the tunnel is down.
+	set boot_dst {
+		type ipv4_addr
+{{- if .BootstrapIPs}}
+		elements = { {{join .BootstrapIPs}} }
+{{- end}}
+	}
+
+	# TCP ports the LAN may connect to: the WebUI and any extra inbound ports.
+	set inbound {
+		type inet_service
+{{- if .InboundPorts}}
+		elements = { {{join .InboundPorts}} }
+{{- end}}
+	}
+
+	# LAN networks allowed to reach those ports (only used when configured).
+	set webui_src {
+		type ipv4_addr
+		flags interval
+{{- if .WebUISources}}
+		elements = { {{join .WebUISources}} }
+{{- end}}
+	}
+
+	# The PIA forwarded port, reachable through the tunnel.
+	set fwd_port {
+		type inet_service
+{{- if .ForwardedPort}}
+		elements = { {{.ForwardedPort}} }
+{{- end}}
+	}
+
+	counter blocked_egress {}
+	counter blocked_ingress {}
+
+	chain prerouting {
+		type filter hook prerouting priority mangle; policy accept;
+		# Mark connections opened from the LAN to an inbound port, so their
+		# replies are routed back out of eth0 instead of into the tunnel.
+		iifname "eth0" tcp dport @inbound ct state new ct mark set 0x1
+		# Give packets their connection's mark (WebUI and WireGuard flows).
+		meta mark set ct mark
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		meta nfproto ipv6 drop
+		ct state invalid drop
+		ct state established,related accept
+		iifname "eth0" tcp dport @inbound {{if .WebUISources}}ip saddr @webui_src {{end}}accept
+		iifname "wg0" meta l4proto { tcp, udp } th dport @fwd_port accept
+		counter name "blocked_ingress" drop
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+		meta nfproto ipv6 drop
+		ct state invalid drop
+		# DNS queries redirected to the local forwarder (dns_redirect below).
+		# Within this hook the kernel still reports the original interface,
+		# so without this rule the redirected query would be dropped as if it
+		# were leaving through eth0. It now goes to 127.0.0.1 over loopback.
+		ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 ct status dnat accept
+		# Everything inside the tunnel.
+		oifname "wg0" accept
+		# The tunnel itself, to the endpoint only.
+		oifname "eth0" meta mark 0x0000ca6c ip daddr . udp dport @wg_ep accept
+		# Replies to LAN connections to the WebUI.
+		oifname "eth0" ct mark 0x00000001 ct direction reply ct state established accept
+		# piavpn's own HTTPS calls to PIA while the tunnel is down.
+		oifname "eth0" meta mark 0x00005150 ip daddr @boot_dst tcp dport { 443, 1337 } accept
+		# Anything else would leave outside the tunnel: count it and drop it.
+		counter name "blocked_egress" drop
+	}
+
+	chain postrouting {
+		type filter hook postrouting priority mangle; policy accept;
+		# Remember WireGuard's mark on its connection, so replies carry it too.
+		meta mark 0x0000ca6c ct mark set meta mark
+	}
+
+	chain dns_redirect {
+		type nat hook output priority -150; policy accept;
+		# Send every DNS query to piavpn's forwarder, whatever server it was
+		# addressed to; the forwarder's own upstream traffic (0x5153) and
+		# local addresses (Docker's resolver, the forwarder) are left alone.
+		meta mark != 0x00005153 ip daddr != 127.0.0.0/8 meta l4proto { tcp, udp } th dport 53 redirect to :53
+	}
+}
