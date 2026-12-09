@@ -31,6 +31,9 @@ fails if a threat has no test, or if a linked test no longer exists. Links are:
 
 - `go:<package>.<Test>`: a Go test or fuzz target;
 - `hardening:<check>`: a check in `test/hardening/run.sh`, which runs against the live containers;
+- `leak:<state>`: a state of the leak matrix (`test/leak/run.sh`), which puts the running
+  gateway into that state, tries every way out from a container with qBittorrent's privileges,
+  and records everything that leaves on the host side;
 - `ci:<job>`: a CI job in `.github/workflows/ci.yml` that blocks merging;
 - `planned:M<n>`: the milestone that delivers the mitigation and its tests. These are the open
   items; `make threat-check` lists them.
@@ -40,13 +43,13 @@ STRIDE category: **S**poofing, **T**ampering, **R**epudiation, **I**nformation d
 
 | ID | STRIDE | Threat | Mitigation | Tests |
 |---|---|---|---|---|
-| T01 | I | Traffic leaves outside the tunnel while it is down, starting or reconnecting. | Default-drop nftables policy and a routing table that ends in `unreachable`, installed before anything else. | `go:internal/firewall.TestLiveEgressRules`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets`, `go:internal/netcfg.TestLiveRoutingDecisions`, `go:internal/netcfg.TestLiveBindToEth0NeverUsesTheGateway`, `planned:M2` |
-| T02 | I | qBittorrent sends traffic before the kill switch is in place (Docker ignores start order on reboot). | The firewall is the first action of `piavpn run`; qBittorrent waits for the gateway to be healthy. | `go:cmd/piavpn.TestDaemonGoodSetupWaitsForShutdown`, `go:cmd/piavpn.TestDaemonRetriesClosingTheNetwork`, `planned:M2` |
+| T01 | I | Traffic leaves outside the tunnel while it is down, starting or reconnecting. | Default-drop nftables policy and a routing table that ends in `unreachable`, installed before anything else. | `go:internal/firewall.TestLiveEgressRules`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets`, `go:internal/netcfg.TestLiveRoutingDecisions`, `go:internal/netcfg.TestLiveBindToEth0NeverUsesTheGateway`, `leak:no tunnel`, `leak:config error`, `planned:M4` |
+| T02 | I | qBittorrent sends traffic before the kill switch is in place (Docker ignores start order on reboot). | The firewall is the first action of `piavpn run`; qBittorrent waits for the gateway to be healthy. | `go:cmd/piavpn.TestDaemonGoodSetupWaitsForShutdown`, `go:cmd/piavpn.TestDaemonRetriesClosingTheNetwork`, `leak:config error` |
 | T03 | I | Traffic leaks over IPv6, which the tunnel does not carry. | IPv6 disabled in the namespace by sysctls, checked at startup; IPv6 dropped by the firewall. | `go:internal/preflight.TestProblems`, `hardening:vpn: IPv6 disabled`, `go:internal/firewall.TestLiveIPv6Dropped`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets` |
 | T04 | I | DNS queries bypass the tunnel (Docker resolving through the host, hardcoded resolvers). | `dns: [127.0.0.1]` so Docker's resolver forwards only to piavpn; all port-53 traffic redirected to the local forwarder. | `hardening:vpn: dns setting is only the local forwarder`, `hardening:vpn: Docker's resolver forwards only to the local forwarder`, `go:internal/firewall.TestLiveDNSRedirect`, `planned:M7` |
 | T05 | I | PIA credentials exposed through `docker inspect`, process lists or logs. | Credentials only from secret files; environment variables refused without echoing them; the `Secret` type prints `[redacted]` in every format, log and JSON. | `go:internal/config.TestSecretNeverPrints`, `go:internal/config.TestLoadErrors`, `hardening:vpn: no credentials in the environment` |
 | T06 | I | Credentials readable by other users on the host. | Secret files owned by root, mode 0400 (`make secrets`); loose modes are warned about; the container can read only root-owned files. | `go:internal/config.TestLoadWarnings`, `go:internal/config.TestSecretPermissionDeniedExplainsFix` |
-| T07 | T, E | Compromised qBittorrent changes the firewall or routes, or forges socket marks to bypass them. | qBittorrent has no `NET_ADMIN` (needed for both), drops `NET_RAW`, and runs with no-new-privileges. | `hardening:qbittorrent: no NET_ADMIN`, `hardening:qbittorrent: no NET_RAW`, `hardening:qbittorrent: no-new-privileges is on` |
+| T07 | T, E | Compromised qBittorrent changes the firewall or routes, or forges socket marks to bypass them. | qBittorrent has no `NET_ADMIN` (needed for both), drops `NET_RAW`, and runs with no-new-privileges. | `leak:no tunnel`, `hardening:qbittorrent: no NET_ADMIN`, `hardening:qbittorrent: no NET_RAW`, `hardening:qbittorrent: no-new-privileges is on` |
 | T08 | E | A bug in piavpn is used to gain more privilege or reach the host. | Only `NET_ADMIN`, no-new-privileges, Docker's seccomp profile, read-only root filesystem. | `hardening:vpn: effective capabilities are exactly NET_ADMIN`, `hardening:vpn: bounding set is exactly NET_ADMIN`, `hardening:vpn: no-new-privileges is on`, `hardening:vpn: seccomp filter is active`, `hardening:vpn: root filesystem is read-only` |
 | T09 | T | Tampered base image. | Pinned by digest; its cosign signature is verified against Arch Linux's release pipeline before every build. | `ci:image` |
 | T10 | T | Tampered developer or CI tools, or Go modules. | SHA-256 pins for every downloaded tool, checked against official checksums; `go.sum`; dependency review. | `ci:tool-pins`, `ci:dependency-review` |
@@ -56,12 +59,26 @@ STRIDE category: **S**poofing, **T**ampering, **R**epudiation, **I**nformation d
 | T14 | T | Hostile or malformed settings end up in firewall rules, routes or URLs. | Strict validation of every setting with limits; fuzzing checks that anything accepted stays in bounds. | `go:internal/config.FuzzLoad`, `go:internal/config.TestLoadErrors` |
 | T15 | S | A spoofed PIA server list or API endpoint (MITM) steers the tunnel to an attacker. | Server list signature verified with PIA's pinned key; API calls use PIA's pinned CA. | `planned:M3` |
 | T16 | T, D | Hostile PIA responses exploit parser bugs. | Size limits and validation of every field; fuzzing of every parser. | `planned:M3` |
-| T17 | I, E | A LAN client reaches more than the WebUI, or the WebUI is exposed too widely. | Only the WebUI and listed ports are accepted on eth0, optionally from `WEBUI_ALLOWED_CIDRS`; the WebUI is published on a chosen host address. | `hardening:vpn: WebUI published only on the configured address`, `planned:M2` |
+| T17 | I, E | A LAN client reaches more than the WebUI, or the WebUI is exposed too widely. | Only the WebUI and listed ports are accepted on eth0, optionally from `WEBUI_ALLOWED_CIDRS`; the WebUI is published on a chosen host address. | `hardening:vpn: WebUI published only on the configured address`, `leak:no tunnel`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets` |
 | T18 | I | The Docker network overlaps PIA's addresses and misroutes tunnel traffic. | Own subnet outside `10.0.0.0/8`, checked at startup. | `go:internal/preflight.TestProblems` |
 | T19 | E | The operator runs the gateway privileged or without no-new-privileges. | Startup warns about extra capabilities and missing no-new-privileges. | `go:internal/preflight.TestProblems` |
 | T20 | T, D | Something in the namespace abuses the control API (fake reconnects, oversized requests). | Listens on 127.0.0.1 only; optional auth; exact routes, size limits, timeouts and rate limits. | `planned:M6` |
-| T21 | T | The firewall or routing is changed or removed at runtime. | A watchdog compares the live ruleset with the expected one every 30 s and restores it; the live ruleset is also checked against the kill-switch invariants. | `go:internal/firewall.TestLiveTamperIsRepaired`, `go:internal/firewall.TestRepairRestoresATamperedTable`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets`, `go:internal/netcfg.TestLiveTamperIsRepaired`, `go:internal/netcfg.TestEnsureReplacesWrongRules` |
+| T21 | T | The firewall or routing is changed or removed at runtime. | A watchdog compares the live ruleset with the expected one every 30 s and restores it; the live ruleset is also checked against the kill-switch invariants. | `go:internal/firewall.TestLiveTamperIsRepaired`, `go:internal/firewall.TestRepairRestoresATamperedTable`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets`, `go:internal/netcfg.TestLiveTamperIsRepaired`, `go:internal/netcfg.TestEnsureReplacesWrongRules`, `go:internal/netcfg.TestForeignRulesAreRemoved`, `leak:firewall table deleted`, `leak:catch-all routing rule deleted`, `leak:unreachable route deleted` |
 | T22 | D | The gateway exits on an error, leaving qBittorrent without a network. | piavpn never exits on errors: a broken setup is reported and checked again; qBittorrent restarts with the gateway. | `go:cmd/piavpn.TestDaemonBadSetupStaysUpAndRechecks` |
+
+## What each kill-switch layer guarantees on its own
+
+The leak matrix removes each layer in turn and probes from a container with qBittorrent's
+privileges, so these limits are tested, not assumed:
+
+| Layer left | Internet | Docker host and Docker network | Restored by the watchdog |
+|---|---|---|---|
+| Firewall and routing | blocked | only WebUI replies | not needed |
+| Routing only (firewall table deleted) | blocked (no route) | reachable | within 30 s |
+| Firewall only (routing rule or unreachable route deleted) | blocked (dropped) | blocked | within 30 s |
+
+Removing a layer needs `NET_ADMIN` in the vpn container, which qBittorrent does not have (T07).
+Why routing alone allows the Docker network: `docs/decisions/0004-kill-switch.md`.
 
 ## Design decisions behind these mitigations
 

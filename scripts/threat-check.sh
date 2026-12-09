@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 
 DOC="${THREAT_DOC:-docs/security.md}"  # overridable for testing the checker
 HARDENING="test/hardening/run.sh"
+LEAK="test/leak/run.sh"
 WORKFLOW=".github/workflows/ci.yml"
 failed=0
 planned=()
@@ -30,6 +31,10 @@ check_link() {
     hardening)
       if ! grep -qF "\"$target" "$HARDENING"; then
         fail "$id: $link: no such check in $HARDENING"
+      fi ;;
+    leak)
+      if ! grep -qF "\"$target\"" "$LEAK"; then
+        fail "$id: $link: no such state in $LEAK"
       fi ;;
     ci)
       if ! grep -qE "^  ${target}:$" "$WORKFLOW"; then

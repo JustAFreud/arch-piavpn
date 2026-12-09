@@ -31,6 +31,13 @@ type Rule struct {
 
 // Rules are checked in priority order; lower numbers first. The kernel's own
 // rules (local 0, main 32766, default 32767) stay as they are.
+//
+// Rule 32764 gives unmarked traffic the Docker network's own route. The
+// kernel's reverse-path filter needs it: it checks the sender of every
+// incoming packet, ARP included, with an unmarked lookup, and without a route
+// back to the Docker network the host could not even find the container's
+// address. The cost is that, with the firewall removed, the Docker host is
+// reachable; the internet still is not.
 var Rules = []Rule{
 	{100, firewall.MarkBootstrap, false, unix.RT_TABLE_MAIN, -1, "piavpn's bootstrap calls use the normal route while the tunnel is down"},
 	{110, firewall.MarkWebUI, false, unix.RT_TABLE_MAIN, -1, "WebUI replies go back to the LAN, not into the tunnel"},
@@ -123,6 +130,11 @@ func Ensure(nl Netlink) error {
 	if err != nil {
 		return fmt.Errorf("listing routing rules: %w", err)
 	}
+	for _, p := range foreignPriorities(existing) {
+		if err := clearPriority(nl, p, countAt(existing, p)); err != nil {
+			return err
+		}
+	}
 	for _, want := range Rules {
 		var atPriority []netlink.Rule
 		for _, k := range existing {
@@ -141,6 +153,39 @@ func Ensure(nl Netlink) error {
 		}
 	}
 	return nil
+}
+
+// kernelPriorities hold the rules every namespace starts with (local, main,
+// default). They are left alone: with ours in front they are harmless.
+var kernelPriorities = map[int]bool{0: true, 32766: true, 32767: true}
+
+// foreignPriorities lists, once each, the priorities holding rules that are
+// neither piavpn's nor the kernel's. Any such rule could route around the
+// tunnel table, so it is removed.
+func foreignPriorities(rules []netlink.Rule) []int {
+	ours := map[int]bool{}
+	for _, r := range Rules {
+		ours[r.Priority] = true
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, r := range rules {
+		if !ours[r.Priority] && !kernelPriorities[r.Priority] && !seen[r.Priority] {
+			seen[r.Priority] = true
+			out = append(out, r.Priority)
+		}
+	}
+	return out
+}
+
+func countAt(rules []netlink.Rule, priority int) int {
+	n := 0
+	for _, r := range rules {
+		if r.Priority == priority {
+			n++
+		}
+	}
+	return n
 }
 
 // clearPriority deletes every rule at a priority, identifying them by
@@ -164,6 +209,9 @@ func Check(nl Netlink) []string {
 	existing, err := nl.RuleList(unix.AF_INET)
 	if err != nil {
 		return []string{"cannot list routing rules: " + err.Error()}
+	}
+	for _, p := range foreignPriorities(existing) {
+		problems = append(problems, fmt.Sprintf("unexpected routing rule at priority %d (not piavpn's, not the kernel's)", p))
 	}
 	for _, want := range Rules {
 		found := false

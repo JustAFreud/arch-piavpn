@@ -42,6 +42,10 @@ integration: image ## Integration tests on the real kernel, in privileged throwa
 hardening: image ## Start the stack and check the running containers' isolation (needs sudo)
 	test/hardening/run.sh $(IMAGE)
 
+.PHONY: leak
+leak: image ## Leak matrix: probe every state of the gateway and capture what leaves (needs sudo, tcpdump)
+	test/leak/run.sh $(IMAGE)
+
 .PHONY: secrets
 secrets: ## Create the PIA secret files (root-owned, mode 0400) for compose.yaml
 	scripts/make-secrets.sh

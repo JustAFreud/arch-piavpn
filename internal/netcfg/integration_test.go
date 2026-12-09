@@ -115,7 +115,9 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 		"bootstrap rule deleted":     "ip rule del pref 100",
 		"rogue rule at our priority": "ip rule add pref 110 lookup main",
 		"unreachable route deleted":  "ip route del unreachable default table 51820",
+		"WebUI rule replaced":        "ip rule del pref 110 && ip rule add pref 110 lookup main",
 		"suppress rule replaced":     "ip rule del pref 32764 && ip rule add pref 32764 lookup main",
+		"foreign main rule added":    "ip rule add pref 50 lookup main",
 	}
 	for name, cmd := range tampers {
 		t.Run(name, func(t *testing.T) {
