@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 )
 
 // Resolver looks up a name's public IPv4 addresses.
@@ -54,4 +56,36 @@ func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool, allow func([
 			ForceAttemptHTTP2: true,
 		},
 	}
+}
+
+// ResolvedMaxAge is how long a remembered address is used when DoH fails.
+// PIA's API addresses rarely change, and TLS still checks the name, so an
+// old address can only fail, never mislead.
+const ResolvedMaxAge = 30 * 24 * time.Hour
+
+// CachedResolver remembers what Resolver resolved in the state file, and
+// answers from there when Resolver fails (DoH down or blocked), so piavpn
+// can still reach PIA after a restart.
+type CachedResolver struct {
+	Resolver Resolver
+	State    *state.Store
+	Now      func() time.Time // for tests; nil means time.Now
+}
+
+// LookupIPv4 implements Resolver.
+func (c *CachedResolver) LookupIPv4(ctx context.Context, name string) ([]netip.Addr, error) {
+	now := time.Now()
+	if c.Now != nil {
+		now = c.Now()
+	}
+	addrs, err := c.Resolver.LookupIPv4(ctx, name)
+	if err == nil {
+		_ = c.State.Update(func(st *state.State) { st.Resolved[name] = state.Resolved{Addrs: addrs, At: now} })
+		return addrs, nil
+	}
+	st, _ := c.State.Load()
+	if r, ok := st.Resolved[name]; ok && len(r.Addrs) > 0 && now.Sub(r.At) < ResolvedMaxAge && !r.At.After(now) {
+		return r.Addrs, nil
+	}
+	return nil, err
 }

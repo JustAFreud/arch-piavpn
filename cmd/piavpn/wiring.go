@@ -13,11 +13,16 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
-// serverListCache is on the /state volume, so it survives restarts.
-var serverListCache = "/state/serverlist"
+// On the /state volume, so they survive restarts: the signed server list
+// as PIA sent it, and everything else piavpn remembers (internal/state).
+var (
+	serverListCache = "/state/serverlist"
+	stateFile       = "/state/state.json"
+)
 
 // testBuild is set in fakepia test builds (fakepia_build.go).
 var testBuild = false
@@ -60,8 +65,15 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 
 	// piavpn's own calls while the tunnel is down: names through DoH, and
 	// every socket marked so the firewall's bootstrap exception applies.
+	store := &state.Store{Path: stateFile}
+	if _, err := store.Load(); err != nil {
+		log.Warn("ignoring the state file; it is rebuilt as piavpn runs", "err", err)
+	}
 	dial := pia.MarkedDialer(firewall.MarkBootstrap)
-	resolver := &pia.DoHResolver{Upstreams: cfg.DNS.BootstrapUpstreams(), Dial: dial, Roots: target.publicRoots}
+	resolver := &pia.CachedResolver{
+		Resolver: &pia.DoHResolver{Upstreams: cfg.DNS.BootstrapUpstreams(), Dial: dial, Roots: target.publicRoots},
+		State:    store,
+	}
 	var sup *supervisor.Supervisor // set below, before anything calls allow
 	allow := func(ips []netip.Addr) error { return sup.AllowBootstrap(ips) }
 	hc := pia.BootstrapHTTP(resolver, dial, target.publicRoots, allow)
@@ -71,7 +83,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		ListURL: target.listURL,
 		ListKey: target.listKey,
 		Cache:   pia.ListCache{Path: serverListCache, MaxAge: pia.DefaultListMaxAge},
-		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password},
+		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password, State: store},
 		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca, PublicRoots: target.publicRoots},
 	}
 	tunnel := &netcfg.Tunnel{Links: netcfg.SystemLinks{}, WG: wg}
