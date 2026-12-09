@@ -7,20 +7,9 @@
 set -euo pipefail
 
 IMAGE="${1:-arch-piavpn:test}"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-WORK="$(mktemp -d)"
-PROJECT="piavpn-hardening"
+# shellcheck source=../lib/stack.sh
+. "$(dirname "$0")/../lib/stack.sh"
 failures=0
-
-compose() {
-  docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" --env-file "$WORK/.env" "$@"
-}
-
-cleanup() {
-  compose down -v --timeout 5 >/dev/null 2>&1 || true
-  sudo rm -rf "$WORK"
-}
-trap cleanup EXIT
 
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
@@ -28,30 +17,12 @@ expect() { # expect DESCRIPTION ACTUAL WANTED
   if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
 }
 
-# Test secrets, owned by root with mode 0400 exactly as 'make secrets' does.
-mkdir -p "$WORK/secrets" "$WORK/qbittorrent" "$WORK/downloads"
-printf 'p0000000\n' | sudo tee "$WORK/secrets/pia_username" >/dev/null
-printf 'not-a-real-password\n' | sudo tee "$WORK/secrets/pia_password" >/dev/null
-sudo chown root:root "$WORK/secrets/"*
-sudo chmod 0400 "$WORK/secrets/"*
-
-cat >"$WORK/.env" <<ENV
-VPN_IMAGE=$IMAGE
-PIA_REGIONS=uk
-WEBUI_PORT=18080
-WEBUI_BIND=127.0.0.1
-VPN_SUBNET=172.29.250.0/24
-SECRETS_DIR=$WORK/secrets
-QBT_CONFIG_DIR=$WORK/qbittorrent
-DOWNLOADS_DIR=$WORK/downloads
-PUID=$(id -u)
-PGID=$(id -g)
-ENV
+stack_init "$IMAGE" piavpn-hardening
+trap stack_cleanup EXIT
 
 echo "==> starting the stack"
 if ! compose up -d --wait --wait-timeout 300; then
-  compose ps
-  compose logs --tail 50
+  stack_logs
   exit 1
 fi
 

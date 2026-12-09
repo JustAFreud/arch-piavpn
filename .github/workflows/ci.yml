@@ -192,6 +192,32 @@ jobs:
       - name: Integration tests in privileged throwaway containers
         run: test/integration/run.sh arch-piavpn:test
 
+  leak:
+    name: leak matrix (kernel ${{ matrix.os }})
+    # Puts the running gateway into each state (bad config, no tunnel, each
+    # kill-switch layer removed), probes with qBittorrent's privileges and
+    # captures what leaves. Kernel-sensitive, like the integration tests.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tcpdump
+        run: command -v tcpdump || { sudo apt-get update -q && sudo apt-get install -yq tcpdump; }
+      - name: Build the image
+        run: docker build -t arch-piavpn:test .
+      - name: Leak matrix
+        run: test/leak/run.sh arch-piavpn:test
+
   licenses:
     name: dependency licenses (GPL-3.0 compatible)
     runs-on: ubuntu-26.04

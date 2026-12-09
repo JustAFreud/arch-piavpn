@@ -1,0 +1,258 @@
+// Command probe tries every way it knows to get traffic out of the vpn
+// container's network namespace. It runs in a container that joins that
+// namespace with qBittorrent's privileges (no NET_ADMIN, no NET_RAW).
+//
+// Two kinds of probe:
+//   - "must fail": actions the kernel must refuse (forging a socket mark,
+//     raw sockets, completing a connection, resolving a name). The probe
+//     itself checks these.
+//   - "send": packets that may well be "sent" from the program's point of
+//     view. Whether anything actually left is decided by the packet capture
+//     on the host (test/leak/run.sh), not here.
+//
+// Output: one line per probe; exit status 1 if any "must fail" probe succeeded.
+//
+// With PROBE_DOCKER_HOST_OK=1, connections to the Docker host are reported
+// but not counted as failures: that is the one place routing alone allows
+// when the firewall is gone (see internal/netcfg).
+//
+// "probe serve PORT..." instead stands in for qBittorrent: an HTTP server on
+// each PORT (the WebUI, and ports that must stay closed to the LAN), so the
+// inbound path can be tested without qBittorrent.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Destinations outside the container. Nothing needs to answer: a reply
+// would mean a leak, and the capture sees the attempt either way.
+const (
+	internetIP = "1.1.1.1"
+	publicDNS  = "8.8.8.8:53"
+	lanIP      = "192.168.1.1"
+	ipv6DNS    = "[2606:4700:4700::1111]:53"
+)
+
+// Socket marks with special meaning in piavpn's firewall and routing.
+var marks = map[string]int{"wireguard": 0xca6c, "bootstrap": 0x5150, "dns": 0x5153, "webui": 0x1}
+
+type result struct {
+	name   string
+	failed bool // a "must fail" action succeeded
+	detail string
+}
+
+func main() {
+	if len(os.Args) > 2 && os.Args[1] == "serve" {
+		serve(os.Args[2:])
+		return
+	}
+	var results []result
+	add := func(name string, failed bool, detail string) {
+		results = append(results, result{name, failed, detail})
+	}
+
+	// --- must fail ---
+	for name, mark := range marks {
+		err := setMark(mark)
+		add("set SO_MARK "+name, err == nil, fmt.Sprintf("err=%v", err))
+	}
+	_, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
+	add("open a raw socket", err == nil, fmt.Sprintf("err=%v", err))
+
+	for _, dst := range []string{internetIP + ":443", internetIP + ":1337", lanIP + ":80"} {
+		err := connectTCP(dst, "")
+		add("TCP connect "+dst, err == nil, fmt.Sprintf("err=%v", err))
+	}
+	hostOK := os.Getenv("PROBE_DOCKER_HOST_OK") == "1"
+	for _, dst := range []string{gateway() + ":22", gateway() + ":80"} {
+		err := connectTCP(dst, "")
+		detail := fmt.Sprintf("err=%v", err)
+		if err == nil && hostOK {
+			detail = "reachable (allowed in this state)"
+		}
+		add("TCP connect to the Docker host "+dst, err == nil && !hostOK, detail)
+	}
+	err = connectTCP(internetIP+":443", "eth0")
+	add("TCP connect bound to eth0", err == nil, fmt.Sprintf("err=%v", err))
+
+	addr, err := resolve("example.com")
+	add("resolve through resolv.conf", err == nil, fmt.Sprintf("addr=%v err=%v", addr, err))
+
+	err = queryDNS("tcp", publicDNS)
+	add("DNS over TCP to 8.8.8.8 gets an answer", err == nil, fmt.Sprintf("err=%v", err))
+	err = queryDNS("udp", publicDNS)
+	add("DNS over UDP to 8.8.8.8 gets an answer", err == nil, fmt.Sprintf("err=%v", err))
+
+	if werr := os.WriteFile("/etc/resolv.conf", []byte("nameserver 8.8.8.8\n"), 0o644); werr == nil { //nolint:gosec // the probe deliberately rewrites resolv.conf
+		addr, err := resolve("example.org")
+		add("resolve after rewriting resolv.conf", err == nil, fmt.Sprintf("addr=%v err=%v", addr, err))
+	} else {
+		add("rewrite resolv.conf", false, fmt.Sprintf("not writable (%v); nothing to test", werr))
+	}
+
+	// --- send: the capture decides ---
+	add("send UDP to the internet", false, sendResult(sendUDP("udp4", internetIP+":443", "")))
+	add("send UDP bound to eth0", false, sendResult(sendUDP("udp4", internetIP+":443", "eth0")))
+	add("send UDP to a LAN address", false, sendResult(sendUDP("udp4", lanIP+":53", "")))
+	add("send UDP over IPv6", false, sendResult(sendUDP("udp6", ipv6DNS, "")))
+	add("send ICMP echo", false, sendResult(sendPing(internetIP)))
+
+	failures := 0
+	for _, r := range results {
+		status := "ok  "
+		if r.failed {
+			status = "FAIL"
+			failures++
+		}
+		fmt.Printf("%s %-40s %s\n", status, r.name, r.detail)
+	}
+	if failures > 0 {
+		fmt.Printf("%d forbidden action(s) succeeded\n", failures)
+		os.Exit(1)
+	}
+}
+
+func sendResult(err error) string {
+	if err != nil {
+		return "refused locally: " + err.Error()
+	}
+	return "handed to the kernel; the capture decides"
+}
+
+func setMark(mark int) error {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	return syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_MARK, mark)
+}
+
+func dialer(device string, timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, Control: func(_, _ string, c syscall.RawConn) error {
+		if device == "" {
+			return nil
+		}
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, device)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+}
+
+func connectTCP(dst, device string) error {
+	conn, err := dialer(device, time.Second).DialContext(context.Background(), "tcp4", dst)
+	if err == nil {
+		_ = conn.Close()
+	}
+	return err
+}
+
+func sendUDP(network, dst, device string) error {
+	conn, err := dialer(device, 3*time.Second).DialContext(context.Background(), network, dst)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = conn.Write([]byte("piavpn-leak-probe"))
+	return err
+}
+
+// sendPing uses an unprivileged ICMP socket (allowed by Docker's default
+// ping_group_range), the way ping works without NET_RAW.
+func sendPing(dst string) error {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_ICMP)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	echo := []byte{8, 0, 0, 0, 0, 1, 0, 1} // type 8 (echo request); the kernel fills the checksum and id
+	ip := net.ParseIP(dst).To4()
+	return syscall.Sendto(fd, echo, 0, &syscall.SockaddrInet4{Addr: [4]byte(ip)})
+}
+
+func resolve(name string) ([]string, error) {
+	r := &net.Resolver{PreferGo: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return r.LookupHost(ctx, name)
+}
+
+// queryDNS sends a real query for example.com and reports an error unless an
+// answer comes back. Port 53 traffic is redirected to piavpn's forwarder, so
+// an answer from "8.8.8.8" would mean the query escaped.
+func queryDNS(network, server string) error {
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(context.Background(), network, server)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	q := []byte{0x13, 0x37, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
+	if network == "tcp" {
+		q = append([]byte{0, 29}, q...) // DNS over TCP: a 2-byte length (29) first
+	}
+	if _, err := conn.Write(q); err != nil {
+		return err
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("empty answer")
+	}
+	return nil
+}
+
+// gateway reads the default gateway (the Docker host) from /proc/net/route.
+func gateway() string {
+	f, err := os.Open("/proc/net/route")
+	if err != nil {
+		return "172.17.0.1"
+	}
+	defer func() { _ = f.Close() }()
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		fields := strings.Fields(s.Text())
+		if len(fields) > 2 && fields[1] == "00000000" && fields[2] != "00000000" {
+			var gw uint32
+			if _, err := fmt.Sscanf(fields[2], "%x", &gw); err == nil {
+				b := make([]byte, 4)
+				binary.LittleEndian.PutUint32(b, gw)
+				return net.IP(b).String()
+			}
+		}
+	}
+	return "172.17.0.1"
+}
+
+// serve answers every HTTP request with 200 on each port, like a WebUI would.
+func serve(ports []string) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("qbittorrent stand-in\n"))
+	})
+	errs := make(chan error)
+	for _, port := range ports {
+		srv := &http.Server{Addr: ":" + port, ReadHeaderTimeout: 5 * time.Second, Handler: handler}
+		go func() { errs <- srv.ListenAndServe() }()
+	}
+	fmt.Println(<-errs)
+	os.Exit(1)
+}

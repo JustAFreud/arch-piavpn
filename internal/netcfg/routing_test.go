@@ -161,3 +161,30 @@ func TestErrorsAreReported(t *testing.T) {
 		t.Errorf("Check with route failure: %v", p)
 	}
 }
+
+// A rule at a priority piavpn does not use (here, the main table before the
+// tunnel catch-all) would route around the tunnel; it must be found and removed.
+func TestForeignRulesAreRemoved(t *testing.T) {
+	nl := &fakeNetlink{rules: kernelDefaults()}
+	if err := Ensure(nl); err != nil {
+		t.Fatal(err)
+	}
+	for _, prio := range []int{50, 32000, 32000} {
+		rogue := netlink.NewRule()
+		rogue.Priority, rogue.Table = prio, unix.RT_TABLE_MAIN
+		nl.rules = append(nl.rules, *rogue)
+	}
+	p := Check(nl)
+	if len(p) != 2 || !strings.Contains(p[0], "priority 50") || !strings.Contains(p[1], "priority 32000") {
+		t.Errorf("Check = %v, want one problem each for priorities 50 and 32000", p)
+	}
+	if err := Ensure(nl); err != nil {
+		t.Fatal(err)
+	}
+	if p := Check(nl); len(p) != 0 {
+		t.Errorf("after Ensure: %v", p)
+	}
+	if len(nl.rules) != len(kernelDefaults())+len(Rules) {
+		t.Errorf("%d rules left, want only the kernel's and ours: %v", len(nl.rules), nl.rules)
+	}
+}

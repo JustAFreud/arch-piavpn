@@ -9,7 +9,9 @@ reconnecting, stopped, misconfigured, or after the control process crashes.
 ## Decision
 Two independent layers, both installed before configuration is even parsed:
 1. **Routing:** unmarked traffic uses a table whose only routes are `default dev wg0` and a
-   permanent `unreachable default`. Without the tunnel there is no route.
+   permanent `unreachable default`. Without the tunnel there is no route. Before it, the main
+   table is consulted without its default route (`suppress_prefixlength 0`, as wg-quick does),
+   so the Docker network itself stays reachable.
 2. **Firewall:** one nftables table (`inet piavpn`), default drop on input, output and forward,
    IPv6 dropped. Exceptions are narrow and keyed on socket marks that only `NET_ADMIN` processes
    can set: WireGuard's own packets to the endpoint, bootstrap API calls to PIA's addresses while
@@ -28,5 +30,14 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
   process in the qBittorrent container with the same UID could use the exception.
 
 ## Consequences
-- Deleting either layer alone still leaks nothing; tests cover both.
+- Deleting either layer alone still leaks nothing to the internet; the leak matrix
+  (`test/leak/run.sh`) removes each one in turn and captures what leaves.
+- With the firewall removed, routing alone still lets unmarked traffic reach the Docker network
+  (in practice, the Docker host). The kernel's reverse-path filter needs that route: it checks
+  the sender of every incoming packet, ARP included, with an unmarked lookup, so without it the
+  host cannot even find the container and the WebUI is unreachable. Turning the filter off
+  instead would need per-interface sysctls whose handling differs between Docker versions.
+- A socket bound to eth0 (`SO_BINDTODEVICE`) is sent "on-link" when routing fails. It cannot use
+  the Docker gateway, so it never leaves the Docker network, and the firewall drops it.
+- Rules that are not ours or the kernel's are removed by the watchdog, wherever they are.
 - The qBittorrent container must not have `NET_RAW` or `NET_ADMIN`, so it cannot forge marks.
