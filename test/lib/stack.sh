@@ -83,12 +83,18 @@ wait_status() {
 }
 
 # wait_new_tunnel OLD_IP [TIMEOUT]: wait for a connection with a new key (the
-# fake hands out a new tunnel address for each key).
+# fake hands out a new tunnel address for each key). State and address come
+# from one reading: read separately, a reconnect between the two reads would
+# pair the old CONNECTED with the empty address of the next state.
 wait_new_tunnel() {
-  local deadline=$((SECONDS + ${2:-90}))
-  until [[ "$(vpn_status state)" == CONNECTED && "$(vpn_status "tunnel ip")" != "$1" ]]; do
+  local deadline=$((SECONDS + ${2:-90})) st state ip
+  while :; do
+    st="$(docker exec "$(compose ps -q vpn)" piavpn status 2>/dev/null || true)"
+    state="$(sed -n 's/^state: *//p' <<<"$st")"
+    ip="$(sed -n 's/^tunnel ip: *//p' <<<"$st")"
+    [[ "$state" == CONNECTED && -n "$ip" && "$ip" != "$1" ]] && return 0
     if (( SECONDS >= deadline )); then
-      echo "no new connection within ${2:-90} s (state '$(vpn_status state)', last error '$(vpn_status "last error")')" >&2
+      echo "no new connection within ${2:-90} s (state '$state', last error '$(vpn_status "last error")')" >&2
       return 1
     fi
     sleep 1
