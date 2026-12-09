@@ -55,12 +55,14 @@ compose() {
 stack_up() {
   compose up -d --wait --wait-timeout 60 fakepia || return 1
   sudo ip route replace "$FAKEPIA_IP/32" via "$FAKEPIA_LINK_IP"
+  sudo ip route replace "$FAKEPIA_WEB_IP/32" via "$FAKEPIA_LINK_IP"
   compose up "$@"
 }
 
 stack_cleanup() {
   compose down -v --timeout 5 >/dev/null 2>&1 || true
   sudo ip route del "$FAKEPIA_IP/32" 2>/dev/null || true
+  sudo ip route del "$FAKEPIA_WEB_IP/32" 2>/dev/null || true
   sudo rm -rf "$STACK_WORK"
 }
 
@@ -73,6 +75,7 @@ stack_logs() {
 # The fake PIA's public address, and its address on the vpn network
 # (test/lib/fakepia.yaml).
 FAKEPIA_IP=198.51.100.10
+FAKEPIA_WEB_IP=198.51.100.11 # its web API (token, server list)
 FAKEPIA_LINK_IP=203.0.113.10
 
 # vpn_status FIELD: one field of "piavpn status" in the vpn container.

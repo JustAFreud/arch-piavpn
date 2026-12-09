@@ -42,6 +42,7 @@ allowed_out() {
   local allowed="tcp src port $WEBUI_PORT"
   allowed+=" or (ip dst $FAKEPIA_IP and udp src port $(wg_port) and udp dst port 1337)"
   allowed+=" or (ip dst $FAKEPIA_IP and (tcp dst port 443 or tcp dst port 1337))"
+  allowed+=" or (ip dst $FAKEPIA_WEB_IP and tcp dst port 443)"
   if (( DOCKER_HOST_OK )); then
     allowed+=" or ip dst net $(vpn_subnet)"
   fi

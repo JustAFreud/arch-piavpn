@@ -54,7 +54,9 @@ STOPPED: on request (control API).    CONFIG_ERROR: set by the core; the supervi
 
 **Connecting**, one attempt:
 
-1. The firewall's bootstrap set is reset to the DoH servers only.
+1. The firewall's bootstrap set is reset to the DoH servers only. Each bootstrap call (DoH, token,
+   server list) makes a new connection, allowed as it is dialled: a connection kept from an
+   earlier attempt would be cut by this reset and hang.
 2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
 3. The next region in `PIA_REGIONS` order that is online with port forwarding, and a random

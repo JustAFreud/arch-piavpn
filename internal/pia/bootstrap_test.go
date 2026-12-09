@@ -74,6 +74,27 @@ func TestDoHFallsBackToTheNextUpstream(t *testing.T) {
 	}
 }
 
+// Every lookup makes its own connection: the firewall may have closed the
+// way to the upstream since the last one, cutting a kept connection.
+func TestDoHMakesANewConnectionPerLookup(t *testing.T) {
+	p := fakepia.New(t)
+	p.Records["example.org"] = []string{"93.184.216.34"}
+	r := doh(p, "9.9.9.9")
+	dials := 0
+	r.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials++
+		return p.Dial(ctx, network, addr)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := r.LookupIPv4(context.Background(), "example.org"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dials != 2 {
+		t.Errorf("%d connections for 2 lookups, want 2", dials)
+	}
+}
+
 func answer(t testing.TB, h dnsmessage.Header, build func(*dnsmessage.Builder)) []byte {
 	t.Helper()
 	b := dnsmessage.NewBuilder(nil, h)
@@ -178,9 +199,18 @@ func TestBootstrapHTTP(t *testing.T) {
 		t.Errorf("allowed %v, dialled %v", allowed, dialled)
 	}
 
+	// The next request makes a new connection, allowed again: a kept one
+	// may have been cut by the firewall since.
+	allowed, dialled = nil, nil
+	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err != nil {
+		t.Fatal(err)
+	}
+	if len(allowed) != 2 || len(dialled) != 2 {
+		t.Errorf("second request: allowed %v, dialled %v; want a new, allowed connection", allowed, dialled)
+	}
+
 	dialled = nil
 	allowErr = errors.New("nft failed")
-	hc.CloseIdleConnections()
 	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err == nil || len(dialled) != 0 {
 		t.Errorf("firewall refused: err = %v, dialled %v (want an error and no connection)", err, dialled)
 	}

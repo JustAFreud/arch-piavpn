@@ -55,6 +55,7 @@ var webNames = []string{"www.privateinternetaccess.com", "serverlist.piaservers.
 type Options struct {
 	Username, Password string
 	ServerIP           string   // every fake server's address
+	WebIP              string   // what the web API's names resolve to; default ServerIP
 	Regions            []string // region ids, each with one server named fake-<id>-1
 	// AddPeer is called by addKey with the client's public key. It returns
 	// the client's tunnel address and the server's public key. The default
@@ -106,6 +107,9 @@ type PIA struct {
 func Build(o Options) (*PIA, error) {
 	if o.ServerIP == "" {
 		o.ServerIP = ServerIP
+	}
+	if o.WebIP == "" {
+		o.WebIP = o.ServerIP
 	}
 	if len(o.Regions) == 0 {
 		o.Regions = []string{Region}
@@ -161,7 +165,7 @@ func Build(o Options) (*PIA, error) {
 	}
 	p.ServerList = p.Sign(`{"groups":{},"regions":[` + strings.Join(regions, ",") + `]}`)
 	for _, name := range webNames {
-		p.Records[name] = []string{o.ServerIP}
+		p.Records[name] = []string{o.WebIP}
 	}
 	return p, nil
 }

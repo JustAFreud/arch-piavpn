@@ -9,14 +9,19 @@
 //
 //	FAKEPIA_IP            the fake's "public" address (198.51.100.10), added to its
 //	                      loopback; the test host routes it via this container, so
-//	                      the gateway reaches it through the Docker host, like PIA
+//	                      the gateway reaches it through the Docker host, like PIA.
+//	                      Its servers and DoH are there.
+//	FAKEPIA_WEB_IP        the web API's address (198.51.100.11), routed the same way;
+//	                      separate, as PIA's web API and DoH servers are
+//	FAKEPIA_TOKEN_STATUS  the token API answers this HTTP status (0: normally)
 //	FAKEPIA_REGIONS       region ids (uk,nl)
 //	FAKEPIA_FAIL_REGIONS  regions whose addKey fails with 503 (none)
 //	FAKEPIA_USER/_PASS    the accepted credentials (the test stack's)
 //	FAKEPIA_ANCHORS       where to write the trust anchors for piavpn (/anchors)
 //
 // "fakepia fail REGIONS" changes the failing regions of the running fake
-// ("" for none), for tests that break PIA after the tunnel is up. It talks to
+// ("" for none), for tests that break PIA after the tunnel is up;
+// "fakepia token-status N" the token API's answer (0: normally). It talks to
 // a control port on the container's loopback only.
 package main
 
@@ -30,6 +35,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +55,13 @@ const (
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "fail" {
-		if err := setFailing(os.Args[2]); err != nil {
+		if err := postControl("/fail", url.Values{"regions": {os.Args[2]}}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "token-status" {
+		if err := postControl("/token", url.Values{"status": {os.Args[2]}}); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -60,8 +72,8 @@ func main() {
 }
 
 // setFailing asks the running fake to fail addKey for regions.
-func setFailing(regions string) error {
-	resp, err := http.PostForm("http://"+controlAddr+"/fail", url.Values{"regions": {regions}}) //nolint:noctx // a one-shot test command
+func postControl(path string, form url.Values) error {
+	resp, err := http.PostForm("http://"+controlAddr+path, form) //nolint:noctx // a one-shot test command
 	if err != nil {
 		return err
 	}
@@ -72,10 +84,19 @@ func setFailing(regions string) error {
 	return nil
 }
 
+// httpStatus reads a status for the fake to answer with; 0 means normally.
+func httpStatus(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > 599 {
+		return 0, fmt.Errorf("%q is not an HTTP status (or 0)", s)
+	}
+	return n, nil
+}
+
 // regionID is what a PIA region id looks like.
 var regionID = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
-// control serves setFailing's requests.
+// control serves postControl's requests.
 func control(p *fakepia.PIA) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /fail", func(w http.ResponseWriter, r *http.Request) {
@@ -95,13 +116,27 @@ func control(p *fakepia.PIA) http.Handler {
 		log.Printf("failing regions now %q", ids)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		status, err := httpStatus(r.FormValue("status"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		p.Lock()
+		p.TokenStatus = status
+		p.Unlock()
+		log.Printf("the token API now answers %d (0: normally)", status) //nolint:gosec // a number, checked by httpStatus
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return mux
 }
 
 func run() error {
-	publicIP := env("FAKEPIA_IP", "198.51.100.10")
-	if err := addLocalAddress(publicIP); err != nil {
-		return fmt.Errorf("adding %s: %w", publicIP, err)
+	publicIP, webIP := env("FAKEPIA_IP", "198.51.100.10"), env("FAKEPIA_WEB_IP", "198.51.100.11")
+	for _, ip := range []string{publicIP, webIP} {
+		if err := addLocalAddress(ip); err != nil {
+			return fmt.Errorf("adding %s: %w", ip, err)
+		}
 	}
 	wg, priv, err := startWireGuard()
 	if err != nil {
@@ -128,13 +163,16 @@ func run() error {
 
 	p, err := fakepia.Build(fakepia.Options{
 		Username: env("FAKEPIA_USER", "p0000000"), Password: env("FAKEPIA_PASS", "not-a-real-password"),
-		ServerIP: publicIP, Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer,
+		ServerIP: publicIP, WebIP: webIP, Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer,
 	})
 	if err != nil {
 		return err
 	}
 	for _, r := range list(os.Getenv("FAKEPIA_FAIL_REGIONS")) {
 		p.FailRegions[r] = true
+	}
+	if p.TokenStatus, err = httpStatus(env("FAKEPIA_TOKEN_STATUS", "0")); err != nil {
+		return fmt.Errorf("FAKEPIA_TOKEN_STATUS: %w", err)
 	}
 	p.PFFrom = netip.MustParsePrefix(tunnelIP + "/16").Masked()
 

@@ -25,6 +25,12 @@ type Resolver interface {
 // can add them to its bootstrap set; nothing is dialled that was not allowed
 // first. TLS is verified normally, against the URL's host name, with roots
 // (nil means the system's).
+//
+// Connections are never reused: the firewall resets its bootstrap set for
+// every connection attempt, which would silently cut a kept connection, and
+// requests sent on it would hang until they time out, attempt after attempt.
+// A new connection per request is dialled, and so allowed, afresh. These
+// calls are rare (a token a day, a server list every few hours).
 func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool, allow func([]netip.Addr) error) *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,
@@ -53,7 +59,7 @@ func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool, allow func([
 				return nil, errors.Join(errs...)
 			},
 			TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-			ForceAttemptHTTP2: true,
+			DisableKeepAlives: true,
 		},
 	}
 }
