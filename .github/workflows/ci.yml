@@ -189,6 +189,8 @@ jobs:
           go-version-file: go.mod
       - name: Build the image (its nft and ip are what the tests use)
         run: docker build -t arch-piavpn:test .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
       - name: Integration tests in privileged throwaway containers
         run: test/integration/run.sh arch-piavpn:test
 
@@ -246,10 +248,11 @@ jobs:
         with:
           fail-on-severity: low
           allow-licenses: MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0, GPL-3.0-only, GPL-3.0-or-later
-          # BSD-3-Clause plus Go's PATENTS file, an extra patent grant (the
-          # same terms as the Go standard library); reported as a separate
-          # license that is not in the list above. 'make licenses' checks it.
-          allow-dependencies-licenses: pkg:golang/golang.org/x/sys, pkg:golang/golang.org/x/net
+          # The golang.org/x modules: BSD-3-Clause plus Go's PATENTS file, an
+          # extra patent grant (the same terms as the Go standard library),
+          # reported as a separate license that is not in the list above.
+          # 'make licenses' checks them.
+          allow-dependencies-licenses: pkg:golang/golang.org/x/sys, pkg:golang/golang.org/x/net, pkg:golang/golang.org/x/crypto, pkg:golang/golang.org/x/sync
 
   workflow-security:
     name: GitHub Actions security (zizmor)

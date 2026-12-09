@@ -7,9 +7,14 @@ package netcfg
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/netip"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 )
@@ -33,7 +38,7 @@ func sh(t *testing.T, cmd string) string {
 func setup(t *testing.T) {
 	t.Helper()
 	sh(t, "ip link set lo up")
-	_, _ = run("ip link del eth0; ip link del wg0")
+	_, _ = run("ip link del eth0; ip link del wg0; ip route flush table 51820")
 	sh(t, "ip link add eth0 type dummy && ip addr add 192.0.2.2/24 dev eth0 && ip link set eth0 up")
 	sh(t, "ip route replace default via 192.0.2.1 dev eth0")
 	if err := Ensure(SystemNetlink{}); err != nil {
@@ -136,5 +141,92 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 				t.Errorf("after repair: %q, want unreachable", got)
 			}
 		})
+	}
+}
+
+// startPeer creates a WireGuard peer for ours at 127.0.0.1:51821, with the
+// address 10.13.128.1. It is created here and moved to its own namespace:
+// WireGuard keeps an interface's UDP socket in the namespace it was created
+// in, so the peer still listens on this namespace's loopback.
+func startPeer(t *testing.T, ours wgtypes.Key) wgtypes.Key {
+	t.Helper()
+	_, _ = run("ip netns del peer; ip link del wgpeer")
+	t.Cleanup(func() { _, _ = run("ip netns del peer; ip link del wg0") })
+	theirs, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "ip netns add peer && ip -n peer link set lo up && ip link add wgpeer type wireguard")
+	sh(t, fmt.Sprintf("echo %s | wg set wgpeer private-key /dev/stdin listen-port 51821 peer %s allowed-ips 10.13.1.2/32",
+		theirs, ours.PublicKey()))
+	sh(t, "ip link set wgpeer netns peer && ip -n peer addr add 10.13.128.1/32 dev wgpeer && ip -n peer link set wgpeer up"+
+		" && ip -n peer route add 10.13.1.2/32 dev wgpeer")
+	return theirs.PublicKey()
+}
+
+// waitHandshake sends unmarked traffic towards the peer until WireGuard
+// reports a handshake.
+func waitHandshake(t *testing.T, tun *Tunnel) Status {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(context.Background(), "udp4", "10.13.128.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		_, _ = conn.Write([]byte("hello"))
+		if s, err := tun.Status(); err == nil && !s.LastHandshake.IsZero() {
+			return s
+		}
+	}
+	t.Fatal("no handshake within 10 s")
+	return Status{}
+}
+
+// A real handshake, through the kill-switch routing.
+func TestLiveTunnelHandshake(t *testing.T) {
+	setup(t)
+	ours, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := startPeer(t, ours)
+
+	wg, err := OpenWGDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wg.Close() }()
+	tun := &Tunnel{Links: SystemLinks{}, WG: wg}
+	for range 2 { // idempotent
+		if err := tun.EnsureInterface(1420); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = tun.Configure(Peer{
+		PrivateKey: ours, PublicKey: theirs,
+		Endpoint: netip.MustParseAddrPort("127.0.0.1:51821"), Address: netip.MustParseAddr("10.13.1.2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := routeGet(t, "10.13.128.1", 0); !strings.Contains(got, "dev wg0") {
+		t.Fatalf("unmarked traffic does not use the tunnel: %q", got)
+	}
+	if s := waitHandshake(t, tun); s.Endpoint != netip.MustParseAddrPort("127.0.0.1:51821") || s.RxBytes == 0 {
+		t.Errorf("status after handshake: %+v", s)
+	}
+
+	// A reconnect swaps the peer and address but keeps the interface.
+	before, _ := SystemLinks{}.LinkByName(Interface)
+	if err := tun.Deconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := tun.Status(); s.HasPeer {
+		t.Error("peer still present after Deconfigure")
+	}
+	after, _ := SystemLinks{}.LinkByName(Interface)
+	if before.Attrs().Index != after.Attrs().Index {
+		t.Error("wg0 was recreated; programs bound to it would lose it")
 	}
 }
