@@ -52,6 +52,7 @@ chosen for the WebUI or inbound ports.
 
 | Document | Contents |
 |---|---|
+| `docs/architecture.md` | How the gateway works: startup order, kill switch, routing, repair |
 | `docs/troubleshooting.md` | Known failure modes: symptom, how to confirm, fix |
 | `docs/security.md` | Threat model: what is protected, from whom, and the tests for each protection |
 | `docs/development.md` | Development environment, everyday commands, adding a setting |
