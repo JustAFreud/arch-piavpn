@@ -1,0 +1,190 @@
+package pia
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/test/fakepia"
+)
+
+// doh returns a resolver whose upstreams all lead to the fake PIA's DoH
+// endpoint (its test certificate is valid for example.com).
+func doh(p *fakepia.PIA, upstreams ...string) *DoHResolver {
+	roots := x509.NewCertPool()
+	roots.AddCert(p.Web.Certificate())
+	r := &DoHResolver{Dial: p.Dial, Roots: roots}
+	for _, u := range upstreams {
+		r.Upstreams = append(r.Upstreams, config.Upstream{Addr: netip.MustParseAddr(u), Path: "/dns-query", TLSName: "example.com"})
+	}
+	return r
+}
+
+func TestDoHLookup(t *testing.T) {
+	p := fakepia.New(t)
+	p.Records["www.privateinternetaccess.com"] = []string{"104.17.0.1", "192.168.1.1", "104.17.0.2"}
+	p.Records["lan.example"] = []string{"10.0.0.1", "127.0.0.1"}
+
+	got, err := doh(p, "9.9.9.9").LookupIPv4(context.Background(), "www.privateinternetaccess.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != netip.MustParseAddr("104.17.0.1") || got[1] != netip.MustParseAddr("104.17.0.2") {
+		t.Errorf("got %v, want the two public addresses only", got)
+	}
+	for name, want := range map[string]string{
+		"lan.example":     "no public IPv4 address", // only private answers: nothing to allow
+		"missing.example": "NameError",
+		"bad name..":      "invalid name",
+	} {
+		if _, err := doh(p, "9.9.9.9").LookupIPv4(context.Background(), name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+	if _, err := (&DoHResolver{}).LookupIPv4(context.Background(), "example.com"); err == nil {
+		t.Error("no upstreams: no error")
+	}
+}
+
+func TestDoHFallsBackToTheNextUpstream(t *testing.T) {
+	p := fakepia.New(t)
+	p.Records["example.org"] = []string{"93.184.216.34"}
+	r := doh(p, "9.9.9.9", "149.112.112.112")
+	r.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "9.9.9.9:") {
+			return nil, errors.New("connection refused")
+		}
+		return p.Dial(ctx, network, addr)
+	}
+	if got, err := r.LookupIPv4(context.Background(), "example.org"); err != nil || len(got) != 1 {
+		t.Errorf("got %v, %v", got, err)
+	}
+	r.Upstreams[1].TLSName = "wrong.example" // certificate does not match: refused
+	if _, err := r.LookupIPv4(context.Background(), "example.org"); err == nil {
+		t.Error("an upstream with the wrong certificate name was used")
+	}
+}
+
+func answer(t testing.TB, h dnsmessage.Header, build func(*dnsmessage.Builder)) []byte {
+	t.Helper()
+	b := dnsmessage.NewBuilder(nil, h)
+	_ = b.StartAnswers()
+	build(&b)
+	msg, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+func TestParseAnswer(t *testing.T) {
+	name := dnsmessage.MustNewName("api.example.")
+	target := dnsmessage.MustNewName("edge.cdn.example.")
+	other := dnsmessage.MustNewName("evil.example.")
+	rh := func(n dnsmessage.Name) dnsmessage.ResourceHeader {
+		return dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET}
+	}
+	resp := dnsmessage.Header{Response: true}
+
+	chain := answer(t, resp, func(b *dnsmessage.Builder) {
+		_ = b.CNAMEResource(rh(name), dnsmessage.CNAMEResource{CNAME: target})
+		_ = b.AResource(rh(target), dnsmessage.AResource{A: [4]byte{1, 2, 3, 4}})
+		_ = b.AResource(rh(other), dnsmessage.AResource{A: [4]byte{6, 6, 6, 6}}) // unrelated: ignored
+	})
+	got, err := parseAnswer(chain, "api.example")
+	if err != nil || len(got) != 1 || got[0] != netip.MustParseAddr("1.2.3.4") {
+		t.Errorf("CNAME chain: %v, %v", got, err)
+	}
+
+	tests := map[string][]byte{
+		"only an unrelated name": answer(t, resp, func(b *dnsmessage.Builder) {
+			_ = b.AResource(rh(other), dnsmessage.AResource{A: [4]byte{6, 6, 6, 6}})
+		}),
+		"not a response": answer(t, dnsmessage.Header{}, func(*dnsmessage.Builder) {}),
+		"server failure": answer(t, dnsmessage.Header{Response: true, RCode: dnsmessage.RCodeServerFailure}, func(*dnsmessage.Builder) {}),
+		"garbage":        []byte("not dns"),
+	}
+	for n, msg := range tests {
+		if _, err := parseAnswer(msg, "api.example"); err == nil {
+			t.Errorf("%s: accepted", n)
+		}
+	}
+}
+
+func FuzzParseAnswer(f *testing.F) {
+	f.Add(answer(f, dnsmessage.Header{Response: true}, func(b *dnsmessage.Builder) {
+		_ = b.AResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("api.example."), Class: dnsmessage.ClassINET},
+			dnsmessage.AResource{A: [4]byte{1, 2, 3, 4}})
+	}))
+	f.Fuzz(func(t *testing.T, msg []byte) {
+		addrs, err := parseAnswer(msg, "api.example")
+		if err != nil {
+			return
+		}
+		if len(addrs) == 0 || len(addrs) > 17 {
+			t.Fatalf("%d addresses", len(addrs))
+		}
+		for _, a := range addrs {
+			if !isPublic(a) {
+				t.Fatalf("accepted %s", a)
+			}
+		}
+	})
+}
+
+type fakeResolver map[string][]netip.Addr
+
+func (f fakeResolver) LookupIPv4(_ context.Context, name string) ([]netip.Addr, error) {
+	if a, ok := f[name]; ok {
+		return a, nil
+	}
+	return nil, errors.New("no such name")
+}
+
+// The bootstrap client resolves through the resolver, asks the firewall to
+// allow the addresses first, then connects; TLS is checked against the name.
+func TestBootstrapHTTP(t *testing.T) {
+	p := fakepia.New(t)
+	res := fakeResolver{"example.com": {netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2")}}
+	var allowed []netip.Addr
+	var dialled []string
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialled = append(dialled, addr)
+		if strings.HasPrefix(addr, "203.0.113.1:") {
+			return nil, errors.New("timeout")
+		}
+		return p.Dial(ctx, network, addr)
+	}
+	allowErr := error(nil)
+	hc := BootstrapHTTP(res, dial, func(ips []netip.Addr) error { allowed = append(allowed, ips...); return allowErr })
+	roots := x509.NewCertPool()
+	roots.AddCert(p.Web.Certificate())
+	hc.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+
+	list, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Regions[0].ID != fakepia.Region || len(allowed) != 2 || len(dialled) != 2 {
+		t.Errorf("allowed %v, dialled %v", allowed, dialled)
+	}
+
+	dialled = nil
+	allowErr = errors.New("nft failed")
+	hc.CloseIdleConnections()
+	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err == nil || len(dialled) != 0 {
+		t.Errorf("firewall refused: err = %v, dialled %v (want an error and no connection)", err, dialled)
+	}
+	if _, _, err := FetchServerList(context.Background(), hc, "https://unknown.example/x", p.ListKey); err == nil {
+		t.Error("unresolvable name: no error")
+	}
+}

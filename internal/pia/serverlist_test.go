@@ -105,18 +105,20 @@ func TestHostileContentIsRejected(t *testing.T) {
 		return `{"regions":[{"id":"` + id + `","port_forward":true,"servers":{"wg":[{"ip":"` + ip + `","cn":"` + cn + `"}],"meta":[{"ip":"1.2.3.4","cn":"m"}]}}]}`
 	}
 	tests := map[string]string{
-		"not JSON":           `{"regions":`,
-		"no regions":         `{"regions":[]}`,
-		"region id with /":   region("uk/../x", "1.2.3.4", "london1"),
-		"empty region id":    region("", "1.2.3.4", "london1"),
-		"private address":    region("uk", "10.0.0.243", "london1"),
-		"loopback address":   region("uk", "127.0.0.1", "london1"),
-		"IPv6 address":       region("uk", "2001:db8::1", "london1"),
-		"unspecified":        region("uk", "0.0.0.0", "london1"),
-		"name with a space":  region("uk", "1.2.3.4", "london 1"),
-		"name with a slash":  region("uk", "1.2.3.4", "london/1"),
-		"name too long":      region("uk", "1.2.3.4", strings.Repeat("a", 64)),
-		"name starts with -": region("uk", "1.2.3.4", "-london"),
+		"not JSON":                       `{"regions":`,
+		"no regions":                     `{"regions":[]}`,
+		"region id with /":               region("uk/../x", "1.2.3.4", "london1"),
+		"empty region id":                region("", "1.2.3.4", "london1"),
+		"private address":                region("uk", "10.0.0.243", "london1"),
+		"loopback address":               region("uk", "127.0.0.1", "london1"),
+		"IPv6 address":                   region("uk", "2001:db8::1", "london1"),
+		"unspecified":                    region("uk", "0.0.0.0", "london1"),
+		"name with a space":              region("uk", "1.2.3.4", "london 1"),
+		"name with a slash":              region("uk", "1.2.3.4", "london/1"),
+		"name too long":                  region("uk", "1.2.3.4", strings.Repeat("a", 64)),
+		"name starts with -":             region("uk", "1.2.3.4", "-london"),
+		"region name outside pvt.site":   strings.Replace(region("uk", "1.2.3.4", "london1"), `"port_forward"`, `"dns":"evil.example.com","port_forward"`, 1),
+		"region name pvt.site lookalike": strings.Replace(region("uk", "1.2.3.4", "london1"), `"port_forward"`, `"dns":"uk.pvt.site.evil.com","port_forward"`, 1),
 	}
 	for name, body := range tests {
 		if _, err := ParseSignedServerList(sign(t, body), &testKey().PublicKey); err == nil {
@@ -225,8 +227,8 @@ func FuzzParseServerList(f *testing.F) {
 		}
 		// Whatever is accepted must be safe to put into TLS and WireGuard settings.
 		for _, r := range list.Regions {
-			if !regionIDPattern.MatchString(r.ID) {
-				t.Fatalf("accepted region id %q", r.ID)
+			if !regionIDPattern.MatchString(r.ID) || (r.DNS != "" && !regionDNSPattern.MatchString(r.DNS)) {
+				t.Fatalf("accepted region %q (%q)", r.ID, r.DNS)
 			}
 			for _, s := range append(r.Servers.WireGuard, r.Servers.Meta...) {
 				if !s.IP.Is4() || s.IP.IsPrivate() || !s.IP.IsGlobalUnicast() || !cnPattern.MatchString(s.CN) {

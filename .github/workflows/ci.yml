@@ -249,7 +249,7 @@ jobs:
           # BSD-3-Clause plus Go's PATENTS file, an extra patent grant (the
           # same terms as the Go standard library); reported as a separate
           # license that is not in the list above. 'make licenses' checks it.
-          allow-dependencies-licenses: pkg:golang/golang.org/x/sys
+          allow-dependencies-licenses: pkg:golang/golang.org/x/sys, pkg:golang/golang.org/x/net
 
   workflow-security:
     name: GitHub Actions security (zizmor)
