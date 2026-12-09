@@ -44,6 +44,20 @@ var builtinProviders = map[string][]Upstream{
 
 const maxUpstreams = 4
 
+// BootstrapUpstreams are the DoH servers piavpn uses for its own lookups
+// while the tunnel is down. They are the configured ones in doh mode; in the
+// other modes, which only work through the tunnel, they are the provider's
+// DoH servers, or Quad9's for custom plain upstreams.
+func (d DNS) BootstrapUpstreams() []Upstream {
+	if d.Mode == DNSModeDoH {
+		return d.Upstreams
+	}
+	if u, ok := builtinProviders[d.Provider]; ok {
+		return u
+	}
+	return builtinProviders["quad9"]
+}
+
 // parseUpstreams reads DNS_UPSTREAMS for DNS_PROVIDER=custom. In doh mode each
 // entry is https://IP/path#tls-name; in plain mode each entry is an IP.
 func parseUpstreams(s, mode string) ([]Upstream, error) {

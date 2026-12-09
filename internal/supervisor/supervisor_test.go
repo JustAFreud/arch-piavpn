@@ -1,0 +1,347 @@
+package supervisor
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/firewall"
+	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
+	"github.com/JustAFreud/arch-piavpn/internal/pia"
+)
+
+// world holds the fakes and a fake clock: waiting advances it instantly, so
+// hours of backoff take no time.
+type world struct {
+	mu       sync.Mutex
+	now      time.Time
+	waits    []time.Duration
+	specs    []firewall.Spec
+	peers    []netcfg.Peer
+	deconfig int
+	// The tunnel: with a peer it handshakes continuously (LastHandshake is
+	// always "now"), unless noHandshake (never) or silent (stopped at the
+	// time silent was set).
+	noHandshake bool
+	silent      bool
+	silentSince time.Time
+	hasPeer     bool
+	// PIA
+	tokenErr    error
+	addKeyErr   map[string]error // by region
+	listErr     error
+	invalidated int
+	statuses    chan Status
+}
+
+func (w *world) Apply(_ context.Context, spec firewall.Spec) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	spec.BootstrapIPs = slices.Clone(spec.BootstrapIPs)
+	w.specs = append(w.specs, spec)
+	return nil
+}
+
+func (w *world) EnsureInterface(int) error { return nil }
+
+func (w *world) Configure(p netcfg.Peer) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.peers = append(w.peers, p)
+	w.hasPeer = true
+	return nil
+}
+
+func (w *world) Deconfigure() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deconfig++
+	w.hasPeer = false
+	return nil
+}
+
+func (w *world) Status() (netcfg.Status, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	st := netcfg.Status{HasPeer: w.hasPeer}
+	switch {
+	case !w.hasPeer || w.noHandshake:
+	case w.silent:
+		st.LastHandshake = w.silentSince
+	default:
+		st.LastHandshake = w.now
+	}
+	return st, nil
+}
+
+func region(id, ip string) pia.Region {
+	r := pia.Region{ID: id, PortForward: true}
+	r.Servers.WireGuard = []pia.Server{{IP: netip.MustParseAddr(ip), CN: id + "-1"}}
+	r.Servers.Meta = r.Servers.WireGuard
+	return r
+}
+
+func (w *world) ServerList(context.Context) (*pia.ServerList, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.listErr != nil {
+		return nil, false, w.listErr
+	}
+	return &pia.ServerList{Regions: []pia.Region{region("uk", "203.0.113.1"), region("nl", "203.0.113.2"), region("de", "203.0.113.3")}}, false, nil
+}
+
+func (w *world) Token(context.Context) (config.Secret, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return config.NewSecret("token"), w.tokenErr
+}
+
+func (w *world) InvalidateToken() { w.mu.Lock(); w.invalidated++; w.mu.Unlock() }
+
+func (w *world) AddKey(_ context.Context, r pia.Region, s pia.Server, _ config.Secret, _ pia.Key) (*pia.Peer, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.addKeyErr[r.ID]; err != nil {
+		return nil, err
+	}
+	return &pia.Peer{Endpoint: netip.AddrPortFrom(s.IP, 1337), PeerIP: netip.MustParseAddr("10.13.1.2"), ServerVIP: netip.MustParseAddr("10.13.128.1"), TLSMode: "pinned PIA CA"}, nil
+}
+
+func (w *world) after(d time.Duration) <-chan time.Time {
+	w.mu.Lock()
+	w.now = w.now.Add(d)
+	w.waits = append(w.waits, d)
+	w.mu.Unlock()
+	c := make(chan time.Time, 1)
+	c <- time.Time{}
+	return c
+}
+
+func (w *world) clock() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.now }
+
+// newWorld builds the fakes and a supervisor; set up failures on the world,
+// then call start.
+func newWorld(t *testing.T, regions ...string) (*world, *Supervisor) {
+	t.Helper()
+	if len(regions) == 0 {
+		regions = []string{"uk", "nl", "de"}
+	}
+	w := &world{now: time.Unix(1_800_000_000, 0), addKeyErr: map[string]error{}, statuses: make(chan Status, 10000)}
+	cfg := &config.Config{PIA: config.PIA{Regions: regions}, Network: config.Network{WGMTU: 1420},
+		DNS: config.DNS{Mode: config.DNSModeDoH, Upstreams: []config.Upstream{{Addr: netip.MustParseAddr("9.9.9.9")}}}}
+	s := New(cfg, firewall.Spec{InboundPorts: []uint16{8080}}, w, w, w, slog.New(slog.NewTextHandler(io.Discard, nil)), func(st Status) { w.statuses <- st })
+	s.after, s.now = w.after, w.clock
+	return w, s
+}
+
+// start runs the supervisor until the test ends.
+func start(t *testing.T, s *Supervisor) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+// waitState waits (in real time) until the supervisor reports a state, and
+// returns that status. It fails the test if the state does not come.
+func (w *world) waitState(t *testing.T, want State) Status {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case st := <-w.statuses:
+			if st.State == want {
+				return st
+			}
+		case <-timeout:
+			t.Fatalf("state %s never came", want)
+		}
+	}
+}
+
+func TestConnectsToTheFirstRegion(t *testing.T) {
+	w, s := newWorld(t)
+	start(t, s)
+	st := w.waitState(t, Connected)
+	if st.Region != "uk" || st.Endpoint != netip.MustParseAddrPort("203.0.113.1:1337") || st.PeerIP != netip.MustParseAddr("10.13.1.2") {
+		t.Errorf("status = %+v", st)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.peers) != 1 || w.peers[0].Endpoint != st.Endpoint || w.peers[0].PrivateKey == w.peers[0].PublicKey {
+		t.Errorf("configured peers = %+v", w.peers)
+	}
+	// The firewall: first only the DoH servers, then also the chosen server
+	// for addKey, and once connected only the endpoint (no bootstrap at all).
+	first, last := w.specs[0], w.specs[len(w.specs)-1]
+	if !slices.Equal(first.BootstrapIPs, []netip.Addr{netip.MustParseAddr("9.9.9.9")}) || first.WGEndpoint.IsValid() {
+		t.Errorf("first spec = %+v", first)
+	}
+	if !slices.ContainsFunc(w.specs, func(s firewall.Spec) bool { return slices.Contains(s.BootstrapIPs, netip.MustParseAddr("203.0.113.1")) }) {
+		t.Error("the server was never allowed for addKey")
+	}
+	if last.WGEndpoint != st.Endpoint || len(last.BootstrapIPs) != 0 || !slices.Equal(last.InboundPorts, []uint16{8080}) {
+		t.Errorf("connected spec = %+v", last)
+	}
+}
+
+func TestFailsOverToTheNextRegionAtOnce(t *testing.T) {
+	w, s := newWorld(t)
+	w.addKeyErr["uk"] = &pia.StatusError{Op: "addKey", Status: 503}
+	start(t, s)
+	if st := w.waitState(t, Connected); st.Region != "nl" {
+		t.Errorf("connected to %s, want nl", st.Region)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, d := range w.waits {
+		if d >= backoffMin*8/10 {
+			t.Errorf("waited %s before trying the next region", d)
+		}
+	}
+}
+
+func TestBacksOffWhenEveryRegionFails(t *testing.T) {
+	w, s := newWorld(t)
+	w.listErr = errors.New("unreachable")
+	start(t, s)
+	// Let several rounds pass.
+	for range 6 {
+		w.waitState(t, Connecting)
+	}
+	w.mu.Lock()
+	var backoffs []time.Duration
+	for _, d := range w.waits {
+		if d >= backoffMin*8/10 {
+			backoffs = append(backoffs, d)
+		}
+	}
+	w.listErr = nil
+	w.mu.Unlock()
+	if len(backoffs) < 3 {
+		t.Fatalf("backoffs %v", backoffs)
+	}
+	if backoffs[2] <= backoffs[0] {
+		t.Errorf("backoff does not grow: %v", backoffs)
+	}
+	w.waitState(t, Connected) // recovers once the list is reachable
+}
+
+func TestBadCredentialsWaitLong(t *testing.T) {
+	w, s := newWorld(t)
+	w.tokenErr = pia.ErrBadCredentials
+	start(t, s)
+	st := w.waitState(t, AuthFailed)
+	if st.LastError == "" {
+		t.Error("no error in the status")
+	}
+	w.mu.Lock()
+	w.tokenErr = nil
+	w.mu.Unlock()
+	w.waitState(t, Connected)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !slices.ContainsFunc(w.waits, func(d time.Duration) bool { return d >= authRetryMin && d <= authRetryMax }) {
+		t.Errorf("no 30-60 minute wait after bad credentials: %v", w.waits)
+	}
+}
+
+func TestNoHandshakeMeansTheNextRegion(t *testing.T) {
+	w, s := newWorld(t)
+	w.noHandshake = true
+	start(t, s)
+	w.waitState(t, Connecting)
+	w.waitState(t, Connecting) // a failed attempt reports the error
+	w.mu.Lock()
+	w.noHandshake = false
+	deconfig := w.deconfig
+	w.mu.Unlock()
+	w.waitState(t, Connected)
+	if deconfig == 0 {
+		t.Error("the peer without a handshake was not removed")
+	}
+}
+
+func TestStaleHandshakeReconnects(t *testing.T) {
+	w, s := newWorld(t)
+	start(t, s)
+	w.waitState(t, Connected)
+	w.mu.Lock()
+	w.silent, w.silentSince = true, w.now // the server goes silent
+	w.mu.Unlock()
+	w.waitState(t, Reconnecting)
+	w.mu.Lock()
+	w.silent = false
+	w.mu.Unlock()
+	st := w.waitState(t, Connected)
+	if st.Region != "uk" {
+		t.Errorf("reconnected to %s; the same region comes first", st.Region)
+	}
+}
+
+func TestAddKeyUnauthorizedRenewsTheToken(t *testing.T) {
+	w, s := newWorld(t)
+	w.addKeyErr["uk"] = &pia.StatusError{Op: "addKey", Status: 401}
+	start(t, s)
+	w.waitState(t, Connected)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.invalidated == 0 {
+		t.Error("a rejected token was not invalidated")
+	}
+}
+
+func TestCommands(t *testing.T) {
+	w, s := newWorld(t)
+	start(t, s)
+	w.waitState(t, Connected)
+
+	s.Stop()
+	w.waitState(t, Stopped)
+	time.Sleep(50 * time.Millisecond) // let stopped() clear the peer
+	w.mu.Lock()
+	last := w.specs[len(w.specs)-1]
+	hasPeer := w.hasPeer
+	w.mu.Unlock()
+	if hasPeer || last.WGEndpoint.IsValid() {
+		t.Errorf("stopped but the peer (%v) or endpoint (%v) is still there", hasPeer, last.WGEndpoint)
+	}
+	s.Reconnect() // ignored while stopped
+	s.Start()
+	w.waitState(t, Connected)
+
+	s.Reconnect()
+	w.waitState(t, Reconnecting)
+	w.waitState(t, Connected)
+}
+
+func TestNoUsableRegion(t *testing.T) {
+	w, s := newWorld(t, "atlantis")
+	start(t, s)
+	st := w.waitState(t, Connecting)
+	for st.LastError == "" {
+		st = w.waitState(t, Connecting)
+	}
+	if want := "none of PIA_REGIONS"; !strings.Contains(st.LastError, want) {
+		t.Errorf("error %q, want %q", st.LastError, want)
+	}
+}
+
+func TestBackoffBounds(t *testing.T) {
+	for failures, want := range map[int]time.Duration{0: backoffMin, 1: 2 * backoffMin, 3: 8 * backoffMin, 100: backoffMax} {
+		for range 50 {
+			if d := backoff(failures); d < want*8/10 || d > want*12/10 {
+				t.Fatalf("backoff(%d) = %s, want %s ±20%%", failures, d, want)
+			}
+		}
+	}
+}
