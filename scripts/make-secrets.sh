@@ -6,16 +6,19 @@
 # so its root user can read a file only if root owns it, and nobody else on
 # the host should be able to read your PIA password.
 #
-# Usage: scripts/make-secrets.sh   (SECRETS_DIR defaults to ./secrets)
+# Usage: make secrets, or scripts/make-secrets.sh from any directory.
+# SECRETS_DIR defaults to secrets/ next to compose.yaml, where Compose looks.
 set -euo pipefail
 
-dir="${SECRETS_DIR:-./secrets}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+dir="${SECRETS_DIR:-$root/secrets}"
 SUDO=sudo
 [[ "$EUID" -eq 0 ]] && SUDO=""
 
 umask 077
 mkdir -p "$dir"
 chmod 0700 "$dir"
+echo "Secret files go in $dir"
 
 # write_secret NAME PROMPT SILENT: ask for a value unless the file exists.
 write_secret() {
@@ -23,11 +26,16 @@ write_secret() {
   if [[ -e "$file" ]]; then
     echo "keeping existing $file"
   else
-    if [[ "$silent" == yes ]]; then
-      IFS= read -r -s -p "$prompt: " value; echo
-    else
-      IFS= read -r -p "$prompt: " value
+    # read fails when there is no input, e.g. without a terminal.
+    local flags=(-p "$prompt: ")
+    [[ "$silent" == yes ]] && flags+=(-s)
+    if ! IFS= read -r "${flags[@]}" value; then
+      echo >&2
+      echo "ERROR: no input for $name. Run 'make secrets' in a terminal (not through a tool" >&2
+      echo "without one): it asks for your PIA username and password." >&2
+      exit 1
     fi
+    [[ "$silent" == yes ]] && echo
     [[ -n "$value" ]] || { echo "ERROR: $name cannot be empty" >&2; exit 1; }
     # IFS= keeps leading and trailing spaces, which can be part of a password.
     # The value goes through stdin, so it never appears in a process list.
