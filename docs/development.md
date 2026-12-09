@@ -77,7 +77,18 @@ Run `make help` for the full list. The most used ones:
 | Command | What it does |
 |---|---|
 | `make check` | every local gate: lint, race tests, govulncheck, secret scan, shellcheck, Dockerfile lint |
-| `make test` | unit tests with the race detector |
+| `make test` | unit tests with the race detector, and the 85% coverage floor for security-critical packages |
 | `make fuzz FUZZTIME=2m` | every fuzz target, for the given time each |
 | `make cover` | coverage report in `coverage.html` |
 | `make build` / `make image` | the binary in `bin/`, or the container image |
+
+## Adding a setting
+
+1. Read it in `internal/config/config.go`, in the `load…` function for its area, with `parse`
+   and a parser from `parse.go` (or a new one that returns an error saying what is expected).
+2. Add the key to `knownKeys`, so it is not reported as a typo.
+3. If it holds a credential, read it with `l.secret(...)`: it then comes only from a file and is
+   wrapped in `Secret`, which never prints its value.
+4. Add a valid case to `TestLoadValidSettings`, an error case to `TestLoadErrors`, and, if it takes
+   free text, a parameter to `FuzzLoad` with an invariant in `checkInvariants`.
+5. Document it in the README configuration table.

@@ -48,8 +48,9 @@ lint: ## Static analysis (golangci-lint: gosec, staticcheck, errcheck, revive, g
 	golangci-lint run ./...
 
 .PHONY: test
-test: ## Unit tests with the race detector
+test: ## Unit tests with the race detector, then the coverage floor for security-critical packages
 	go test -race -count=1 ./...
+	scripts/coverage-gate.sh
 
 .PHONY: cover
 cover: ## Unit tests with a coverage report (coverage.html)
