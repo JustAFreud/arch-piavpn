@@ -84,6 +84,7 @@ Run `make help` for the full list. The most used ones:
 | `make hardening` | builds the image, starts the stack with test credentials, and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
 | `make integration` | integration tests on the real kernel (firewall, routing), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
+| `make live` | checks against PIA's real servers, without credentials: the server list's signature and the pinned CA |
 | `make secrets` | creates the PIA secret files, owned by root with mode 0400 |
 
 ## Adding a setting
