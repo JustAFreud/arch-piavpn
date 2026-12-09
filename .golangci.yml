@@ -1,0 +1,46 @@
+# golangci-lint v2 configuration.
+# Goal: catch bugs and security issues early, and keep code easy to read.
+version: "2"
+
+run:
+  timeout: 5m
+  build-tags:
+    - integration
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - gosec       # security problems (weak crypto, file permissions, injection, ...)
+    - revive      # readability: doc comments, naming
+    - gocyclo     # keep functions small enough to understand
+    - errorlint   # correct use of wrapped errors
+    - bodyclose   # HTTP response bodies are always closed
+    - noctx       # outgoing requests carry a context (timeouts, cancellation)
+    - misspell
+    - unconvert
+    - nolintlint  # every //nolint must name the linter and give a reason
+  settings:
+    gocyclo:
+      min-complexity: 15
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: package-comments
+        - name: exported
+        - name: var-naming
+        - name: indent-error-flow
+        - name: early-return
+        - name: unused-parameter
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+  exclusions:
+    presets:
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

@@ -1,0 +1,26 @@
+# Build output
+/bin/
+/piavpn
+/dist/
+*.test
+coverage.out
+coverage.html
+
+# Local configuration and credentials: never commit these.
+.env
+/secrets/
+*.key
+*.pem
+!assets/*.pem
+
+# Test artifacts
+*.pcap
+/test/out/
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Local handoff notes (machine-specific, not for the public repo)
+/VM-HANDOFF.md

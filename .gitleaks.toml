@@ -1,0 +1,4 @@
+# gitleaks configuration: use the upstream rule set unchanged.
+# Test keys are generated at test runtime, never committed, so no allowlist is needed.
+[extend]
+useDefault = true

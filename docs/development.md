@@ -1,0 +1,70 @@
+# Development guide
+
+This guide is for engineers working on arch-piavpn. It grows with the project.
+The code tour, test layers and conventions sections are added as those parts are built.
+
+## Development environment
+
+The supported development machine is **Ubuntu Server 24.04 LTS on x86_64**. This matches the
+GitHub Actions runners, so local results and CI results agree. A dedicated VM is recommended:
+- the tests create privileged containers, change firewall rules inside network namespaces,
+  capture packets and inject network faults;
+- membership of the `docker` group is equivalent to root.
+
+Recommended VM size: 2 vCPU, 4 GB RAM, 40 GB disk, with bridged networking (useful for testing
+the WebUI from another machine on the LAN).
+
+### One-command setup
+
+```bash
+git clone https://github.com/JustAFreud/arch-piavpn.git
+cd arch-piavpn
+scripts/dev-setup-ubuntu.sh
+```
+
+The script is idempotent and verifies a pinned SHA-256 for every binary it downloads. It
+installs:
+
+| Tool | Used for |
+|---|---|
+| Docker Engine, buildx, compose (Docker's apt repo) | building the image, integration, E2E and leak tests |
+| Go | building and unit, fuzz and race tests (`gcc` is required for `-race`) |
+| golangci-lint | static analysis, including `gosec` |
+| gitleaks, pre-commit | blocking secrets before they are committed |
+| trivy | image and configuration vulnerability scans |
+| cosign | verifying signed base images and releases |
+| gh | GitHub CLI |
+| tcpdump, nftables, wireguard-tools, iproute2, dnsutils, shellcheck | network, leak and script tests |
+
+It also loads the `wireguard` kernel module now and at every boot. Containers share the host
+kernel, so the module has to exist on the host.
+
+After the script finishes:
+
+```bash
+newgrp docker          # or log out and back in, to pick up the docker group
+gh auth login          # only needed to push or open pull requests
+pre-commit install     # secret scan and formatting checks on every commit
+make check             # runs the same gates as CI
+```
+
+### Updating pinned tool versions
+
+Tool versions are pinned in three places, which must stay in step:
+- `scripts/dev-setup-ubuntu.sh` (version and SHA-256),
+- the `Makefile`,
+- `.github/workflows/`.
+
+Take the new SHA-256 from the project's official release checksums file, never from a mirror.
+
+## Everyday commands
+
+Run `make help` for the full list. The most used ones:
+
+| Command | What it does |
+|---|---|
+| `make check` | every local gate: lint, race tests, govulncheck, secret scan, shellcheck, Dockerfile lint |
+| `make test` | unit tests with the race detector |
+| `make fuzz FUZZTIME=2m` | every fuzz target, for the given time each |
+| `make cover` | coverage report in `coverage.html` |
+| `make build` / `make image` | the binary in `bin/`, or the container image |
