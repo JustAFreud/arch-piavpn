@@ -31,6 +31,7 @@ func New(t testing.TB) *Server {
 		WG: httptest.NewUnstartedServer(p.WGHandler()), PF: httptest.NewUnstartedServer(p.PFHandler())}
 	s.Web.Config.ErrorLog, s.WG.Config.ErrorLog, s.PF.Config.ErrorLog = quiet, quiet, quiet
 	s.WG.TLS, s.PF.TLS = p.WGTLS(), p.WGTLS()
+	s.Web.EnableHTTP2 = true // DoH needs it, as on Quad9
 	s.Web.StartTLS()
 	s.WG.StartTLS()
 	s.PF.StartTLS()

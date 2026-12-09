@@ -52,7 +52,7 @@ func init() {
 }
 
 func readPool(name string) (*x509.CertPool, error) {
-	data, err := os.ReadFile(filepath.Join(fakepiaAnchors, name))
+	data, err := os.ReadFile(filepath.Join(fakepiaAnchors, name)) //nolint:gosec // fixed names in the anchors directory
 	if err != nil {
 		return nil, err
 	}

@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -30,9 +29,6 @@ type DoHResolver struct {
 	Upstreams []config.Upstream
 	Dial      DialFunc
 	Roots     *x509.CertPool // nil means the system's roots
-
-	mu      sync.Mutex
-	clients map[config.Upstream]*http.Client // one per upstream, for connection reuse
 }
 
 // LookupIPv4 returns the public IPv4 addresses of name, trying each
@@ -58,27 +54,21 @@ func (r *DoHResolver) LookupIPv4(ctx context.Context, name string) ([]netip.Addr
 	return nil, fmt.Errorf("resolving %s: %w", name, errors.Join(errs...))
 }
 
+// client makes one query's client. Like BootstrapHTTP's, its connection is
+// not kept: the firewall may close the way to the upstream between queries.
 func (r *DoHResolver) client(u config.Upstream) *http.Client {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.clients == nil {
-		r.clients = map[config.Upstream]*http.Client{}
-	}
-	if c, ok := r.clients[u]; ok {
-		return c
-	}
 	addr := net.JoinHostPort(u.Addr.String(), "443")
-	c := &http.Client{
+	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			DialContext:       func(ctx context.Context, network, _ string) (net.Conn, error) { return r.Dial(ctx, network, addr) },
-			TLSClientConfig:   &tls.Config{RootCAs: r.Roots, ServerName: u.TLSName, MinVersion: tls.VersionTLS12},
+			DialContext:     func(ctx context.Context, network, _ string) (net.Conn, error) { return r.Dial(ctx, network, addr) },
+			TLSClientConfig: &tls.Config{RootCAs: r.Roots, ServerName: u.TLSName, MinVersion: tls.VersionTLS12},
+			// HTTP/2: some DoH servers (Quad9) answer HTTP/1.1 with 505.
 			ForceAttemptHTTP2: true,
+			DisableKeepAlives: true, // with HTTP/2 too: one request per connection
 			Proxy:             nil,
 		},
 	}
-	r.clients[u] = c
-	return c
 }
 
 func (r *DoHResolver) ask(ctx context.Context, u config.Upstream, query []byte, name string) ([]netip.Addr, error) {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end: the gateway against the fake PIA (test/fakepia), over a real
 # WireGuard tunnel. It connects, carries traffic, fails over to the next
-# region, recovers from a deleted interface and a killed core, and stops
-# trying for a while when the credentials are wrong.
+# region, recovers from a deleted interface, a killed core and a failing PIA
+# API, and stops trying for a while when the credentials are wrong.
 #
 # Usage: test/e2e/run.sh [IMAGE]   (default arch-piavpn:test-fakepia, a test
 # build from "make test-image"; needs docker, sudo and go)
@@ -84,6 +84,27 @@ start FAKEPIA_FAIL_REGIONS=uk
 expect "connected" "$(vpn_status state)" CONNECTED
 expect "to the next region" "$(vpn_status region)" nl
 expect "traffic goes through the tunnel" "$(through_tunnel)" "$(vpn_status "tunnel ip")"
+stack_cleanup
+
+echo "==> PIA's token API fails, then recovers"
+# Every attempt resets the firewall's bootstrap set; a connection kept from
+# a failed attempt would then hang, attempt after attempt.
+stack_init "$IMAGE" piavpn-e2e FAKEPIA_TOKEN_STATUS=502
+stack_up -d vpn
+deadline=$((SECONDS + 90))
+until [[ "$(vpn_status "last error")" == *"HTTP 502"* ]] || (( SECONDS >= deadline )); do sleep 1; done
+if [[ "$(vpn_status "last error")" == *"HTTP 502"* ]]; then
+  pass "the failure is reported"
+  docker exec "$(compose ps -q fakepia)" fakepia token-status 0
+  if wait_status CONNECTED 120; then
+    pass "connected once PIA answers again"
+    expect "traffic goes through the tunnel" "$(through_tunnel)" "$(vpn_status "tunnel ip")"
+  else
+    fail "did not connect after the token API recovered"
+  fi
+else
+  fail "the token failure was not reported: '$(vpn_status "last error")'"
+fi
 stack_cleanup
 
 echo "==> wrong credentials"
