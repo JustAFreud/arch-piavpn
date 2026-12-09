@@ -18,7 +18,7 @@ concurrency:
 jobs:
   lint:
     name: lint (golangci-lint)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -34,7 +34,7 @@ jobs:
 
   test:
     name: unit tests (race) and fuzz smoke
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -49,7 +49,7 @@ jobs:
 
   vuln:
     name: known vulnerabilities (govulncheck)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -63,7 +63,7 @@ jobs:
 
   secrets:
     name: secret scan (gitleaks)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -79,7 +79,7 @@ jobs:
 
   shell:
     name: shell scripts (shellcheck)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -90,7 +90,7 @@ jobs:
 
   container-config:
     name: Dockerfile and compose checks (hadolint, trivy config)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -111,7 +111,7 @@ jobs:
 
   licenses:
     name: dependency licenses (GPL-3.0 compatible)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -126,7 +126,7 @@ jobs:
   dependency-review:
     name: dependency review (new vulnerable or incompatible deps)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -140,7 +140,7 @@ jobs:
 
   workflow-security:
     name: GitHub Actions security (zizmor)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:

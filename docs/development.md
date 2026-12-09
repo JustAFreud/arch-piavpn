@@ -5,8 +5,8 @@ The code tour, test layers and conventions sections are added as those parts are
 
 ## Development environment
 
-The supported development machine is **Ubuntu Server 24.04 LTS on x86_64**. This matches the
-GitHub Actions runners, so local results and CI results agree. A dedicated VM is recommended:
+The supported development machine is **Ubuntu Server 26.04 LTS on x86_64** (24.04 also works).
+This matches the GitHub Actions runners, so local results and CI results agree. A dedicated VM is recommended:
 - the tests create privileged containers, change firewall rules inside network namespaces,
   capture packets and inject network faults;
 - membership of the `docker` group is equivalent to root.
@@ -22,7 +22,8 @@ cd arch-piavpn
 scripts/dev-setup-ubuntu.sh
 ```
 
-The script is idempotent and verifies a pinned SHA-256 for every binary it downloads. It
+The script is idempotent: re-run it after an Ubuntu release upgrade to restore the Docker and
+GitHub CLI apt sources, which the upgrader disables. It verifies a pinned SHA-256 for every binary it downloads. It
 installs:
 
 | Tool | Used for |
