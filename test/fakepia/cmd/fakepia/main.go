@@ -1,8 +1,9 @@
 // Command fakepia runs a fake PIA in a container, for end-to-end tests: the
 // web API and DoH on :443, addKey on :1337, and a real WireGuard server on
-// UDP 1337. Its tunnel address (10.13.128.1) serves port forwarding on
-// :19999, as PIA's servers do, and on :80 answers with the caller's address:
-// proof that a request came through the tunnel.
+// UDP 1337. Port forwarding is on :19999 of the server's address, and
+// answers only callers inside the tunnel (10.13.0.0/16). The tunnel address
+// (10.13.128.1) answers on :80 with the caller's address: proof that a
+// request came through the tunnel.
 //
 // It needs NET_ADMIN and the host's wireguard module. Settings (environment):
 //
@@ -25,6 +26,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -134,12 +136,13 @@ func run() error {
 	for _, r := range list(os.Getenv("FAKEPIA_FAIL_REGIONS")) {
 		p.FailRegions[r] = true
 	}
+	p.PFFrom = netip.MustParsePrefix(tunnelIP + "/16").Masked()
 
 	servers := []*http.Server{
 		{Addr: ":443", Handler: p.WebHandler(), TLSConfig: p.WebTLS()},
 		{Addr: ":1337", Handler: p.WGHandler(), TLSConfig: p.WGTLS()},
 		{Addr: tunnelIP + ":80", Handler: http.HandlerFunc(whoami)},
-		{Addr: tunnelIP + ":19999", Handler: p.PFHandler(), TLSConfig: p.WGTLS()},
+		{Addr: publicIP + ":19999", Handler: p.PFHandler(), TLSConfig: p.WGTLS()},
 		{Addr: controlAddr, Handler: control(p)},
 	}
 	errs := make(chan error, len(servers))

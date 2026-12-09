@@ -15,8 +15,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 )
 
-// pfPort is the port-forwarding API, served on the server's address inside
-// the tunnel (addKey's server_vip).
+// pfPort is the port-forwarding API's port on a WireGuard server.
 const pfPort = 19999
 
 // Grant is a forwarded port: what getSignature returns, decoded. Payload
@@ -35,20 +34,20 @@ type BindError struct{ Message string }
 
 func (e *BindError) Error() string { return "PIA refused to bind the port: " + e.Message }
 
-// PortForwardClient asks a server for a forwarded port and keeps it bound.
-// Its calls go to the server's tunnel address, so they travel inside the
-// tunnel; the certificate is checked as for addKey (serverTLS).
+// PortForwardClient asks the server we are connected to for a forwarded
+// port, and keeps it bound. The calls go to the server's WireGuard address,
+// as in PIA's own scripts; with an unmarked socket that address is routed
+// through the tunnel. The certificate is checked as for addKey (serverTLS).
 type PortForwardClient struct {
-	Dial            DialFunc // an unmarked dialer: the tunnel carries these calls
+	Dial            DialFunc // unmarked, so the calls travel inside the tunnel
 	CA, PublicRoots *x509.CertPool
 }
 
-// GetSignature asks server s, through its tunnel address gateway, for a
-// forwarded port.
-func (c *PortForwardClient) GetSignature(ctx context.Context, r Region, s Server, gateway netip.Addr, token config.Secret) (*Grant, error) {
-	op := fmt.Sprintf("getSignature from %s (%s)", s.CN, gateway)
+// GetSignature asks server s for a forwarded port.
+func (c *PortForwardClient) GetSignature(ctx context.Context, r Region, s Server, token config.Secret) (*Grant, error) {
+	op := fmt.Sprintf("getSignature from %s (%s)", s.CN, s.IP)
 	body, _, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
-		return serverGet(ctx, c.Dial, netip.AddrPortFrom(gateway, pfPort), name, roots, "/getSignature", url.Values{"token": {token.Value()}}, op)
+		return serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), name, roots, "/getSignature", url.Values{"token": {token.Value()}}, op)
 	})
 	if err != nil {
 		return nil, err
@@ -62,11 +61,11 @@ func (c *PortForwardClient) GetSignature(ctx context.Context, r Region, s Server
 
 // BindPort binds (or keeps bound) the grant's port on server s. PIA drops
 // a port that is not bound again within about 15 minutes.
-func (c *PortForwardClient) BindPort(ctx context.Context, r Region, s Server, gateway netip.Addr, g *Grant) error {
-	op := fmt.Sprintf("bindPort %d on %s (%s)", g.Port, s.CN, gateway)
+func (c *PortForwardClient) BindPort(ctx context.Context, r Region, s Server, g *Grant) error {
+	op := fmt.Sprintf("bindPort %d on %s (%s)", g.Port, s.CN, s.IP)
 	q := url.Values{"payload": {g.Payload.Value()}, "signature": {g.Signature.Value()}}
 	body, _, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
-		return serverGet(ctx, c.Dial, netip.AddrPortFrom(gateway, pfPort), name, roots, "/bindPort", q, op)
+		return serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), name, roots, "/bindPort", q, op)
 	})
 	if err != nil {
 		return err

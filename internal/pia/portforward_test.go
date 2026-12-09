@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +13,6 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/test/fakepia"
 )
-
-var fakeGateway = netip.MustParseAddr("10.13.128.1")
 
 // pfSetup returns a fake PIA, a client for it, the region and a token.
 func pfSetup(t *testing.T) (*fakepia.Server, *PortForwardClient, Region, config.Secret) {
@@ -31,7 +28,7 @@ func pfSetup(t *testing.T) (*fakepia.Server, *PortForwardClient, Region, config.
 func TestPortForward(t *testing.T) {
 	p, c, r, tok := pfSetup(t)
 	s := r.Servers.WireGuard[0]
-	g, err := c.GetSignature(context.Background(), r, s, fakeGateway, tok)
+	g, err := c.GetSignature(context.Background(), r, s, tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +39,7 @@ func TestPortForward(t *testing.T) {
 		t.Errorf("expires in %s, want about 60 days", left)
 	}
 	for i := 0; i < 2; i++ {
-		if err := c.BindPort(context.Background(), r, s, fakeGateway, g); err != nil {
+		if err := c.BindPort(context.Background(), r, s, g); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -83,7 +80,7 @@ func TestPortForwardErrors(t *testing.T) {
 			if tt.early {
 				setup()
 			}
-			g, err := c.GetSignature(context.Background(), r, s, fakeGateway, tok)
+			g, err := c.GetSignature(context.Background(), r, s, tok)
 			if tt.bind {
 				if err != nil {
 					t.Fatal(err)
@@ -91,7 +88,7 @@ func TestPortForwardErrors(t *testing.T) {
 				if !tt.early {
 					setup()
 				}
-				err = c.BindPort(context.Background(), r, s, fakeGateway, g)
+				err = c.BindPort(context.Background(), r, s, g)
 			}
 			if err == nil || !tt.check(err) {
 				t.Fatalf("err = %v", err)

@@ -88,6 +88,7 @@ type PIA struct {
 	BindStatus      int    // bindPort answers this HTTP status when set
 	BindRefusal     string // bindPort answers status ERROR with this message when set
 	PFLifetime      time.Duration
+	PFFrom          netip.Prefix     // when set, port-forwarding callers outside it get 403
 	Binds           []uint16         // ports bound, one entry per successful bindPort
 	grants          map[string]grant // by payload
 	granted         uint16           // ports granted so far
@@ -200,6 +201,10 @@ type grant struct {
 func (p *PIA) getSignature(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
+	if !p.pfCaller(r) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	if p.SignatureStatus != 0 {
 		w.WriteHeader(p.SignatureStatus)
 		return
@@ -228,6 +233,8 @@ func (p *PIA) bindPort(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ERROR", "message": msg})
 	}
 	switch g, ok := p.grants[r.URL.Query().Get("payload")]; {
+	case !p.pfCaller(r):
+		w.WriteHeader(http.StatusForbidden)
 	case p.BindStatus != 0:
 		w.WriteHeader(p.BindStatus)
 	case p.BindRefusal != "":
@@ -240,6 +247,16 @@ func (p *PIA) bindPort(w http.ResponseWriter, r *http.Request) {
 		p.Binds = append(p.Binds, g.port)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "OK", "message": "port scheduled for add"})
 	}
+}
+
+// pfCaller reports whether the caller may use port forwarding: with PFFrom
+// set, only from inside the tunnel, as on PIA's servers.
+func (p *PIA) pfCaller(r *http.Request) bool {
+	if !p.PFFrom.IsValid() {
+		return true
+	}
+	from, err := netip.ParseAddrPort(r.RemoteAddr)
+	return err == nil && p.PFFrom.Contains(from.Addr().Unmap())
 }
 
 func (p *PIA) knownToken(tok string) bool {
