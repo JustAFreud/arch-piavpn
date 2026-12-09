@@ -24,3 +24,6 @@ coverage.html
 
 # Local handoff notes (machine-specific, not for the public repo)
 /VM-HANDOFF.md
+
+# Personal Claude Code settings (machine-specific)
+.claude/settings.local.json
