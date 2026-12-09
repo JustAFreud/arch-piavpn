@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -66,17 +67,27 @@ func setFailing(regions string) error {
 	return nil
 }
 
+// regionID is what a PIA region id looks like.
+var regionID = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+
 // control serves setFailing's requests.
 func control(p *fakepia.PIA) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /fail", func(w http.ResponseWriter, r *http.Request) {
+		ids := list(r.FormValue("regions"))
+		for _, id := range ids {
+			if !regionID.MatchString(id) {
+				http.Error(w, "not a region id", http.StatusBadRequest)
+				return
+			}
+		}
 		p.Lock()
 		p.FailRegions = map[string]bool{}
-		for _, id := range list(r.FormValue("regions")) {
+		for _, id := range ids {
 			p.FailRegions[id] = true
 		}
 		p.Unlock()
-		log.Printf("failing regions now %v", list(r.FormValue("regions")))
+		log.Printf("failing regions now %q", ids)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
