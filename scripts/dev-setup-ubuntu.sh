@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Prepares an Ubuntu 24.04 LTS (x86_64) machine for arch-piavpn development.
+# Prepares an Ubuntu 26.04 LTS (x86_64) machine for arch-piavpn development.
+# Ubuntu 24.04 also works.
 #
 # Installs: Docker Engine (+ buildx, compose), Go, golangci-lint, gitleaks,
 # trivy, cosign, gh, pre-commit, and the networking tools the tests use.
@@ -58,6 +59,14 @@ has_version() {
   [[ "$out" == *"$version"* ]]
 }
 
+# set_apt_source FILE LINE: write an apt source, replacing whatever is there.
+# Ubuntu release upgrades disable third-party sources (and Docker's names the
+# release), so they are rewritten on every run, not only on first install.
+set_apt_source() {
+  local file="$1" line="$2"
+  echo "$line" | sudo tee "/etc/apt/sources.list.d/${file}" >/dev/null
+}
+
 # ---- Steps ------------------------------------------------------------------
 
 check_platform() {
@@ -68,9 +77,10 @@ check_platform() {
   if [[ "${ID:-}" != "ubuntu" ]]; then
     die "this script targets Ubuntu (found ${ID:-unknown})"
   fi
-  if [[ "${VERSION_ID:-}" != "24.04" ]]; then
-    warn "tested on Ubuntu 24.04; found ${VERSION_ID:-unknown}, continuing anyway"
-  fi
+  case "${VERSION_ID:-}" in
+    26.04|24.04) ;;
+    *) warn "tested on Ubuntu 26.04 and 24.04; found ${VERSION_ID:-unknown}, continuing anyway" ;;
+  esac
   [[ "$EUID" -ne 0 ]] || die "run as your normal user, not root (sudo is used where needed)"
   sudo -v || die "this user needs sudo rights"
 }
@@ -87,24 +97,19 @@ install_apt_packages() {
 }
 
 install_docker() {
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 \
-     && docker buildx version >/dev/null 2>&1; then
-    log "Docker Engine already installed: $(docker --version)"
-  else
-    log "Installing Docker Engine from Docker's apt repository"
-    # Ubuntu's own docker.io package lags behind; the project needs Engine 25+
-    # and Compose 2.20+.
-    sudo install -m 0755 -d /etc/apt/keyrings
-    sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-    sudo chmod a+r /etc/apt/keyrings/docker.asc
-    # shellcheck source=/dev/null
-    . /etc/os-release
-    echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
-      | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
-    sudo apt-get update -qq
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-      docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  fi
+  log "Installing Docker Engine from Docker's apt repository"
+  # Ubuntu's own docker.io package lags behind; the project needs Engine 25+
+  # and Compose 2.20+. apt-get install is a no-op for packages already present.
+  sudo install -m 0755 -d /etc/apt/keyrings
+  sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  sudo chmod a+r /etc/apt/keyrings/docker.asc
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  set_apt_source docker.list \
+    "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable"
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   sudo systemctl enable --now docker.service
 
   # Docker group membership is root-equivalent. Acceptable on a dedicated
@@ -116,17 +121,13 @@ install_docker() {
 }
 
 install_gh() {
-  if command -v gh >/dev/null 2>&1; then
-    log "GitHub CLI already installed: $(gh --version | head -1)"
-    return
-  fi
   log "Installing GitHub CLI from GitHub's apt repository"
   sudo install -m 0755 -d /etc/apt/keyrings
   curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
   sudo chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-  echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-    | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+  set_apt_source github-cli.list \
+    "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main"
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh
 }

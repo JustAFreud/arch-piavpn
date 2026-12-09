@@ -16,3 +16,4 @@ Format: `NNNN-short-title.md`, with sections **Status**, **Context**, **Decision
 | 0005 | [Built-in DNS forwarder using DNS-over-HTTPS](0005-dns-forwarder.md) | Accepted |
 | 0006 | [Signed Arch base image, pinned package snapshot](0006-base-image.md) | Accepted |
 | 0007 | [Security gates from the first commit](0007-security-gates.md) | Accepted |
+| 0008 | [Ubuntu 26.04 for development and CI, plus a kernel matrix](0008-development-and-ci-platform.md) | Accepted |
