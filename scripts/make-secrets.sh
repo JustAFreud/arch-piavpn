@@ -24,11 +24,12 @@ write_secret() {
     echo "keeping existing $file"
   else
     if [[ "$silent" == yes ]]; then
-      read -r -s -p "$prompt: " value; echo
+      IFS= read -r -s -p "$prompt: " value; echo
     else
-      read -r -p "$prompt: " value
+      IFS= read -r -p "$prompt: " value
     fi
     [[ -n "$value" ]] || { echo "ERROR: $name cannot be empty" >&2; exit 1; }
+    # IFS= keeps leading and trailing spaces, which can be part of a password.
     # The value goes through stdin, so it never appears in a process list.
     printf '%s\n' "$value" | $SUDO tee "$file" >/dev/null
   fi

@@ -45,7 +45,7 @@ secrets: ## Create the PIA secret files (root-owned, mode 0400) for compose.yaml
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check
-check: lint test vuln secrets-scan shellcheck docker-lint tool-pins ## Run every local gate (what CI runs on a pull request)
+check: lint test vuln secrets-scan shellcheck docker-lint tool-pins threat-check ## Run every local gate (what CI runs on a pull request)
 
 .PHONY: fmt
 fmt: ## Format Go code
@@ -95,6 +95,10 @@ shellcheck: ## Lint shell scripts (shellcheck)
 .PHONY: docker-lint
 docker-lint: ## Lint the Dockerfile (hadolint)
 	@if [ -f Dockerfile ]; then docker run --rm -i $(HADOLINT_IMAGE) < Dockerfile; else echo "no Dockerfile yet"; fi
+
+.PHONY: threat-check
+threat-check: ## Check every threat in docs/security.md links to tests that exist
+	scripts/threat-check.sh
 
 .PHONY: tool-pins
 tool-pins: ## Check tools.env SHA-256 pins match the official release checksums

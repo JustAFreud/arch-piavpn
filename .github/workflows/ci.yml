@@ -100,6 +100,17 @@ jobs:
           persist-credentials: false
       - run: scripts/update-tool-pins.sh --check
 
+  threat-model:
+    name: threat model traceability
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/threat-check.sh
+
   container-config:
     name: Dockerfile and compose checks (hadolint, trivy config)
     runs-on: ubuntu-26.04
