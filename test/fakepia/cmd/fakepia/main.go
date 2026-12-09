@@ -160,13 +160,6 @@ func control(p *fakepia.PIA) http.Handler {
 
 // setPF changes one port-forwarding setting; p must be locked.
 func setPF(p *fakepia.PIA, setting, value string) error {
-	number := func(max int) (int, error) {
-		n, err := strconv.Atoi(value)
-		if err != nil || n < 0 || n > max {
-			return 0, fmt.Errorf("%s needs a number from 0 to %d", setting, max)
-		}
-		return n, nil
-	}
 	var err error
 	switch setting {
 	case "signature-status":
@@ -181,9 +174,11 @@ func setPF(p *fakepia.PIA, setting, value string) error {
 	case "lifetime":
 		p.PFLifetime, err = time.ParseDuration(value)
 	case "next-port":
-		var n int
-		n, err = number(65535)
-		p.NextPort = uint16(n) //nolint:gosec // checked by number
+		n, perr := strconv.ParseUint(value, 10, 16) // parsed to 16 bits: no narrowing conversion
+		if perr != nil {
+			return errors.New("next-port needs a number from 0 to 65535")
+		}
+		p.NextPort = uint16(n)
 	default:
 		return fmt.Errorf("unknown setting %q", setting)
 	}
