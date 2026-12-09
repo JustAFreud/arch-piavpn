@@ -62,3 +62,29 @@ docker compose run --rm vpn piavpn check
 ### "no eth0 interface"
 - The `vpn` service was started with `network_mode: host` or without a network. Use the provided
   `compose.yaml`; the firewall and routes must live in the container's own namespace.
+
+## Kill switch
+
+### "closing the network failed; retrying"
+- piavpn could not install its firewall or routing, so it installs nothing else and keeps
+  retrying every 5 seconds. Nothing leaves the container meanwhile, and the container reports
+  unhealthy, so qBittorrent does not start.
+- **Confirm:** the error after `err=` in the log. `nft` errors usually mean the host kernel lacks
+  nftables support (`nf_tables` module); netlink errors usually mean `NET_ADMIN` is missing.
+- **Fix:** on the host, `sudo modprobe nf_tables`, and check the `cap_add` section of `compose.yaml`.
+
+### "firewall drift detected; restoring it" or "routing drift detected; restoring it"
+- Something changed piavpn's firewall table or routing rules. Only a process with `NET_ADMIN` in
+  the vpn container can do that (qBittorrent cannot), so this means someone ran `nft` or `ip`
+  inside the container, or another tool shares its network namespace with extra privileges.
+- piavpn restores them within 30 seconds; meanwhile the other layer still blocks traffic (the
+  firewall without the routing, or the routing without the firewall).
+- **Confirm:** the `problems` field of the log line names what changed.
+- **Fix:** find what changed it (`docker exec` sessions, other containers using
+  `network_mode: service:vpn` with `NET_ADMIN`). Repeated drift with no explanation should be
+  reported as a security issue (see `SECURITY.md`).
+
+### The container is unhealthy and `docker inspect` shows a firewall or routing problem
+- `piavpn health` checks the live firewall and routing against the kill switch's rules. Run
+  `docker compose exec vpn piavpn health` to see the problem, and look for drift messages in the
+  log. Restarting the vpn container reinstalls both from scratch.

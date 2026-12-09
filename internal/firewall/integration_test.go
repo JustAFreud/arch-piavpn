@@ -88,6 +88,28 @@ func sendUDP(t *testing.T, mark int, dst string) error {
 	return err
 }
 
+// sendUDPBound sends one datagram from a socket bound to an interface with
+// SO_BINDTODEVICE, which any process may do (qBittorrent binds to wg0 this way).
+func sendUDPBound(t *testing.T, dev, dst string) error {
+	t.Helper()
+	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, dev)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	conn, err := d.DialContext(context.Background(), "udp4", dst)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = conn.Write([]byte("leak-test"))
+	return err
+}
+
 // connectTCP tries a TCP connection with a mark. EPERM means the firewall
 // dropped the SYN; a timeout means it left (nothing answers on the dummy link).
 func connectTCP(t *testing.T, mark int, dst string) error {
@@ -164,6 +186,7 @@ func TestLiveEgressRules(t *testing.T) {
 		{"bootstrap mark, other port", func() error { return connectTCP(t, MarkBootstrap, bootstrap+":80") }, true},
 		{"bootstrap mark, UDP", func() error { return sendUDP(t, MarkBootstrap, bootstrap+":443") }, true},
 		{"unmarked TCP", func() error { return connectTCP(t, 0, otherHost+":443") }, true},
+		{"unmarked UDP from a socket bound to eth0", func() error { return sendUDPBound(t, "eth0", "8.8.8.8:9") }, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -268,7 +291,7 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 			if p := fw.Check(ctx); len(p) == 0 {
 				t.Fatal("tampering not detected")
 			}
-			if !fw.repair(ctx, log) {
+			if !fw.Repair(ctx, log) {
 				t.Fatal("not repaired")
 			}
 			if p := fw.Check(ctx); len(p) != 0 {
