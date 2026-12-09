@@ -5,7 +5,9 @@
 //
 // It needs NET_ADMIN and the host's wireguard module. Settings (environment):
 //
-//	FAKEPIA_IP            this container's address on the vpn network (203.0.113.10)
+//	FAKEPIA_IP            the fake's "public" address (198.51.100.10), added to its
+//	                      loopback; the test host routes it via this container, so
+//	                      the gateway reaches it through the Docker host, like PIA
 //	FAKEPIA_REGIONS       region ids (uk,nl)
 //	FAKEPIA_FAIL_REGIONS  regions whose addKey fails with 503 (none)
 //	FAKEPIA_USER/_PASS    the accepted credentials (the test stack's)
@@ -94,6 +96,10 @@ func control(p *fakepia.PIA) http.Handler {
 }
 
 func run() error {
+	publicIP := env("FAKEPIA_IP", "198.51.100.10")
+	if err := addLocalAddress(publicIP); err != nil {
+		return fmt.Errorf("adding %s: %w", publicIP, err)
+	}
 	wg, priv, err := startWireGuard()
 	if err != nil {
 		return fmt.Errorf("WireGuard server: %w", err)
@@ -119,7 +125,7 @@ func run() error {
 
 	p, err := fakepia.Build(fakepia.Options{
 		Username: env("FAKEPIA_USER", "p0000000"), Password: env("FAKEPIA_PASS", "not-a-real-password"),
-		ServerIP: env("FAKEPIA_IP", "203.0.113.10"), Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer,
+		ServerIP: publicIP, Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer,
 	})
 	if err != nil {
 		return err
@@ -159,6 +165,20 @@ func whoami(w http.ResponseWriter, r *http.Request) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	w.Header().Set("Content-Type", "text/plain")
 	_, _ = fmt.Fprintln(w, host) //nolint:gosec // an IP address from the kernel, served as plain text
+}
+
+// addLocalAddress puts ip on the loopback interface, so this container
+// answers for it.
+func addLocalAddress(ip string) error {
+	lo, err := netlink.LinkByName("lo")
+	if err != nil {
+		return err
+	}
+	addr, err := netlink.ParseAddr(ip + "/32")
+	if err != nil {
+		return err
+	}
+	return netlink.AddrReplace(lo, addr)
 }
 
 // startWireGuard creates the server interface: UDP 1337, tunnel address

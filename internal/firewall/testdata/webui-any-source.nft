@@ -93,8 +93,12 @@ table inet piavpn {
 
 	chain postrouting {
 		type filter hook postrouting priority mangle; policy accept;
-		# Remember WireGuard's mark on its connection, so replies carry it too.
-		meta mark 0x0000ca6c ct mark set meta mark
+		# Remember WireGuard's and the bootstrap calls' marks on their
+		# connections, so prerouting gives the replies the same mark. Without
+		# it the reverse-path filter checks a reply's source without the mark,
+		# finds only the tunnel table, and drops the reply: anything not on the
+		# Docker network (PIA, the DoH servers) would never answer.
+		meta mark { 0x0000ca6c, 0x00005150 } ct mark set meta mark
 	}
 
 	chain dns_redirect {

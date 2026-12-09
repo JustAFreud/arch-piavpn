@@ -93,6 +93,14 @@ Exceptions are keyed on socket marks. Setting a mark needs `NET_ADMIN`, which on
 | `0x5153` | the DNS forwarder's upstream queries |
 | `0x1` | connection mark for LAN connections to an inbound port (the WebUI's replies) |
 
+Replies carry their connection's mark too. The WireGuard and bootstrap marks are saved on the
+connection when its first packet leaves, and every incoming packet gets its connection's mark
+back before routing. This matters because the reverse-path filter checks an incoming packet's
+source with the packet's own mark (`src_valid_mark=1`). An unmarked reply from PIA's servers or
+the DoH servers would be checked against the tunnel's table, found unreachable while the tunnel
+is down, and dropped. The test stack reaches its fake PIA through the Docker host so that this
+path is tested (see `docs/development.md`).
+
 ### Firewall (`internal/firewall`)
 
 One nftables table, `inet piavpn`, rendered from a commented template

@@ -2,8 +2,8 @@
   "nftables": [
     {
       "metainfo": {
-        "version": "1.1.6",
-        "release_name": "Commodore Bullmoose #7",
+        "version": "1.1.7",
+        "release_name": "Commodore Bullmoose #8",
         "json_schema_version": 1
       }
     },
@@ -837,7 +837,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "postrouting",
-        "handle": 35,
+        "handle": 36,
         "expr": [
           {
             "match": {
@@ -847,7 +847,12 @@
                   "key": "mark"
                 }
               },
-              "right": 51820
+              "right": {
+                "set": [
+                  20816,
+                  51820
+                ]
+              }
             }
           },
           {
@@ -872,7 +877,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "dns_redirect",
-        "handle": 37,
+        "handle": 38,
         "expr": [
           {
             "match": {
