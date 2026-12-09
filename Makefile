@@ -42,6 +42,10 @@ integration: image ## Integration tests on the real kernel, in privileged throwa
 hardening: image ## Start the stack and check the running containers' isolation (needs sudo)
 	test/hardening/run.sh $(IMAGE)
 
+.PHONY: live
+live: ## Checks against PIA's real servers, without credentials (server list signature, pinned CA)
+	go test -tags live -count=1 -v -run Live ./internal/pia
+
 .PHONY: leak
 leak: image ## Leak matrix: probe every state of the gateway and capture what leaves (needs sudo, tcpdump)
 	test/leak/run.sh $(IMAGE)
