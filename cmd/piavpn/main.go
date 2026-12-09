@@ -27,6 +27,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "check":
+		return runCheck(stdout)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
@@ -44,6 +46,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `Usage: piavpn <command>
 
 Commands:
+  check     Check the configuration and container setup, and explain any problem
   version   Print the version
   help      Show this help
 `)

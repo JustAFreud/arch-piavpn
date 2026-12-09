@@ -14,15 +14,50 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 > **Status: under development.** It is not usable yet. Progress is tracked by milestone; see
 > `docs/` for the design and `docs/decisions/` for the reasoning behind it.
 
+## Configuration
+
+Settings are environment variables on the `vpn` service. Credentials are never environment
+variables: they are files passed as Compose secrets, so `docker inspect` cannot reveal them.
+Every setting is checked at startup, and every problem is reported at once with its fix. Run
+the check by hand with `docker compose run --rm vpn piavpn check`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PIA_REGIONS` | *(required)* | PIA region ids in order of preference, comma-separated, e.g. `de-frankfurt,nl_amsterdam`. The next region is used when one fails. |
+| `PORT_FORWARDING` | `true` | Obtain and keep a forwarded port. |
+| `WEBUI_PORT` | `8080` | qBittorrent's WebUI port, reachable from the LAN. Must match qBittorrent's own setting. |
+| `INBOUND_PORTS` | *(none)* | Extra TCP ports reachable from the LAN, comma-separated. |
+| `WEBUI_ALLOWED_CIDRS` | *(any)* | IPv4 networks allowed to reach the WebUI, e.g. `192.168.1.0/24`. |
+| `WG_MTU` | `1420` | WireGuard MTU, 1280-1500. Lower it if large transfers stall. |
+| `DNS_MODE` | `doh` | `doh` (DNS-over-HTTPS), `plain` (plain DNS through the tunnel) or `pia` (PIA's resolver). |
+| `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
+| `DNS_UPSTREAMS` | *(none)* | With `custom` only. DoH: `https://IP/path#tls-name`, e.g. `https://9.9.9.9/dns-query#dns.quad9.net`. Plain: IP addresses. At most 4. |
+| `CONTROL_API_USERNAME` | *(off)* | Turns on basic auth for the local control API. Letters and digits. |
+| `QBT_PUSH` | `false` | Also push the port straight to qBittorrent 5.2+ with an API key. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `LOG_FORMAT` | `text` | `text` or `json`. |
+
+| Secret file (default path) | Variable to change the path | Needed |
+|---|---|---|
+| `/run/secrets/pia_username` | `PIA_USERNAME_FILE` | always |
+| `/run/secrets/pia_password` | `PIA_PASSWORD_FILE` | always |
+| `/run/secrets/control_api_password` | `CONTROL_API_PASSWORD_FILE` | with `CONTROL_API_USERNAME`; 12-128 letters and digits |
+| `/run/secrets/qbt_api_key` | `QBT_API_KEY_FILE` | with `QBT_PUSH=true` |
+
+Secret files hold one line, and must be owned by root with mode `0400` on the host
+(`make secrets` sets this up). The ports 53 and 8000 are used inside the container and cannot be
+chosen for the WebUI or inbound ports.
+
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| `docs/development.md` | Development environment, everyday commands |
+| `docs/troubleshooting.md` | Known failure modes: symptom, how to confirm, fix |
+| `docs/development.md` | Development environment, everyday commands, adding a setting |
 | `docs/decisions/` | Architecture decision records |
 | `SECURITY.md` | How to report a vulnerability |
 
-User documentation (quick start, configuration, troubleshooting) is added as features land.
+The quick start is added once the container can connect.
 
 ## License
 
