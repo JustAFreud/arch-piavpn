@@ -1,0 +1,132 @@
+package pia
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/config"
+)
+
+// TokenURL issues login tokens for the WireGuard API.
+const TokenURL = "https://www.privateinternetaccess.com/api/client/v2/token" //nolint:gosec // a URL, not a credential
+
+// A token lasts 24 hours; it is renewed after 20, leaving time for retries.
+const tokenRefreshAfter = 20 * time.Hour
+
+// maxResponse bounds PIA's small JSON answers.
+const maxResponse = 64 << 10
+
+// Tokens are opaque; this only rules out anything that could not be one.
+var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]+$`)
+
+const minToken, maxToken = 16, 1024
+
+// ErrBadCredentials means PIA refused the username or password. Retrying
+// quickly will not help and may get the account rate-limited.
+var ErrBadCredentials = errors.New("PIA refused the username or password")
+
+// StatusError is an unexpected HTTP status from PIA.
+type StatusError struct {
+	Op     string
+	Status int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", e.Op, e.Status) }
+
+// Temporary reports whether retrying later may help (rate limits, server errors).
+func (e *StatusError) Temporary() bool {
+	return e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
+
+// requestToken logs in and returns a new token.
+func requestToken(ctx context.Context, hc *http.Client, url string, user, pass config.Secret) (config.Secret, error) {
+	var form bytes.Buffer
+	w := multipart.NewWriter(&form)
+	_ = w.WriteField("username", user.Value()) // writes to a buffer cannot fail
+	_ = w.WriteField("password", pass.Value())
+	_ = w.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &form)
+	if err != nil {
+		return config.Secret{}, err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return config.Secret{}, fmt.Errorf("requesting a token: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return config.Secret{}, ErrBadCredentials
+	case resp.StatusCode != http.StatusOK:
+		return config.Secret{}, &StatusError{"requesting a token", resp.StatusCode}
+	}
+	body, err := readLimited(resp, maxResponse)
+	if err != nil {
+		return config.Secret{}, fmt.Errorf("requesting a token: %w", err)
+	}
+	var answer struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return config.Secret{}, errors.New("requesting a token: the answer is not valid JSON")
+	}
+	// PIA has been seen to answer "null" instead of failing.
+	if answer.Token == "null" || len(answer.Token) < minToken || len(answer.Token) > maxToken || !tokenPattern.MatchString(answer.Token) {
+		return config.Secret{}, errors.New("requesting a token: PIA sent no usable token")
+	}
+	return config.NewSecret(answer.Token), nil
+}
+
+// TokenSource hands out a login token, requesting a new one only when the
+// current one is old or was rejected.
+type TokenSource struct {
+	HTTP               *http.Client
+	URL                string // TokenURL, or a test server
+	Username, Password config.Secret
+	Now                func() time.Time // for tests; nil means time.Now
+
+	mu      sync.Mutex
+	token   config.Secret
+	fetched time.Time
+}
+
+// Token returns a valid token, requesting one if needed.
+func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	// A clock that jumped backwards also means "renew".
+	if age := now.Sub(s.fetched); s.token.IsSet() && age >= 0 && age < tokenRefreshAfter {
+		return s.token, nil
+	}
+	t, err := requestToken(ctx, s.HTTP, s.URL, s.Username, s.Password)
+	if err != nil {
+		return config.Secret{}, err
+	}
+	s.token, s.fetched = t, now
+	return t, nil
+}
+
+// Invalidate drops the current token after PIA rejected it.
+func (s *TokenSource) Invalidate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.token = config.Secret{}
+}
+
+func (s *TokenSource) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
