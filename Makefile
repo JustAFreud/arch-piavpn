@@ -11,6 +11,7 @@ include tools.env
 
 BINARY      := bin/piavpn
 IMAGE       ?= arch-piavpn:dev
+TEST_IMAGE  ?= arch-piavpn:test-fakepia
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 GO_LDFLAGS  := -s -w -X main.version=$(VERSION)
 
@@ -34,21 +35,29 @@ build: ## Build the piavpn binary into bin/
 image: ## Build the container image (IMAGE=arch-piavpn:dev)
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
+.PHONY: test-image
+test-image: ## Build the test image, which trusts the fake PIA instead of PIA (never publish it)
+	docker build --build-arg VERSION=$(VERSION) --build-arg BUILD_TAGS=fakepia -t $(TEST_IMAGE) .
+
 .PHONY: integration
 integration: image ## Integration tests on the real kernel, in privileged throwaway containers
 	test/integration/run.sh $(IMAGE)
 
 .PHONY: hardening
-hardening: image ## Start the stack and check the running containers' isolation (needs sudo)
-	test/hardening/run.sh $(IMAGE)
+hardening: test-image ## Start the stack (on fakepia) and check the running containers' isolation (needs sudo)
+	test/hardening/run.sh $(TEST_IMAGE)
 
 .PHONY: live
 live: ## Checks against PIA's real servers, without credentials (server list signature, pinned CA)
 	go test -tags live -count=1 -v -run Live ./internal/pia
 
 .PHONY: leak
-leak: image ## Leak matrix: probe every state of the gateway and capture what leaves (needs sudo, tcpdump)
-	test/leak/run.sh $(IMAGE)
+leak: test-image ## Leak matrix: probe every state of the gateway and capture what leaves (needs sudo, tcpdump)
+	test/leak/run.sh $(TEST_IMAGE)
+
+.PHONY: e2e
+e2e: test-image ## End-to-end: connect, fail over and recover against the fake PIA (needs sudo)
+	test/e2e/run.sh $(TEST_IMAGE)
 
 .PHONY: secrets
 secrets: ## Create the PIA secret files (root-owned, mode 0400) for compose.yaml

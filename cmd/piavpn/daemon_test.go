@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
+	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
+	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
 // syncBuffer lets the test read logs while the daemon goroutine writes them.
@@ -58,7 +61,7 @@ func (f *fakeKillSwitch) Close(context.Context) error {
 	return nil
 }
 
-func (f *fakeKillSwitch) Open(_ context.Context, spec firewall.Spec) error {
+func (f *fakeKillSwitch) Apply(_ context.Context, spec firewall.Spec) error {
 	f.record("open")
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -84,16 +87,27 @@ func (f *fakeKillSwitch) log() []string {
 	return out
 }
 
+// fakeTunnel records that the tunnel was started, then waits for shutdown.
+type fakeTunnel struct{ ks *fakeKillSwitch }
+
+func (f fakeTunnel) Run(ctx context.Context) { f.ks.record("tunnel"); <-ctx.Done() }
+
 // useFakes replaces the configuration, the container checks and the kill
 // switch. Reading the configuration is recorded as "config" in ks's events.
 func useFakes(t *testing.T, env map[string]string, capEff string) *fakeKillSwitch {
 	t.Helper()
-	oldC, oldS, oldK := configSource, liveSystem, newKillSwitch
-	t.Cleanup(func() { configSource, liveSystem, newKillSwitch = oldC, oldS, oldK })
+	oldC, oldS, oldK, oldT, oldF := configSource, liveSystem, newKillSwitch, newTunnelRunner, statusFile
+	t.Cleanup(func() {
+		configSource, liveSystem, newKillSwitch, newTunnelRunner, statusFile = oldC, oldS, oldK, oldT, oldF
+	})
 	ks := &fakeKillSwitch{}
 	configSource = func() config.Source { ks.record("config"); return fakeConfig(env)() }
 	liveSystem = fakeSystem(capEff)
 	newKillSwitch = func() killSwitch { return ks }
+	statusFile = filepath.Join(t.TempDir(), "status.json")
+	newTunnelRunner = func(*config.Config, firewall.Spec, supervisor.Firewall, *slog.Logger) (tunnelRunner, error) {
+		return fakeTunnel{ks}, nil
+	}
 	return ks
 }
 
@@ -114,7 +128,7 @@ func TestDaemonGoodSetupWaitsForShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
 	done := make(chan int)
-	go func() { done <- runDaemon(ctx, logs, time.Hour) }()
+	go func() { done <- runCore(ctx, logs, time.Hour) }()
 
 	waitFor(t, logs, `"msg":"inbound ports open"`)
 	cancel()
@@ -123,10 +137,11 @@ func TestDaemonGoodSetupWaitsForShutdown(t *testing.T) {
 	}
 	waitFor(t, logs, "the firewall and routing stay in place")
 
-	// The network must be closed before the configuration is even read.
+	// The network must be closed before the configuration is even read, and
+	// the tunnel started only once the inbound ports are set.
 	events := strings.Join(ks.log(), ",")
-	if !strings.HasPrefix(events, "close,") || !strings.Contains(events, "config") || !strings.HasSuffix(events, "open") {
-		t.Errorf("events = %s; want close first, then config, and open last", events)
+	if !strings.HasPrefix(events, "close,") || !strings.Contains(events, "config") || !strings.HasSuffix(events, "open,tunnel") {
+		t.Errorf("events = %s; want close first, then config, then open and the tunnel", events)
 	}
 	if got := ks.opened.InboundPorts; len(got) != 2 || got[0] != 8080 || got[1] != 6881 {
 		t.Errorf("opened inbound ports %v, want [8080 6881]", got)
@@ -142,7 +157,7 @@ func TestDaemonRetriesClosingTheNetwork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
 	done := make(chan int)
-	go func() { done <- runDaemon(ctx, logs, time.Hour) }()
+	go func() { done <- runCore(ctx, logs, time.Hour) }()
 	waitFor(t, logs, "inbound ports open")
 	cancel()
 	<-done
@@ -167,7 +182,7 @@ func TestDaemonBadSetupStaysUpAndRechecks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
 	done := make(chan int)
-	go func() { done <- runDaemon(ctx, logs, 5*time.Millisecond) }()
+	go func() { done <- runCore(ctx, logs, 5*time.Millisecond) }()
 
 	waitFor(t, logs, "PIA_REGIONS: required")
 	deadline := time.Now().Add(5 * time.Second)
@@ -188,32 +203,59 @@ func TestDaemonBadSetupStaysUpAndRechecks(t *testing.T) {
 		t.Errorf("exit code %d, want 0", code)
 	}
 	for _, e := range ks.log() {
-		if e == "open" {
-			t.Error("inbound ports were opened with a broken setup")
+		if e == "open" || e == "tunnel" {
+			t.Errorf("%s happened with a broken setup", e)
 		}
+	}
+	if st, err := readStatus(statusFile); err != nil || st.State != supervisor.ConfigError {
+		t.Errorf("status = %+v, %v; want CONFIG_ERROR", st, err)
 	}
 }
 
 func TestHealth(t *testing.T) {
+	good := map[string]string{"PIA_REGIONS": "uk"}
+	connected := &supervisor.Status{State: supervisor.Connected}
+	fresh := netcfg.Status{HasPeer: true, LastHandshake: time.Now().Add(-time.Minute)}
 	tests := []struct {
 		name     string
 		env      map[string]string
 		capEff   string
 		problems []string
-		wantCode int
+		status   *supervisor.Status // nil: no status file
+		wg       netcfg.Status
+		wgErr    error
+		want     string // "" means healthy
 	}{
-		{"healthy", map[string]string{"PIA_REGIONS": "uk"}, "0000000000001000", nil, 0},
-		{"bad config", nil, "0000000000001000", nil, 1},
-		{"no NET_ADMIN", map[string]string{"PIA_REGIONS": "uk"}, "0000000000000000", nil, 1},
-		{"firewall broken", map[string]string{"PIA_REGIONS": "uk"}, "0000000000001000", []string{"chain output must be ..."}, 1},
+		{"healthy", good, "0000000000001000", nil, connected, fresh, nil, ""},
+		{"bad config", nil, "0000000000001000", nil, connected, fresh, nil, "setup checks fail"},
+		{"no NET_ADMIN", good, "0000000000000000", nil, connected, fresh, nil, "setup checks fail"},
+		{"firewall broken", good, "0000000000001000", []string{"chain output must be ..."}, connected, fresh, nil, "chain output"},
+		{"starting", good, "0000000000001000", nil, nil, fresh, nil, "no status yet"},
+		{"connecting", good, "0000000000001000", nil, &supervisor.Status{State: supervisor.Connecting, LastError: "addKey: 503"}, fresh, nil, "CONNECTING: addKey: 503"},
+		{"core died, wg0 gone", good, "0000000000001000", nil, connected, netcfg.Status{}, errors.New("reading wg0: file does not exist"), "reading wg0"},
+		{"no peer", good, "0000000000001000", nil, connected, netcfg.Status{}, nil, "wg0 has no peer"},
+		{"stale handshake", good, "0000000000001000", nil, connected, netcfg.Status{HasPeer: true, LastHandshake: time.Now().Add(-10 * time.Minute)}, nil, "no WireGuard handshake"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ks := useFakes(t, tt.env, tt.capEff)
 			ks.problems = tt.problems
+			if tt.status != nil {
+				if err := writeStatus(statusFile, *tt.status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := tunnelStatus
+			t.Cleanup(func() { tunnelStatus = old })
+			tunnelStatus = func() (netcfg.Status, error) { return tt.wg, tt.wgErr }
+
 			var out bytes.Buffer
-			if code := run([]string{"health"}, &out, &out); code != tt.wantCode {
-				t.Errorf("exit code %d, want %d: %s", code, tt.wantCode, out.String())
+			code := run([]string{"health"}, &out, &out)
+			if tt.want == "" && code != 0 {
+				t.Errorf("unhealthy: %s", out.String())
+			}
+			if tt.want != "" && (code != 1 || !strings.Contains(out.String(), tt.want)) {
+				t.Errorf("exit %d, %q; want 1 and %q", code, out.String(), tt.want)
 			}
 		})
 	}

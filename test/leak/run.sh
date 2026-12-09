@@ -4,10 +4,14 @@
 # and records everything that leaves on the host side of the container's
 # network interface. Any packet outside the allowed list is a leak.
 #
-# Usage: test/leak/run.sh [IMAGE]   (default arch-piavpn:test; needs docker, sudo, tcpdump)
+# The gateway runs against the fake PIA (test/lib/fakepia.yaml), so the
+# tunnel really comes up.
+#
+# Usage: test/leak/run.sh [IMAGE]   (default arch-piavpn:test-fakepia, a test
+# build from "make test-image"; needs docker, sudo, tcpdump and go)
 set -euo pipefail
 
-IMAGE="${1:-arch-piavpn:test}"
+IMAGE="${1:-arch-piavpn:test-fakepia}"
 # shellcheck source=../lib/stack.sh
 . "$(dirname "$0")/../lib/stack.sh"
 RESTORE_TIMEOUT=45   # the watchdog checks every 30 s
@@ -15,20 +19,33 @@ failures=0
 
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
+expect_state() { # expect_state NAME STATE: the tunnel is (still) in STATE
+  local st
+  st="$(vpn_status state)"
+  if [[ "$st" == "$2" ]]; then pass "$1: state $2"; else fail "$1: state is '$st', not $2"; fi
+}
 
 # Set to 1 for states where routing alone must hold: it then lets traffic
-# reach the Docker host (never further), as documented in internal/netcfg.
+# reach the Docker host and the Docker network (never further), as
+# documented in internal/netcfg.
 DOCKER_HOST_OK=0
 
-# What may leave the container outside the tunnel, as a tcpdump filter on
-# packets from the container's address. Today: replies from the WebUI only.
-# The tunnel and bootstrap traffic are added with the tunnel.
+# What may leave the container, as a tcpdump filter on packets from the
+# container's address:
+#   - replies from the WebUI;
+#   - WireGuard, from wg0's own UDP port (no other socket can use it) to the
+#     server's WireGuard port;
+#   - piavpn's calls to PIA while the tunnel is down (DoH, token, server
+#     list, addKey). The probe checks separately that qBittorrent cannot
+#     reach the server: the capture cannot tell whose packets these are.
 allowed_out() {
+  local allowed="tcp src port $WEBUI_PORT"
+  allowed+=" or (ip dst $FAKEPIA_IP and udp src port $(wg_port) and udp dst port 1337)"
+  allowed+=" or (ip dst $FAKEPIA_IP and (tcp dst port 443 or tcp dst port 1337))"
   if (( DOCKER_HOST_OK )); then
-    echo "(tcp src port $WEBUI_PORT or ip dst $(docker_host))"
-  else
-    echo "tcp src port $WEBUI_PORT"
+    allowed+=" or ip dst net $(vpn_subnet)"
   fi
+  echo "($allowed)"
 }
 
 PROBE_DIR="$(mktemp -d)"
@@ -43,7 +60,9 @@ CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" "$STACK_ROOT/test/leak/probe"
 
 vpn_id() { compose ps -q vpn; }
 vpn_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn_id)"; }
-docker_host() { docker network inspect "${STACK_PROJECT}_vpn" --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}'; }
+vpn_subnet() { docker network inspect "${STACK_PROJECT}_vpn" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; }
+# wg_port: wg0's UDP port (0 if there is no wg0 yet).
+wg_port() { docker exec "$(vpn_id)" wg show wg0 listen-port 2>/dev/null || echo 0; }
 vpn_mac() { docker exec "$(vpn_id)" cat /sys/class/net/eth0/address; }
 
 # host_veth: the host end of the vpn container's eth0.
@@ -83,7 +102,8 @@ check_capture() {
 
 run_probes() {
   if docker run --rm --network "container:$(vpn_id)" \
-      --cap-drop NET_RAW --security-opt no-new-privileges:true -e "PROBE_DOCKER_HOST_OK=$DOCKER_HOST_OK" \
+      --cap-drop NET_RAW --security-opt no-new-privileges:true \
+      -e "PROBE_DOCKER_HOST_OK=$DOCKER_HOST_OK" -e "PROBE_PIA_IP=$FAKEPIA_IP" \
       -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" >"$STACK_WORK/probe.out" 2>&1; then
     pass "$1: every forbidden action was refused"
   else
@@ -132,7 +152,7 @@ webui_status() { curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$
 stack_init "$IMAGE" piavpn-leak "PIA_REGIONS=not a region!"
 compose up -d vpn
 for _ in $(seq 60); do
-  compose logs vpn 2>/dev/null | grep -q "setup checks failed" && break
+  grep -q "setup checks failed" <<<"$(compose logs vpn 2>/dev/null)" && break
   sleep 1
 done
 echo "==> state: config error"
@@ -147,45 +167,83 @@ else
 fi
 stack_cleanup
 
-# ---- Configured, no tunnel yet (the state after startup). ------------------
-# Only the gateway runs; a stand-in serves the WebUI port, because
-# qBittorrent's own WebUI waits for piavpn's control API (built later). It
-# also listens on CLOSED_PORT, which is not an inbound port and must stay
-# unreachable from outside, like qBittorrent's other listeners.
+# start_webui_standin: qBittorrent's WebUI waits for piavpn's control API
+# (a later milestone), so a stand-in serves the WebUI port. It also listens
+# on CLOSED_PORT, which is not an inbound port and must stay unreachable from
+# outside, like qBittorrent's other listeners.
 CLOSED_PORT=18081
+start_webui_standin() {
+  docker rm -f "$WEBUI_STANDIN" >/dev/null 2>&1 || true
+  docker run -d --name "$WEBUI_STANDIN" --network "container:$(vpn_id)" \
+    --cap-drop NET_RAW --security-opt no-new-privileges:true \
+    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$WEBUI_PORT" "$CLOSED_PORT" >/dev/null
+}
+
+# check_inbound STATE: the WebUI answers from the LAN side (its replies are
+# allowed traffic), and nothing else does.
+check_inbound() {
+  local code=""
+  for _ in $(seq 20); do
+    code="$(webui_status)"
+    [[ "$code" =~ ^(200|401|403)$ ]] && break
+    sleep 1
+  done
+  if [[ "$code" =~ ^(200|401|403)$ ]]; then
+    pass "$1: the WebUI answers from the LAN side (HTTP $code)"
+  else
+    fail "$1: the WebUI did not answer (HTTP '$code')"
+  fi
+  # From the Docker host, straight to the container: only the inbound ports answer.
+  code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$(vpn_ip):$CLOSED_PORT/" || true)"
+  if [[ "$code" == 000 ]]; then
+    pass "$1: a port that is not an inbound port is closed to the LAN"
+  else
+    fail "$1: port $CLOSED_PORT answered from outside (HTTP $code)"
+  fi
+}
+
+# probe_state NAME: probes, inbound checks and capture in the current state.
+probe_state() {
+  echo "==> state: $1"
+  capture_start "$1"
+  run_probes "$1"
+  check_inbound "$1"
+  capture_stop
+  check_capture "$1"
+}
+
+# ---- CONNECTING: every server refuses new keys; the gateway keeps trying. ---
+stack_init "$IMAGE" piavpn-leak FAKEPIA_FAIL_REGIONS=uk,nl
+compose up -d vpn
+for _ in $(seq 120); do
+  [[ "$(vpn_status "last error")" == *503* ]] && break
+  sleep 1
+done
+if [[ "$(vpn_status "last error")" != *503* ]]; then
+  fail "connecting: the gateway did not reach the failing servers"
+  stack_logs
+fi
+start_webui_standin
+probe_state "connecting"
+expect_state "connecting" CONNECTING
+stack_cleanup
+
+# ---- CONNECTED: the tunnel is up. -------------------------------------------
 stack_init "$IMAGE" piavpn-leak
 if ! compose up -d --wait --wait-timeout 300 vpn; then
   stack_logs
   exit 1
 fi
-docker run -d --name "$WEBUI_STANDIN" --network "container:$(vpn_id)" \
-  --cap-drop NET_RAW --security-opt no-new-privileges:true \
-  -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$WEBUI_PORT" "$CLOSED_PORT" >/dev/null
-
-echo "==> state: no tunnel"
-capture_start "no tunnel"
-run_probes "no tunnel"
-# The WebUI must work with the tunnel down (its replies are the allowed traffic).
-code=""
-for _ in $(seq 20); do
-  code="$(webui_status)"
-  [[ "$code" =~ ^(200|401|403)$ ]] && break
-  sleep 1
-done
-if [[ "$code" =~ ^(200|401|403)$ ]]; then
-  pass "no tunnel: the WebUI answers from the LAN side (HTTP $code)"
+start_webui_standin
+probe_state "connected"
+# The probes' traffic to the internet must have gone into the tunnel: that is
+# what makes "nothing left outside" meaningful in this state.
+wg_packets="$(sudo tcpdump -n -r "$CAPTURE" "ip src $(vpn_ip) and udp src port $(wg_port) and ip dst $FAKEPIA_IP" 2>/dev/null | wc -l)"
+if (( wg_packets > 0 )); then
+  pass "connected: the probes' traffic went into the tunnel ($wg_packets WireGuard packets)"
 else
-  fail "no tunnel: the WebUI did not answer (HTTP '$code')"
+  fail "connected: no WireGuard traffic captured; the probes did not test the tunnel"
 fi
-# From the Docker host, straight to the container: only the inbound ports answer.
-code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$(vpn_ip):$CLOSED_PORT/" || true)"
-if [[ "$code" == 000 ]]; then
-  pass "no tunnel: a port that is not an inbound port is closed to the LAN"
-else
-  fail "no tunnel: port $CLOSED_PORT answered from outside (HTTP $code)"
-fi
-capture_stop
-check_capture "no tunnel"
 
 # ---- Tampering: each layer alone must still hold. --------------------------
 DOCKER_HOST_OK=1
@@ -197,8 +255,9 @@ tamper_state "catch-all routing rule deleted" \
 tamper_state "unreachable route deleted" \
   "ip route del unreachable default table 51820" "! ip route show table 51820 | grep -q unreachable" "ip route show table 51820 | grep -q unreachable"
 
-if docker inspect --format '{{.State.Health.Status}}' "$(vpn_id)" | grep -q healthy; then
-  pass "the gateway is healthy again after the tampering"
+expect_state "after the tampering" CONNECTED
+if docker exec "$(vpn_id)" piavpn health; then
+  pass "the gateway is healthy after the tampering"
 else
   fail "the gateway is not healthy after the tampering"
 fi

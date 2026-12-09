@@ -33,7 +33,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "run":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
-		return runDaemon(ctx, stdout, configRecheck)
+		return runParent(ctx, stdout)
+	case "core":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		return runCore(ctx, stdout, configRecheck)
+	case "status":
+		return runStatus(stdout, stderr)
 	case "health":
 		return runHealth(context.Background(), stderr)
 	case "check":
@@ -56,6 +62,8 @@ func usage(w io.Writer) {
 
 Commands:
   run       Run the VPN gateway (the container's main process)
+  core      The gateway's work, started and restarted by "run"; not run directly
+  status    Show the tunnel's state
   health    Exit 0 if healthy (used by the container health check)
   check     Check the configuration and container setup, and explain any problem
   version   Print the version

@@ -1,5 +1,7 @@
 # Shared helpers for tests that start the real compose stack with test
-# credentials. Source it, then call stack_init. Needs docker and sudo.
+# credentials, against the fake PIA of test/lib/fakepia.yaml. IMAGE must be
+# a test build ("make test-image"). Source it, then call stack_init. Needs
+# docker and sudo.
 #
 #   stack_init IMAGE PROJECT [KEY=VALUE ...]   extra .env lines override the defaults
 #   compose ARGS...                            docker compose for this stack
@@ -25,10 +27,14 @@ stack_init() {
 
   {
     echo "VPN_IMAGE=$STACK_IMAGE"
-    echo "PIA_REGIONS=uk"
+    echo "PIA_REGIONS=uk,nl"
     echo "WEBUI_PORT=$WEBUI_PORT"
     echo "WEBUI_BIND=127.0.0.1"
-    echo "VPN_SUBNET=172.29.250.0/24"
+    # The fake PIA lives at 203.0.113.10 on the vpn network: a documentation
+    # address, which piavpn's checks accept as public, like PIA's own.
+    echo "VPN_SUBNET=203.0.113.0/24"
+    echo "DNS_PROVIDER=custom"
+    echo "DNS_UPSTREAMS=https://203.0.113.10/dns-query#doh.fakepia.test"
     echo "SECRETS_DIR=$STACK_WORK/secrets"
     echo "QBT_CONFIG_DIR=$STACK_WORK/qbittorrent"
     echo "DOWNLOADS_DIR=$STACK_WORK/downloads"
@@ -39,7 +45,8 @@ stack_init() {
 }
 
 compose() {
-  docker compose -p "$STACK_PROJECT" -f "$STACK_ROOT/compose.yaml" --env-file "$STACK_WORK/.env" "$@"
+  docker compose -p "$STACK_PROJECT" -f "$STACK_ROOT/compose.yaml" -f "$STACK_ROOT/test/lib/fakepia.yaml" \
+    --env-file "$STACK_WORK/.env" "$@"
 }
 
 stack_cleanup() {
@@ -51,4 +58,26 @@ stack_cleanup() {
 stack_logs() {
   compose ps
   compose logs --tail 60
+}
+
+# FAKEPIA_IP: the fake PIA's address (test/lib/fakepia.yaml), for the
+# scripts that source this file.
+# shellcheck disable=SC2034
+FAKEPIA_IP=203.0.113.10
+
+# vpn_status FIELD: one field of "piavpn status" in the vpn container.
+vpn_status() {
+  docker exec "$(compose ps -q vpn)" piavpn status 2>/dev/null | sed -n "s/^$1: *//p"
+}
+
+# wait_status STATE [TIMEOUT]: wait until the tunnel is in STATE.
+wait_status() {
+  local deadline=$((SECONDS + ${2:-120}))
+  until [[ "$(vpn_status state)" == "$1" ]]; do
+    if (( SECONDS >= deadline )); then
+      echo "timed out waiting for $1 (state: '$(vpn_status state)', last error: '$(vpn_status "last error")')" >&2
+      return 1
+    fi
+    sleep 1
+  done
 }

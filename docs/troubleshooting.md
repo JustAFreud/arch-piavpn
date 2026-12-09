@@ -7,6 +7,9 @@ which tests the configuration and the container setup and explains each problem:
 docker compose run --rm vpn piavpn check
 ```
 
+Once it runs, `docker compose exec vpn piavpn status` shows the tunnel's state, region, server
+and last error.
+
 ## Configuration and secrets
 
 ### A secret file cannot be read ("permission denied")
@@ -88,3 +91,51 @@ docker compose run --rm vpn piavpn check
 - `piavpn health` checks the live firewall and routing against the kill switch's rules. Run
   `docker compose exec vpn piavpn health` to see the problem, and look for drift messages in the
   log. Restarting the vpn container reinstalls both from scratch.
+
+## Tunnel
+
+`piavpn status` shows the state (`CONNECTING`, `CONNECTED`, `RECONNECTING`, `AUTH_FAILED`,
+`STOPPED`, `CONFIG_ERROR`) and the last error. While the state is not `CONNECTED` the container
+is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhile.
+
+### "PIA refused the username or password" (state `AUTH_FAILED`)
+- The token request was refused. piavpn tries again only every 30-60 minutes, so repeated
+  attempts do not lock the account.
+- **Confirm:** log in at privateinternetaccess.com with the same username (it starts with `p`)
+  and password.
+- **Fix:** correct the secret files (`make secrets`), then `docker compose restart vpn`.
+
+### "connection attempt failed" for each region, then "every region failed; waiting before the next round"
+- No region in `PIA_REGIONS` could be connected. piavpn keeps trying, waiting longer after each
+  round (30 s up to 15 minutes).
+- **Confirm:** the `err` field says which step failed:
+  - `getting the server list`: PIA's list server or the DoH servers are unreachable from the
+    host. Check the host's internet connection and that outbound HTTPS (443) is allowed.
+  - `none of PIA_REGIONS is online with port forwarding`: a typo in a region id, or regions
+    without port forwarding. The warning "PIA_REGIONS lists regions PIA does not have" names
+    unknown ids.
+  - `addKey` with a 5xx status: the server is busy or down; the next region is tried at once.
+  - `no WireGuard handshake within 20s (is UDP to the server blocked?)`: the server registered
+    the key, but WireGuard's UDP packets do not get through. Check that the host's firewall
+    and router allow outbound UDP to port 1337.
+- **Fix:** as above. `docker compose restart vpn` starts over from the first region at once.
+
+### "using the cached server list; PIA's list server is unreachable"
+- The list could not be fetched; a copy verified within the last 7 days is used instead. This
+  is harmless unless it persists for days: after 7 days without a fresh list piavpn cannot
+  connect. Check the host's access to `serverlist.piaservers.net`.
+
+### "no WireGuard handshake for too long; reconnecting" or "the tunnel lost its peer; reconnecting"
+- The connection to the server died (server restart, network change on the host). piavpn
+  reconnects on its own, to the same region first. Occasional reconnects are normal; constant
+  ones point at an unstable host connection, or a lower `WG_MTU` may help (try 1380).
+
+### "the core exited" and "restarting the core"
+- piavpn's worker process stopped unexpectedly and the parent restarted it; the firewall stayed
+  closed meanwhile. A one-off restart recovers by itself. If it repeats, report it with the log
+  lines before "the core exited" (see `SECURITY.md` if it looks like an attack).
+
+### "TEST BUILD: this piavpn trusts the fake PIA of the end-to-end tests"
+- The image is a test build (`make test-image`), which trusts the test suite's keys instead of
+  PIA's. Never run it for real: use the published image (`ghcr.io/justafreud/arch-piavpn`) or
+  `make image`.

@@ -34,6 +34,8 @@ type world struct {
 	silent      bool
 	silentSince time.Time
 	hasPeer     bool
+	deleted     bool // wg0 does not exist
+	created     int  // times wg0 was created
 	// PIA
 	tokenErr    error
 	addKeyErr   map[string]error // by region
@@ -50,11 +52,22 @@ func (w *world) Apply(_ context.Context, spec firewall.Spec) error {
 	return nil
 }
 
-func (w *world) EnsureInterface(int) error { return nil }
+func (w *world) EnsureInterface(int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.deleted {
+		w.deleted = false
+		w.created++
+	}
+	return nil
+}
 
 func (w *world) Configure(p netcfg.Peer) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.deleted {
+		return errors.New("Link not found")
+	}
 	w.peers = append(w.peers, p)
 	w.hasPeer = true
 	return nil
@@ -71,6 +84,9 @@ func (w *world) Deconfigure() error {
 func (w *world) Status() (netcfg.Status, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.deleted {
+		return netcfg.Status{}, errors.New("no such device")
+	}
 	st := netcfg.Status{HasPeer: w.hasPeer}
 	switch {
 	case !w.hasPeer || w.noHandshake:
@@ -285,6 +301,22 @@ func TestStaleHandshakeReconnects(t *testing.T) {
 	st := w.waitState(t, Connected)
 	if st.Region != "uk" {
 		t.Errorf("reconnected to %s; the same region comes first", st.Region)
+	}
+}
+
+func TestDeletedInterfaceIsRecreated(t *testing.T) {
+	w, s := newWorld(t)
+	start(t, s)
+	w.waitState(t, Connected)
+	w.mu.Lock()
+	w.deleted, w.hasPeer = true, false
+	w.mu.Unlock()
+	w.waitState(t, Reconnecting)
+	w.waitState(t, Connected)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.created != 1 {
+		t.Errorf("wg0 created %d times after deletion, want 1", w.created)
 	}
 }
 

@@ -81,11 +81,34 @@ Run `make help` for the full list. The most used ones:
 | `make fuzz FUZZTIME=2m` | every fuzz target, for the given time each |
 | `make cover` | coverage report in `coverage.html` |
 | `make build` / `make image` | the binary in `bin/`, or the container image |
-| `make hardening` | builds the image, starts the stack with test credentials, and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
-| `make integration` | integration tests on the real kernel (firewall, routing), in privileged throwaway containers |
+| `make test-image` | the test image: piavpn built with `-tags fakepia`, which trusts the fake PIA's keys, plus the fake PIA server. Never publish it (`scripts/check-release-image.sh` rejects it) |
+| `make e2e` | end-to-end tests against the fake PIA over a real WireGuard tunnel: connect, traffic, failover, a deleted `wg0`, a killed core, bad credentials |
+| `make hardening` | starts the stack (on the fake PIA) and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
+| `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
 | `make live` | checks against PIA's real servers, without credentials: the server list's signature and the pinned CA |
 | `make secrets` | creates the PIA secret files, owned by root with mode 0400 |
+
+## The test stack and the fake PIA
+
+`make e2e`, `make leak` and `make hardening` start the real `compose.yaml` with
+`test/lib/fakepia.yaml` on top (`test/lib/stack.sh`):
+
+- **fakepia** (`test/fakepia/cmd/fakepia`) serves the token, the signed server list and DoH on
+  443, addKey on 1337, and runs a real WireGuard server. Behind its tunnel address
+  (10.13.128.1) a small web server answers with the caller's address, which proves a request
+  came through the tunnel. It makes its own CAs and list key at start and writes the public
+  parts to a volume.
+- **The gateway** is the test build, which reads those keys from `/fakepia` instead of using
+  PIA's (`cmd/piavpn/fakepia_build.go`). It resolves PIA's real host names through the fake's
+  DoH, so the code paths are the production ones.
+- The vpn network is `203.0.113.0/24` (a documentation range that piavpn's checks accept as
+  public, like PIA's addresses); the fake sits at `203.0.113.10`.
+- Knobs, as extra `KEY=VALUE` arguments to `stack_init`: `FAKEPIA_REGIONS`,
+  `FAKEPIA_FAIL_REGIONS` (addKey answers 503 there), `FAKEPIA_PASS` (a different password
+  means bad credentials).
+
+The same fake runs in-process in unit tests (`fakepia.New(t)`), with more failure switches.
 
 ## Adding a setting
 

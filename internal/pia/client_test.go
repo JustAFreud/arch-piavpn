@@ -14,7 +14,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/test/fakepia"
 )
 
-func tokens(p *fakepia.PIA) *TokenSource {
+func tokens(p *fakepia.Server) *TokenSource {
 	return &TokenSource{
 		HTTP: p.Web.Client(), URL: p.Web.URL + "/api/client/v2/token",
 		Username: config.NewSecret(p.Username), Password: config.NewSecret(p.Password),
@@ -52,23 +52,23 @@ func TestTokenIsCachedAndRenewed(t *testing.T) {
 func TestTokenErrors(t *testing.T) {
 	tests := []struct {
 		name   string
-		setup  func(*fakepia.PIA, *TokenSource)
+		setup  func(*fakepia.Server, *TokenSource)
 		check  func(error) bool
 		reason string
 	}{
-		{"wrong password", func(_ *fakepia.PIA, ts *TokenSource) { ts.Password = config.NewSecret("wrong") },
+		{"wrong password", func(_ *fakepia.Server, ts *TokenSource) { ts.Password = config.NewSecret("wrong") },
 			func(err error) bool { return errors.Is(err, ErrBadCredentials) }, "ErrBadCredentials"},
-		{"rate limited", func(p *fakepia.PIA, _ *TokenSource) { p.TokenStatus = http.StatusTooManyRequests },
+		{"rate limited", func(p *fakepia.Server, _ *TokenSource) { p.TokenStatus = http.StatusTooManyRequests },
 			func(err error) bool { var se *StatusError; return errors.As(err, &se) && se.Temporary() }, "a temporary StatusError"},
-		{"bad request", func(p *fakepia.PIA, _ *TokenSource) { p.TokenStatus = http.StatusBadRequest },
+		{"bad request", func(p *fakepia.Server, _ *TokenSource) { p.TokenStatus = http.StatusBadRequest },
 			func(err error) bool { var se *StatusError; return errors.As(err, &se) && !se.Temporary() }, "a permanent StatusError"},
-		{`token "null"`, func(p *fakepia.PIA, _ *TokenSource) { p.TokenBody = `{"token":"null"}` }, isUnusable, "no usable token"},
-		{"token too short", func(p *fakepia.PIA, _ *TokenSource) { p.TokenBody = `{"token":"abc"}` }, isUnusable, "no usable token"},
-		{"token with a newline", func(p *fakepia.PIA, _ *TokenSource) { p.TokenBody = `{"token":"abcdefghijklmnop\nX-Evil: 1"}` }, isUnusable, "no usable token"},
-		{"token too long", func(p *fakepia.PIA, _ *TokenSource) { p.TokenBody = `{"token":"` + strings.Repeat("a", 2000) + `"}` }, isUnusable, "no usable token"},
-		{"not JSON", func(p *fakepia.PIA, _ *TokenSource) { p.TokenBody = `<html>` },
+		{`token "null"`, func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"null"}` }, isUnusable, "no usable token"},
+		{"token too short", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"abc"}` }, isUnusable, "no usable token"},
+		{"token with a newline", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"abcdefghijklmnop\nX-Evil: 1"}` }, isUnusable, "no usable token"},
+		{"token too long", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"` + strings.Repeat("a", 2000) + `"}` }, isUnusable, "no usable token"},
+		{"not JSON", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `<html>` },
 			func(err error) bool { return strings.Contains(err.Error(), "not valid JSON") }, "a JSON error"},
-		{"endless answer", func(p *fakepia.PIA, _ *TokenSource) { p.TokenBody = strings.Repeat(" ", maxResponse+1) },
+		{"endless answer", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = strings.Repeat(" ", maxResponse+1) },
 			func(err error) bool { return strings.Contains(err.Error(), "larger than") }, "a size error"},
 	}
 	for _, tt := range tests {
@@ -90,7 +90,7 @@ func TestTokenErrors(t *testing.T) {
 func isUnusable(err error) bool { return strings.Contains(err.Error(), "no usable token") }
 
 // region returns the fake region, through the same parser as the real list.
-func region(t *testing.T, p *fakepia.PIA) Region {
+func region(t *testing.T, p *fakepia.Server) Region {
 	t.Helper()
 	list, err := ParseSignedServerList(p.ServerList, p.ListKey)
 	if err != nil {
@@ -103,7 +103,7 @@ func region(t *testing.T, p *fakepia.PIA) Region {
 	return usable[0]
 }
 
-func addKeyClient(p *fakepia.PIA) *AddKeyClient {
+func addKeyClient(p *fakepia.Server) *AddKeyClient {
 	return &AddKeyClient{Dial: p.Dial, CA: p.CA, PublicRoots: p.PublicCA}
 }
 
@@ -133,18 +133,18 @@ func TestAddKey(t *testing.T) {
 func TestAddKeyCertificates(t *testing.T) {
 	tests := []struct {
 		name     string
-		client   func(*fakepia.PIA) *AddKeyClient
+		client   func(*fakepia.Server) *AddKeyClient
 		wrong    bool
 		wantMode string // empty: must fail
 	}{
 		{"pinned CA", addKeyClient, false, pinnedCA},
-		{"pinned CA fails, public name works", func(p *fakepia.PIA) *AddKeyClient {
+		{"pinned CA fails, public name works", func(p *fakepia.Server) *AddKeyClient {
 			c := addKeyClient(p)
 			c.CA = x509.NewCertPool() // as if PIA had moved to another CA
 			return c
 		}, false, publicCA},
 		{"unknown CA everywhere", addKeyClient, true, ""},
-		{"no public roots either", func(p *fakepia.PIA) *AddKeyClient {
+		{"no public roots either", func(p *fakepia.Server) *AddKeyClient {
 			c := addKeyClient(p)
 			c.CA, c.PublicRoots = x509.NewCertPool(), x509.NewCertPool()
 			return c

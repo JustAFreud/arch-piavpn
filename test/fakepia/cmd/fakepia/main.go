@@ -1,0 +1,157 @@
+// Command fakepia runs a fake PIA in a container, for end-to-end tests: the
+// web API and DoH on :443, addKey on :1337, and a real WireGuard server on
+// UDP 1337 whose tunnel address (10.13.128.1) serves /ip, which answers with
+// the caller's address: proof that a request came through the tunnel.
+//
+// It needs NET_ADMIN and the host's wireguard module. Settings (environment):
+//
+//	FAKEPIA_IP            this container's address on the vpn network (203.0.113.10)
+//	FAKEPIA_REGIONS       region ids (uk,nl)
+//	FAKEPIA_FAIL_REGIONS  regions whose addKey fails with 503 (none)
+//	FAKEPIA_USER/_PASS    the accepted credentials (the test stack's)
+//	FAKEPIA_ANCHORS       where to write the trust anchors for piavpn (/anchors)
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.zx2c4.com/wireguard/wgctrl"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/JustAFreud/arch-piavpn/test/fakepia"
+)
+
+const (
+	wgName   = "wgfake"
+	tunnelIP = "10.13.128.1"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	wg, priv, err := startWireGuard()
+	if err != nil {
+		return fmt.Errorf("WireGuard server: %w", err)
+	}
+	var mu sync.Mutex
+	next := 2
+	addPeer := func(pub string) (string, string, error) {
+		key, err := wgtypes.ParseKey(pub)
+		if err != nil {
+			return "", "", err
+		}
+		mu.Lock()
+		ip := fmt.Sprintf("10.13.1.%d", next)
+		next++
+		mu.Unlock()
+		err = wg.ConfigureDevice(wgName, wgtypes.Config{Peers: []wgtypes.PeerConfig{{
+			PublicKey: key, ReplaceAllowedIPs: true,
+			AllowedIPs: []net.IPNet{{IP: net.ParseIP(ip).To4(), Mask: net.CIDRMask(32, 32)}},
+		}}})
+		log.Printf("addKey: peer %s gets %s (err %v)", pub, ip, err)
+		return ip, priv.PublicKey().String(), err
+	}
+
+	p, err := fakepia.Build(fakepia.Options{
+		Username: env("FAKEPIA_USER", "p0000000"), Password: env("FAKEPIA_PASS", "not-a-real-password"),
+		ServerIP: env("FAKEPIA_IP", "203.0.113.10"), Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer,
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range list(os.Getenv("FAKEPIA_FAIL_REGIONS")) {
+		p.FailRegions[r] = true
+	}
+
+	servers := []*http.Server{
+		{Addr: ":443", Handler: p.WebHandler(), TLSConfig: p.WebTLS()},
+		{Addr: ":1337", Handler: p.WGHandler(), TLSConfig: p.WGTLS()},
+		{Addr: tunnelIP + ":80", Handler: http.HandlerFunc(whoami)},
+	}
+	errs := make(chan error, len(servers))
+	for _, srv := range servers {
+		srv.ReadHeaderTimeout = 10 * time.Second
+		go func() {
+			if srv.TLSConfig != nil {
+				errs <- srv.ListenAndServeTLS("", "")
+			} else {
+				errs <- srv.ListenAndServe()
+			}
+		}()
+	}
+	time.Sleep(500 * time.Millisecond) // let the listeners start before announcing the anchors
+	if err := p.WriteAnchors(env("FAKEPIA_ANCHORS", "/anchors")); err != nil {
+		return fmt.Errorf("writing the anchors: %w", err)
+	}
+	log.Printf("fakepia ready: regions %v, failing %v", list(env("FAKEPIA_REGIONS", "uk,nl")), list(os.Getenv("FAKEPIA_FAIL_REGIONS")))
+	return <-errs
+}
+
+// whoami answers with the caller's address. Reached at 10.13.128.1, it
+// proves the request came through the tunnel, from the client's tunnel address.
+func whoami(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = fmt.Fprintln(w, host) //nolint:gosec // an IP address from the kernel, served as plain text
+}
+
+// startWireGuard creates the server interface: UDP 1337, tunnel address
+// 10.13.128.1/16, peers added by addKey.
+func startWireGuard() (*wgctrl.Client, wgtypes.Key, error) {
+	priv, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return nil, priv, err
+	}
+	attrs := netlink.NewLinkAttrs()
+	attrs.Name = wgName
+	link := &netlink.Wireguard{LinkAttrs: attrs}
+	if err := netlink.LinkAdd(link); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, priv, err
+	}
+	wg, err := wgctrl.New()
+	if err != nil {
+		return nil, priv, err
+	}
+	port := 1337
+	if err := wg.ConfigureDevice(wgName, wgtypes.Config{PrivateKey: &priv, ListenPort: &port}); err != nil {
+		return nil, priv, err
+	}
+	addr, err := netlink.ParseAddr(tunnelIP + "/16")
+	if err != nil {
+		return nil, priv, err
+	}
+	if err := netlink.AddrReplace(link, addr); err != nil {
+		return nil, priv, err
+	}
+	return wg, priv, netlink.LinkSetUp(link)
+}
+
+func env(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
+func list(s string) []string {
+	var out []string
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}

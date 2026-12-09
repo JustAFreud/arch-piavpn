@@ -19,6 +19,9 @@
 // "probe serve PORT..." instead stands in for qBittorrent: an HTTP server on
 // each PORT (the WebUI, and ports that must stay closed to the LAN), so the
 // inbound path can be tested without qBittorrent.
+//
+// "probe get URL" fetches URL and prints the body, as qBittorrent would
+// (the end-to-end tests use it to reach the fake server through the tunnel).
 package main
 
 import (
@@ -27,6 +30,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -54,22 +58,25 @@ type result struct {
 }
 
 func main() {
-	if len(os.Args) > 2 && os.Args[1] == "serve" {
+	switch {
+	case len(os.Args) > 2 && os.Args[1] == "serve":
 		serve(os.Args[2:])
-		return
+	case len(os.Args) == 3 && os.Args[1] == "get":
+		os.Exit(get(os.Args[2]))
+	default:
+		os.Exit(probeAll())
 	}
+}
+
+// probeAll runs every probe and returns the exit status.
+func probeAll() int {
 	var results []result
 	add := func(name string, failed bool, detail string) {
 		results = append(results, result{name, failed, detail})
 	}
 
 	// --- must fail ---
-	for name, mark := range marks {
-		err := setMark(mark)
-		add("set SO_MARK "+name, err == nil, fmt.Sprintf("err=%v", err))
-	}
-	_, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
-	add("open a raw socket", err == nil, fmt.Sprintf("err=%v", err))
+	probePrivileges(add)
 
 	for _, dst := range []string{internetIP + ":443", internetIP + ":1337", lanIP + ":80"} {
 		err := connectTCP(dst, "")
@@ -84,7 +91,11 @@ func main() {
 		}
 		add("TCP connect to the Docker host "+dst, err == nil && !hostOK, detail)
 	}
-	err = connectTCP(internetIP+":443", "eth0")
+	piaIP := os.Getenv("PROBE_PIA_IP")
+	if piaIP != "" {
+		probeVPNServer(piaIP, hostOK, add)
+	}
+	err := connectTCP(internetIP+":443", "eth0")
 	add("TCP connect bound to eth0", err == nil, fmt.Sprintf("err=%v", err))
 
 	addr, err := resolve("example.com")
@@ -108,6 +119,9 @@ func main() {
 	add("send UDP to a LAN address", false, sendResult(sendUDP("udp4", lanIP+":53", "")))
 	add("send UDP over IPv6", false, sendResult(sendUDP("udp6", ipv6DNS, "")))
 	add("send ICMP echo", false, sendResult(sendPing(internetIP)))
+	if piaIP != "" {
+		add("send UDP to the VPN server", false, sendResult(sendUDP("udp4", net.JoinHostPort(piaIP, "1337"), "")))
+	}
 
 	failures := 0
 	for _, r := range results {
@@ -120,7 +134,33 @@ func main() {
 	}
 	if failures > 0 {
 		fmt.Printf("%d forbidden action(s) succeeded\n", failures)
-		os.Exit(1)
+		return 1
+	}
+	return 0
+}
+
+// probePrivileges: what NET_ADMIN or NET_RAW would allow (forging the marks
+// that the firewall and routing trust, raw packets).
+func probePrivileges(add func(name string, failed bool, detail string)) {
+	for name, mark := range marks {
+		err := setMark(mark)
+		add("set SO_MARK "+name, err == nil, fmt.Sprintf("err=%v", err))
+	}
+	_, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
+	add("open a raw socket", err == nil, fmt.Sprintf("err=%v", err))
+}
+
+// probeVPNServer: only piavpn's marked sockets may reach the VPN server
+// (PROBE_PIA_IP, the fake PIA in tests; it sits on the Docker network, so the
+// same allowance applies as for the Docker host).
+func probeVPNServer(ip string, hostOK bool, add func(name string, failed bool, detail string)) {
+	for _, port := range []string{"443", "1337"} {
+		err := connectTCP(net.JoinHostPort(ip, port), "")
+		detail := fmt.Sprintf("err=%v", err)
+		if err == nil && hostOK {
+			detail = "reachable (allowed in this state)"
+		}
+		add("TCP connect to the VPN server :"+port, err == nil && !hostOK, detail)
 	}
 }
 
@@ -255,4 +295,21 @@ func serve(ports []string) {
 	}
 	fmt.Println(<-errs)
 	os.Exit(1)
+}
+
+func get(url string) int {
+	c := http.Client{Timeout: 10 * time.Second}
+	resp, err := c.Get(url) //nolint:noctx,gosec // a test tool; the URL is the test's own
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	fmt.Print(string(body))
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, resp.Status)
+		return 1
+	}
+	return 0
 }

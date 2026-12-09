@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck scripts/*.sh # preinstalled on GitHub's Ubuntu runners
+      - run: shellcheck scripts/*.sh test/*/*.sh # preinstalled on GitHub's Ubuntu runners
 
   tool-pins:
     name: tool version pins (tools.env)
@@ -167,8 +167,19 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The image is a release build, not a test build
+        run: scripts/check-release-image.sh arch-piavpn:test
+      # The running stack needs a tunnel to become healthy: the test build
+      # connects to the fake PIA (test/lib/fakepia.yaml).
+      - name: Build the test image
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
       - name: Hardening check on the running stack
-        run: test/hardening/run.sh arch-piavpn:test
+        run: test/hardening/run.sh arch-piavpn:test-fakepia
 
   integration:
     name: integration (kernel ${{ matrix.os }})
@@ -196,9 +207,10 @@ jobs:
 
   leak:
     name: leak matrix (kernel ${{ matrix.os }})
-    # Puts the running gateway into each state (bad config, no tunnel, each
-    # kill-switch layer removed), probes with qBittorrent's privileges and
-    # captures what leaves. Kernel-sensitive, like the integration tests.
+    # Puts the running gateway into each state (bad config, connecting,
+    # connected, each kill-switch layer removed), probes with qBittorrent's
+    # privileges and captures what leaves. Kernel-sensitive, like the
+    # integration tests.
     strategy:
       fail-fast: false
       matrix:
@@ -215,10 +227,33 @@ jobs:
           go-version-file: go.mod
       - name: Install tcpdump
         run: command -v tcpdump || { sudo apt-get update -q && sudo apt-get install -yq tcpdump; }
-      - name: Build the image
-        run: docker build -t arch-piavpn:test .
+      - name: Build the test image (it connects to the fake PIA)
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
       - name: Leak matrix
-        run: test/leak/run.sh arch-piavpn:test
+        run: test/leak/run.sh arch-piavpn:test-fakepia
+
+  e2e:
+    name: end-to-end (fake PIA)
+    # The whole gateway against the fake PIA over a real WireGuard tunnel:
+    # connect, traffic, failover, a deleted wg0, a killed core, bad credentials.
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the test image
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
+      - name: End-to-end tests
+        run: test/e2e/run.sh arch-piavpn:test-fakepia
 
   licenses:
     name: dependency licenses (GPL-3.0 compatible)

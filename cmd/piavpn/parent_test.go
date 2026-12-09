@@ -1,0 +1,160 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
+)
+
+// fakeCore exits when told to, and records signals.
+type fakeCore struct {
+	exit    chan error
+	mu      sync.Mutex
+	signals []os.Signal
+	ignore  bool // ignore SIGTERM
+}
+
+func (c *fakeCore) Wait() error { return <-c.exit }
+
+func (c *fakeCore) Signal(sig os.Signal) error {
+	c.mu.Lock()
+	c.signals = append(c.signals, sig)
+	c.mu.Unlock()
+	if sig == syscall.SIGKILL || !c.ignore {
+		c.exit <- errors.New("signal: " + sig.String())
+	}
+	return nil
+}
+
+func useFakeCores(t *testing.T) (cores chan *fakeCore, startErr *error) {
+	t.Helper()
+	oldStart, oldMin, oldStop := startCore, coreBackoffMin, coreStopTimeout
+	t.Cleanup(func() { startCore, coreBackoffMin, coreStopTimeout = oldStart, oldMin, oldStop })
+	coreBackoffMin, coreStopTimeout = time.Millisecond, 50*time.Millisecond
+	cores = make(chan *fakeCore, 10)
+	var errStart error
+	startCore = func(io.Writer) (coreProcess, error) {
+		if errStart != nil {
+			return nil, errStart
+		}
+		c := &fakeCore{exit: make(chan error, 2)}
+		cores <- c
+		return c, nil
+	}
+	return cores, &errStart
+}
+
+func TestParentRestartsTheCore(t *testing.T) {
+	ks := useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	logs := &syncBuffer{}
+	done := make(chan int)
+	go func() { done <- runParent(ctx, logs) }()
+
+	first := <-cores
+	first.exit <- errors.New("panic: something broke")
+	second := <-cores // restarted
+	waitFor(t, logs, "the core exited")
+
+	cancel()
+	if code := <-done; code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	if len(second.signals) != 1 || second.signals[0] != syscall.SIGTERM {
+		t.Errorf("signals = %v, want SIGTERM", second.signals)
+	}
+	if events := ks.log(); len(events) == 0 || events[0] != "close" {
+		t.Errorf("kill switch events %v; the network must be closed first", events)
+	}
+	waitFor(t, logs, "the firewall and routing stay in place")
+}
+
+func TestParentKillsACoreThatIgnoresSIGTERM(t *testing.T) {
+	useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int)
+	go func() { done <- runParent(ctx, io.Discard) }()
+	c := <-cores
+	c.mu.Lock()
+	c.ignore = true
+	c.mu.Unlock()
+	cancel()
+	<-done
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.signals) != 2 || c.signals[1] != syscall.SIGKILL {
+		t.Errorf("signals = %v, want SIGTERM then SIGKILL", c.signals)
+	}
+}
+
+func TestParentKeepsTryingToStartTheCore(t *testing.T) {
+	useFakes(t, nil, "")
+	cores, startErr := useFakeCores(t)
+	*startErr = errors.New("exec format error")
+	ctx, cancel := context.WithCancel(context.Background())
+	logs := &syncBuffer{}
+	done := make(chan int)
+	go func() { done <- runParent(ctx, logs) }()
+	waitFor(t, logs, "starting the core failed")
+	cancel()
+	<-done
+	if len(cores) != 0 {
+		t.Error("a core started despite the error")
+	}
+}
+
+func TestStatusCommand(t *testing.T) {
+	old := statusFile
+	t.Cleanup(func() { statusFile = old })
+	statusFile = filepath.Join(t.TempDir(), "status.json")
+
+	var out bytes.Buffer
+	if code := run([]string{"status"}, &out, &out); code != 1 || !strings.Contains(out.String(), "no status yet") {
+		t.Errorf("without a status file: exit %d, %q", code, out.String())
+	}
+	st := supervisor.Status{State: supervisor.Connected, Since: time.Now().Add(-time.Minute), Region: "uk", Server: "london401",
+		Endpoint: netip.MustParseAddrPort("203.0.113.10:1337"), PeerIP: netip.MustParseAddr("10.13.1.2")}
+	if err := writeStatus(statusFile, st); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"status"}, &out, &out); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	for _, want := range []string{"state:      CONNECTED", "region:     uk", "endpoint:   203.0.113.10:1337", "tunnel ip:  10.13.1.2", "(1m0s ago)"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "last error") || strings.Contains(out.String(), "invalid") {
+		t.Errorf("empty fields printed:\n%s", out.String())
+	}
+}
+
+func TestEarlyLoggerFollowsLogFormat(t *testing.T) {
+	var out bytes.Buffer
+	t.Setenv("LOG_FORMAT", "json")
+	earlyLogger(&out).Info("hello")
+	if !strings.HasPrefix(out.String(), "{") {
+		t.Errorf("LOG_FORMAT=json gave %q", out.String())
+	}
+	out.Reset()
+	t.Setenv("LOG_FORMAT", "text")
+	earlyLogger(&out).Info("hello")
+	if !strings.Contains(out.String(), "msg=hello") {
+		t.Errorf("LOG_FORMAT=text gave %q", out.String())
+	}
+}
