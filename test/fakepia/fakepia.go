@@ -382,6 +382,10 @@ func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 
 // doh answers A queries from Records.
 func (p *PIA) doh(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor < 2 { // as Quad9 does
+		w.WriteHeader(http.StatusHTTPVersionNotSupported)
+		return
+	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
 	var parser dnsmessage.Parser
 	h, err := parser.Start(body)

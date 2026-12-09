@@ -59,7 +59,8 @@ func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool, allow func([
 				return nil, errors.Join(errs...)
 			},
 			TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-			DisableKeepAlives: true,
+			ForceAttemptHTTP2: true,
+			DisableKeepAlives: true, // with HTTP/2 too: one request per connection
 		},
 	}
 }

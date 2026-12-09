@@ -61,9 +61,11 @@ func (r *DoHResolver) client(u config.Upstream) *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			DialContext:       func(ctx context.Context, network, _ string) (net.Conn, error) { return r.Dial(ctx, network, addr) },
-			TLSClientConfig:   &tls.Config{RootCAs: r.Roots, ServerName: u.TLSName, MinVersion: tls.VersionTLS12},
-			DisableKeepAlives: true,
+			DialContext:     func(ctx context.Context, network, _ string) (net.Conn, error) { return r.Dial(ctx, network, addr) },
+			TLSClientConfig: &tls.Config{RootCAs: r.Roots, ServerName: u.TLSName, MinVersion: tls.VersionTLS12},
+			// HTTP/2: some DoH servers (Quad9) answer HTTP/1.1 with 505.
+			ForceAttemptHTTP2: true,
+			DisableKeepAlives: true, // with HTTP/2 too: one request per connection
 			Proxy:             nil,
 		},
 	}
