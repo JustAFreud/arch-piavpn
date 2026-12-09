@@ -1,7 +1,8 @@
 // Command fakepia runs a fake PIA in a container, for end-to-end tests: the
 // web API and DoH on :443, addKey on :1337, and a real WireGuard server on
-// UDP 1337 whose tunnel address (10.13.128.1) serves /ip, which answers with
-// the caller's address: proof that a request came through the tunnel.
+// UDP 1337. Its tunnel address (10.13.128.1) serves port forwarding on
+// :19999, as PIA's servers do, and on :80 answers with the caller's address:
+// proof that a request came through the tunnel.
 //
 // It needs NET_ADMIN and the host's wireguard module. Settings (environment):
 //
@@ -138,6 +139,7 @@ func run() error {
 		{Addr: ":443", Handler: p.WebHandler(), TLSConfig: p.WebTLS()},
 		{Addr: ":1337", Handler: p.WGHandler(), TLSConfig: p.WGTLS()},
 		{Addr: tunnelIP + ":80", Handler: http.HandlerFunc(whoami)},
+		{Addr: tunnelIP + ":19999", Handler: p.PFHandler(), TLSConfig: p.WGTLS()},
 		{Addr: controlAddr, Handler: control(p)},
 	}
 	errs := make(chan error, len(servers))

@@ -82,6 +82,16 @@ type PIA struct {
 	Tokens        []string            // tokens issued
 	RegisteredKey []string            // public keys sent to addKey, with the token used
 
+	// Port forwarding. Each getSignature grants a new port (40001, 40002,
+	// ...), valid for PFLifetime (default 60 days).
+	SignatureStatus int    // getSignature answers this HTTP status when set
+	BindStatus      int    // bindPort answers this HTTP status when set
+	BindRefusal     string // bindPort answers status ERROR with this message when set
+	PFLifetime      time.Duration
+	Binds           []uint16         // ports bound, one entry per successful bindPort
+	grants          map[string]grant // by payload
+	granted         uint16           // ports granted so far
+
 	addPeer   func(pub string) (string, string, error)
 	listKey   *rsa.PrivateKey
 	caPEM     []byte
@@ -107,6 +117,7 @@ func Build(o Options) (*PIA, error) {
 	p := &PIA{
 		Username: o.Username, Password: o.Password, addPeer: o.AddPeer,
 		FailRegions: map[string]bool{}, Records: map[string][]string{}, leafs: map[string]*tls.Certificate{},
+		grants: map[string]grant{}, PFLifetime: 60 * 24 * time.Hour,
 	}
 	var err error
 	if p.listKey, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
@@ -168,6 +179,76 @@ func (p *PIA) WGHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /addKey", p.addKey)
 	return mux
+}
+
+// PFHandler serves getSignature and bindPort, as a server does on port
+// 19999 of its tunnel address. It presents the same certificates as
+// WGHandler (use WGTLS).
+func (p *PIA) PFHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /getSignature", p.getSignature)
+	mux.HandleFunc("GET /bindPort", p.bindPort)
+	return mux
+}
+
+type grant struct {
+	signature string
+	port      uint16
+	expires   time.Time
+}
+
+func (p *PIA) getSignature(w http.ResponseWriter, r *http.Request) {
+	p.Lock()
+	defer p.Unlock()
+	if p.SignatureStatus != 0 {
+		w.WriteHeader(p.SignatureStatus)
+		return
+	}
+	tok := r.URL.Query().Get("token")
+	if !p.knownToken(tok) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	p.granted++
+	port := 40000 + p.granted
+	expires := time.Now().Add(p.PFLifetime).UTC()
+	body, _ := json.Marshal(map[string]any{"token": tok, "port": port, "expires_at": expires.Format(time.RFC3339Nano)})
+	payload := base64.StdEncoding.EncodeToString(body)
+	sig := make([]byte, 64)
+	_, _ = rand.Read(sig)
+	signature := base64.StdEncoding.EncodeToString(sig)
+	p.grants[payload] = grant{signature, port, expires}
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "OK", "payload": payload, "signature": signature})
+}
+
+func (p *PIA) bindPort(w http.ResponseWriter, r *http.Request) {
+	p.Lock()
+	defer p.Unlock()
+	refuse := func(msg string) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ERROR", "message": msg})
+	}
+	switch g, ok := p.grants[r.URL.Query().Get("payload")]; {
+	case p.BindStatus != 0:
+		w.WriteHeader(p.BindStatus)
+	case p.BindRefusal != "":
+		refuse(p.BindRefusal)
+	case !ok || g.signature != r.URL.Query().Get("signature"):
+		refuse("invalid payload or signature")
+	case time.Now().After(g.expires):
+		refuse("port expired")
+	default:
+		p.Binds = append(p.Binds, g.port)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "OK", "message": "port scheduled for add"})
+	}
+}
+
+func (p *PIA) knownToken(tok string) bool {
+	for _, t := range p.Tokens {
+		if t == tok {
+			return true
+		}
+	}
+	return false
 }
 
 // WebTLS presents a public-CA certificate for PIA's web names.
@@ -257,11 +338,7 @@ func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, pub := r.URL.Query().Get("pt"), r.URL.Query().Get("pubkey")
-	known := false
-	for _, t := range p.Tokens {
-		known = known || t == tok
-	}
-	if !known {
+	if !p.knownToken(tok) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}

@@ -1,0 +1,143 @@
+package pia
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/config"
+)
+
+// pfPort is the port-forwarding API, served on the server's address inside
+// the tunnel (addKey's server_vip).
+const pfPort = 19999
+
+// Grant is a forwarded port: what getSignature returns, decoded. Payload
+// and Signature are sent back on every bindPort; the payload holds the
+// token, so both are secrets.
+type Grant struct {
+	Port      uint16
+	Expires   time.Time
+	Payload   config.Secret
+	Signature config.Secret
+}
+
+// BindError is bindPort's refusal, with PIA's message (for example an
+// expired or unknown payload).
+type BindError struct{ Message string }
+
+func (e *BindError) Error() string { return "PIA refused to bind the port: " + e.Message }
+
+// PortForwardClient asks a server for a forwarded port and keeps it bound.
+// Its calls go to the server's tunnel address, so they travel inside the
+// tunnel; the certificate is checked as for addKey (serverTLS).
+type PortForwardClient struct {
+	Dial            DialFunc // an unmarked dialer: the tunnel carries these calls
+	CA, PublicRoots *x509.CertPool
+}
+
+// GetSignature asks server s, through its tunnel address gateway, for a
+// forwarded port.
+func (c *PortForwardClient) GetSignature(ctx context.Context, r Region, s Server, gateway netip.Addr, token config.Secret) (*Grant, error) {
+	op := fmt.Sprintf("getSignature from %s (%s)", s.CN, gateway)
+	body, _, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
+		return serverGet(ctx, c.Dial, netip.AddrPortFrom(gateway, pfPort), name, roots, "/getSignature", url.Values{"token": {token.Value()}}, op)
+	})
+	if err != nil {
+		return nil, err
+	}
+	g, err := parseSignature(body)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	return g, nil
+}
+
+// BindPort binds (or keeps bound) the grant's port on server s. PIA drops
+// a port that is not bound again within about 15 minutes.
+func (c *PortForwardClient) BindPort(ctx context.Context, r Region, s Server, gateway netip.Addr, g *Grant) error {
+	op := fmt.Sprintf("bindPort %d on %s (%s)", g.Port, s.CN, gateway)
+	q := url.Values{"payload": {g.Payload.Value()}, "signature": {g.Signature.Value()}}
+	body, _, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
+		return serverGet(ctx, c.Dial, netip.AddrPortFrom(gateway, pfPort), name, roots, "/bindPort", q, op)
+	})
+	if err != nil {
+		return err
+	}
+	if err := parseBind(body); err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return nil
+}
+
+// base64Chars is what a base64 string is made of; isBase64Text also limits
+// the length (Go's regexp caps repeat counts at 1000).
+var base64Chars = regexp.MustCompile(`^[A-Za-z0-9+/=_-]+$`)
+
+func isBase64Text(s string) bool { return len(s) <= 4096 && base64Chars.MatchString(s) }
+
+// parseSignature validates getSignature's answer and decodes its payload.
+func parseSignature(body []byte) (*Grant, error) {
+	var a struct {
+		Status    string `json:"status"`
+		Payload   string `json:"payload"`
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil {
+		return nil, errors.New("the answer is not valid JSON")
+	}
+	if a.Status != "OK" {
+		return nil, fmt.Errorf("PIA answered status %q", truncate(a.Status))
+	}
+	if !isBase64Text(a.Payload) {
+		return nil, errors.New("the payload is not base64")
+	}
+	if !isBase64Text(a.Signature) {
+		return nil, errors.New("the signature is not base64")
+	}
+	raw, err := base64.StdEncoding.DecodeString(a.Payload)
+	if err != nil {
+		return nil, errors.New("the payload is not base64")
+	}
+	var p struct {
+		Port      int    `json:"port"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, errors.New("the payload is not valid JSON")
+	}
+	if p.Port < 1024 || p.Port > 65535 {
+		return nil, fmt.Errorf("port %d is outside 1024-65535", p.Port)
+	}
+	expires, err := time.Parse(time.RFC3339Nano, p.ExpiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("expires_at %q is not a time", truncate(p.ExpiresAt))
+	}
+	return &Grant{Port: uint16(p.Port), Expires: expires.UTC(), Payload: config.NewSecret(a.Payload), Signature: config.NewSecret(a.Signature)}, nil
+}
+
+// parseBind reads bindPort's answer: status OK, or a refusal.
+func parseBind(body []byte) error {
+	var a struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil {
+		return errors.New("the answer is not valid JSON")
+	}
+	if a.Status != "OK" {
+		msg := a.Message
+		if msg == "" {
+			msg = "status " + a.Status
+		}
+		return &BindError{Message: truncate(msg)}
+	}
+	return nil
+}
