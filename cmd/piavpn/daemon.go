@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -157,6 +158,10 @@ func runHealth(ctx context.Context, stderr io.Writer) int {
 // reconnects at the same age.
 const healthyHandshake = 3 * time.Minute
 
+// healthyBind: a forwarded port not bound for longer is failing (binds are
+// every 15 minutes, retried within 5 when they fail).
+const healthyBind = 20 * time.Minute
+
 // healthProblem returns what is wrong, or "" when the gateway is healthy:
 // the setup is right, the kill switch is intact, the supervisor reports a
 // connection, and wg0 itself has a peer with a recent handshake (the status
@@ -187,6 +192,28 @@ func healthProblem(ctx context.Context) string {
 		return netcfg.Interface + " has no peer"
 	case time.Since(wg.LastHandshake) > healthyHandshake:
 		return "no WireGuard handshake since " + wg.LastHandshake.Format(time.RFC3339)
+	}
+	return portProblem(&st)
+}
+
+// portProblem: with port forwarding on, a port must be open and bound
+// recently (it is bound every 15 minutes).
+func portProblem(st *supervisor.Status) string {
+	switch {
+	case !st.PortForwarding:
+		return ""
+	case st.Port == nil || st.Port.Port == 0:
+		msg := "no forwarded port yet"
+		if st.Port != nil && st.Port.LastError != "" {
+			msg += ": " + st.Port.LastError
+		}
+		return msg
+	case time.Since(st.Port.BoundAt) > healthyBind:
+		msg := fmt.Sprintf("port %d was last bound at %s", st.Port.Port, st.Port.BoundAt.Format(time.RFC3339))
+		if st.Port.LastError != "" {
+			msg += ": " + st.Port.LastError
+		}
+		return msg
 	}
 	return ""
 }

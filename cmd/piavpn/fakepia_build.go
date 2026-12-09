@@ -13,8 +13,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
+	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 )
 
 const fakepiaAnchors = "/fakepia"
@@ -22,6 +24,11 @@ const fakepiaAnchors = "/fakepia"
 func init() {
 	version += "+fakepia"
 	testBuild = true
+	// End-to-end tests watch port forwarding bind, fail and recover in
+	// seconds instead of minutes.
+	if os.Getenv("PIAVPN_TEST_FAST_PF") == "1" {
+		portforward.BindInterval, portforward.RetryMin, portforward.RetryMax = 10*time.Second, 2*time.Second, 10*time.Second
+	}
 	loadTarget = func() (piaTarget, error) {
 		ca, err := readPool("ca.pem")
 		if err != nil {

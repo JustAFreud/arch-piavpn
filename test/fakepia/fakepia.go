@@ -57,6 +57,10 @@ type Options struct {
 	ServerIP           string   // every fake server's address
 	WebIP              string   // what the web API's names resolve to; default ServerIP
 	Regions            []string // region ids, each with one server named fake-<id>-1
+	// RotateServers gives each region a second server, fake-<id>-2 (the
+	// same machine), and makes each server-list fetch name only one of the
+	// two, alternately: PIA's list names a rotating subset of its servers.
+	RotateServers bool
 	// AddPeer is called by addKey with the client's public key. It returns
 	// the client's tunnel address and the server's public key. The default
 	// returns 10.13.1.2 and an all-zero key.
@@ -79,6 +83,8 @@ type PIA struct {
 	FailRegions   map[string]bool // addKey answers 503 for servers of these regions
 	WrongCert     bool            // the WireGuard API presents a certificate from an unknown CA
 	ServerList    []byte
+	rotation      [][]byte // with RotateServers: the lists served in turn
+	fetches       int
 	Records       map[string][]string // DoH answers: name -> IPv4 addresses
 	Tokens        []string            // tokens issued
 	RegisteredKey []string            // public keys sent to addKey, with the token used
@@ -89,10 +95,12 @@ type PIA struct {
 	BindStatus      int    // bindPort answers this HTTP status when set
 	BindRefusal     string // bindPort answers status ERROR with this message when set
 	PFLifetime      time.Duration
-	PFFrom          netip.Prefix     // when set, port-forwarding callers outside it get 403
-	Binds           []uint16         // ports bound, one entry per successful bindPort
-	grants          map[string]grant // by payload
-	granted         uint16           // ports granted so far
+	PFFrom          netip.Prefix                     // when set, port-forwarding callers outside it get 403
+	NextPort        uint16                           // when set, the next grant is this port (once)
+	Logf            func(format string, args ...any) // port-forwarding events; nil: silent
+	Binds           []uint16                         // ports bound, one entry per successful bindPort
+	grants          map[string]grant                 // by payload
+	granted         uint16                           // ports granted so far
 
 	addPeer   func(pub string) (string, string, error)
 	listKey   *rsa.PrivateKey
@@ -145,14 +153,8 @@ func Build(o Options) (*PIA, error) {
 	p.CA, p.PublicCA = pool(piaCA), pool(pubCA)
 	p.caPEM, p.pubCAPEM = pemCert(piaCA), pemCert(pubCA)
 
-	var regions []string
-	for _, id := range o.Regions {
-		cn := "fake-" + id + "-1"
-		if p.leafs[cn], err = newLeaf(piaCA, piaKey, cn); err != nil {
-			return nil, err
-		}
-		regions = append(regions, fmt.Sprintf(`{"id":%q,"name":"Fake %s","dns":"%s.pvt.site","port_forward":true,"offline":false,`+
-			`"servers":{"wg":[{"ip":%q,"cn":%q}],"meta":[{"ip":%q,"cn":%q}]}}`, id, id, id, o.ServerIP, cn, o.ServerIP, cn))
+	if err := p.buildLists(o, piaCA, piaKey); err != nil {
+		return nil, err
 	}
 	if p.unrelated, err = newLeaf(otherCA, otherKey, "fake-"+o.Regions[0]+"-1"); err != nil {
 		return nil, err
@@ -163,7 +165,6 @@ func Build(o Options) (*PIA, error) {
 	if p.web, err = newLeaf(pubCA, pubKey, webNames...); err != nil {
 		return nil, err
 	}
-	p.ServerList = p.Sign(`{"groups":{},"regions":[` + strings.Join(regions, ",") + `]}`)
 	for _, name := range webNames {
 		p.Records[name] = []string{o.WebIP}
 	}
@@ -206,10 +207,12 @@ func (p *PIA) getSignature(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
 	if !p.pfCaller(r) {
+		p.logf("getSignature from %s: 403, not from inside the tunnel", r.RemoteAddr)
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	if p.SignatureStatus != 0 {
+		p.logf("getSignature from %s: answering %d as told", r.RemoteAddr, p.SignatureStatus)
 		w.WriteHeader(p.SignatureStatus)
 		return
 	}
@@ -220,6 +223,9 @@ func (p *PIA) getSignature(w http.ResponseWriter, r *http.Request) {
 	}
 	p.granted++
 	port := 40000 + p.granted
+	if p.NextPort != 0 {
+		port, p.NextPort = p.NextPort, 0
+	}
 	expires := time.Now().Add(p.PFLifetime).UTC()
 	body, _ := json.Marshal(map[string]any{"token": tok, "port": port, "expires_at": expires.Format(time.RFC3339Nano)})
 	payload := base64.StdEncoding.EncodeToString(body)
@@ -227,6 +233,7 @@ func (p *PIA) getSignature(w http.ResponseWriter, r *http.Request) {
 	_, _ = rand.Read(sig)
 	signature := base64.StdEncoding.EncodeToString(sig)
 	p.grants[payload] = grant{signature, port, expires}
+	p.logf("getSignature from %s: port %d, expires %s", r.RemoteAddr, port, expires.Format(time.RFC3339))
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "OK", "payload": payload, "signature": signature})
 }
 
@@ -234,12 +241,15 @@ func (p *PIA) bindPort(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
 	refuse := func(msg string) {
+		p.logf("bindPort from %s: refused (%s)", r.RemoteAddr, msg)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ERROR", "message": msg})
 	}
 	switch g, ok := p.grants[r.URL.Query().Get("payload")]; {
 	case !p.pfCaller(r):
+		p.logf("bindPort from %s: 403, not from inside the tunnel", r.RemoteAddr)
 		w.WriteHeader(http.StatusForbidden)
 	case p.BindStatus != 0:
+		p.logf("bindPort from %s: answering %d as told", r.RemoteAddr, p.BindStatus)
 		w.WriteHeader(p.BindStatus)
 	case p.BindRefusal != "":
 		refuse(p.BindRefusal)
@@ -248,8 +258,15 @@ func (p *PIA) bindPort(w http.ResponseWriter, r *http.Request) {
 	case time.Now().After(g.expires):
 		refuse("port expired")
 	default:
+		p.logf("bindPort from %s: port %d bound", r.RemoteAddr, g.port)
 		p.Binds = append(p.Binds, g.port)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "OK", "message": "port scheduled for add"})
+	}
+}
+
+func (p *PIA) logf(format string, args ...any) {
+	if p.Logf != nil {
+		p.Logf(format, args...)
 	}
 }
 
@@ -341,16 +358,54 @@ func (p *PIA) token(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"token": tok})
 }
 
+// buildLists makes the regions' servers, their certificates and the signed
+// server list (two lists in turn, with RotateServers).
+func (p *PIA) buildLists(o Options, ca *x509.Certificate, key *ecdsa.PrivateKey) error {
+	servers := 1
+	if o.RotateServers {
+		servers = 2
+	}
+	lists := make([][]string, servers) // regions as listed in each list
+	for _, id := range o.Regions {
+		for n := 1; n <= servers; n++ {
+			cn := fmt.Sprintf("fake-%s-%d", id, n)
+			leaf, err := newLeaf(ca, key, cn)
+			if err != nil {
+				return err
+			}
+			p.leafs[cn] = leaf
+			lists[n-1] = append(lists[n-1], fmt.Sprintf(`{"id":%q,"name":"Fake %s","dns":"%s.pvt.site","port_forward":true,"offline":false,`+
+				`"servers":{"wg":[{"ip":%q,"cn":%q}],"meta":[{"ip":%q,"cn":%q}]}}`, id, id, id, o.ServerIP, cn, o.ServerIP, cn))
+		}
+	}
+	for _, regions := range lists {
+		p.rotation = append(p.rotation, p.Sign(`{"groups":{},"regions":[`+strings.Join(regions, ",")+`]}`))
+	}
+	p.ServerList = p.rotation[0]
+	if !o.RotateServers {
+		p.rotation = nil
+	}
+	return nil
+}
+
 func (p *PIA) serverList(w http.ResponseWriter, _ *http.Request) {
 	p.Lock()
 	defer p.Unlock()
+	if len(p.rotation) > 0 {
+		_, _ = w.Write(p.rotation[p.fetches%len(p.rotation)])
+		p.fetches++
+		return
+	}
 	_, _ = w.Write(p.ServerList)
 }
 
 func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
-	region := strings.TrimSuffix(strings.TrimPrefix(r.TLS.ServerName, "fake-"), "-1")
+	region := strings.TrimPrefix(r.TLS.ServerName, "fake-") // fake-<region>-<n>
+	if i := strings.LastIndex(region, "-"); i >= 0 {
+		region = region[:i]
+	}
 	if r.TLS.ServerName != "" && strings.HasSuffix(r.TLS.ServerName, ".pvt.site") {
 		region = strings.TrimSuffix(r.TLS.ServerName, ".pvt.site")
 	}

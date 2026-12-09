@@ -56,6 +56,7 @@ type Lease struct {
 	Region, Server string     // region id, and the server's certificate name
 	ServerIP       netip.Addr // its WireGuard address, which serves port forwarding
 	Port           uint16
+	Obtained       time.Time // when PIA issued it
 	Expires        time.Time
 	Payload        config.Secret
 	Signature      config.Secret
@@ -176,6 +177,7 @@ type fileLease struct {
 	Server    string     `json:"server"`
 	ServerIP  netip.Addr `json:"server_ip"`
 	Port      uint16     `json:"port"`
+	Obtained  time.Time  `json:"obtained"`
 	Expires   time.Time  `json:"expires"`
 	Payload   string     `json:"payload"`
 	Signature string     `json:"signature"`
@@ -187,7 +189,7 @@ func fileOf(st State) file {
 		f.Token = &fileToken{st.Token.Value.Value(), st.Token.Fetched, st.Token.Account}
 	}
 	if l := st.Lease; l.IsSet() {
-		f.Lease = &fileLease{l.Region, l.Server, l.ServerIP, l.Port, l.Expires, l.Payload.Value(), l.Signature.Value()}
+		f.Lease = &fileLease{l.Region, l.Server, l.ServerIP, l.Port, l.Obtained, l.Expires, l.Payload.Value(), l.Signature.Value()}
 	}
 	return f
 }
@@ -201,7 +203,7 @@ func (f file) state() State {
 		st.Token = Token{config.NewSecret(f.Token.Value), f.Token.Fetched, f.Token.Account}
 	}
 	if l := f.Lease; l != nil {
-		st.Lease = Lease{l.Region, l.Server, l.ServerIP, l.Port, l.Expires, config.NewSecret(l.Payload), config.NewSecret(l.Signature)}
+		st.Lease = Lease{l.Region, l.Server, l.ServerIP, l.Port, l.Obtained, l.Expires, config.NewSecret(l.Payload), config.NewSecret(l.Signature)}
 	}
 	return st
 }

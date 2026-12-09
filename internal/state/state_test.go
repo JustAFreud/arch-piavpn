@@ -22,7 +22,7 @@ var (
 	when  = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	lease = Lease{
 		Region: "ca_vancouver", Server: "vancouver420", ServerIP: netip.MustParseAddr("107.182.123.248"),
-		Port: 47047, Expires: when.Add(60 * 24 * time.Hour),
+		Port: 47047, Obtained: when, Expires: when.Add(60 * 24 * time.Hour),
 		Payload: config.NewSecret("fake-payload"), Signature: config.NewSecret("fake-signature"),
 	}
 )
@@ -46,7 +46,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	got := st.Lease
 	if got.Port != 47047 || got.Server != "vancouver420" || got.ServerIP != lease.ServerIP || got.Payload.Value() != lease.Payload.Value() ||
-		got.Signature.Value() != lease.Signature.Value() || !got.Expires.Equal(lease.Expires) {
+		got.Signature.Value() != lease.Signature.Value() || !got.Expires.Equal(lease.Expires) || !got.Obtained.Equal(when) {
 		t.Errorf("lease %+v", got)
 	}
 	if r := st.Resolved["www.privateinternetaccess.com"]; len(r.Addrs) != 1 || !r.At.Equal(when) {
