@@ -10,26 +10,14 @@
 #
 # Safe to re-run: each step skips itself when it is already done.
 # Every downloaded binary is checked against a pinned SHA-256 before install.
-# Keep the versions below in step with the Makefile and .github/workflows.
 
 set -euo pipefail
 
 # ---- Pinned tool versions ---------------------------------------------------
+# Versions and SHA-256 pins live in tools.env (shared with the Makefile and CI).
 
-GO_VERSION="1.27.4"
-GO_SHA256="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
-
-GOLANGCI_LINT_VERSION="2.15.0"
-GOLANGCI_LINT_SHA256="9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea"
-
-GITLEAKS_VERSION="8.30.1"
-GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-
-TRIVY_VERSION="0.77.0"
-TRIVY_SHA256="c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
-
-COSIGN_VERSION="3.1.3"
-COSIGN_SHA256="4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71"
+# shellcheck source=../tools.env
+. "$(dirname "$0")/../tools.env"
 
 # ---- Helpers ----------------------------------------------------------------
 
