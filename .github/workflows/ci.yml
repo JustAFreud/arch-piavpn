@@ -28,9 +28,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v${{ env.GOLANGCI_LINT_VERSION }}
 
   test:
     name: unit tests (race) and fuzz smoke
@@ -71,11 +73,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # scan the full history, not just the last commit
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - name: gitleaks
-        run: >-
-          docker run --rm -v "$PWD:/repo" -w /repo
-          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-          git --redact --no-banner /repo
+        run: docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" git --redact --no-banner /repo
 
   shell:
     name: shell scripts (shellcheck)
@@ -88,6 +89,17 @@ jobs:
           persist-credentials: false
       - run: shellcheck scripts/*.sh # preinstalled on GitHub's Ubuntu runners
 
+  tool-pins:
+    name: tool version pins (tools.env)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/update-tool-pins.sh --check
+
   container-config:
     name: Dockerfile and compose checks (hadolint, trivy config)
     runs-on: ubuntu-26.04
@@ -97,13 +109,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: hashFiles('Dockerfile') != ''
-        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
-        with:
-          dockerfile: Dockerfile
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: hadolint
+        if: hashFiles('Dockerfile') != ''
+        run: docker run --rm -i "$HADOLINT_IMAGE" < Dockerfile
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          version: v0.77.0
+          version: v${{ env.TRIVY_VERSION }}
           scan-type: config
           scan-ref: .
           severity: HIGH,CRITICAL

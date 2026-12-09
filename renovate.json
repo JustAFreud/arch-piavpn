@@ -5,6 +5,23 @@
   "timezone": "UTC",
   "labels": ["dependencies"],
   "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "description": "Tool versions in tools.env (SHA-256 pins are refreshed with scripts/update-tool-pins.sh).",
+      "customType": "regex",
+      "managerFilePatterns": ["/^tools\\.env$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( extractVersion=(?<extractVersion>\\S+))?\\n[A-Z0-9_]+_VERSION=(?<currentValue>\\S+)"
+      ]
+    },
+    {
+      "description": "Container images pinned by tag and digest in tools.env.",
+      "customType": "regex",
+      "datasourceTemplate": "docker",
+      "managerFilePatterns": ["/^tools\\.env$/"],
+      "matchStrings": ["[A-Z0-9_]+_IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"]
+    }
+  ],
   "vulnerabilityAlerts": { "labels": ["security"], "schedule": ["at any time"] },
   "packageRules": [
     {

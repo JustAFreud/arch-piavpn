@@ -1,22 +1,23 @@
 # arch-piavpn developer tasks. Run `make help` for a list.
 #
-# Tool versions are pinned here and in .github/workflows so local runs and CI
-# behave the same. Update both together (Renovate does this automatically).
+# Tool versions come from tools.env, shared with CI and the setup script, so
+# local runs and CI behave the same.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 .DEFAULT_GOAL := help
+
+include tools.env
 
 BINARY      := bin/piavpn
 IMAGE       ?= arch-piavpn:dev
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 GO_LDFLAGS  := -s -w -X main.version=$(VERSION)
 
-GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
-GOLICENSES  := github.com/google/go-licenses/v2@v2.0.1
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+GOLICENSES  := github.com/google/go-licenses/v2@$(GOLICENSES_VERSION)
 # Licenses compatible with distributing the binary under GPL-3.0.
 ALLOWED_LICENSES := MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,GPL-3.0
-HADOLINT    := docker.io/hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d
 FUZZTIME    ?= 30s
 
 .PHONY: help
@@ -36,7 +37,7 @@ image: ## Build the container image (IMAGE=arch-piavpn:dev)
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check
-check: lint test vuln secrets-scan shellcheck docker-lint ## Run every local gate (what CI runs on a pull request)
+check: lint test vuln secrets-scan shellcheck docker-lint tool-pins ## Run every local gate (what CI runs on a pull request)
 
 .PHONY: fmt
 fmt: ## Format Go code
@@ -84,7 +85,11 @@ shellcheck: ## Lint shell scripts (shellcheck)
 
 .PHONY: docker-lint
 docker-lint: ## Lint the Dockerfile (hadolint)
-	@if [ -f Dockerfile ]; then docker run --rm -i $(HADOLINT) < Dockerfile; else echo "no Dockerfile yet"; fi
+	@if [ -f Dockerfile ]; then docker run --rm -i $(HADOLINT_IMAGE) < Dockerfile; else echo "no Dockerfile yet"; fi
+
+.PHONY: tool-pins
+tool-pins: ## Check tools.env SHA-256 pins match the official release checksums
+	scripts/update-tool-pins.sh --check
 
 .PHONY: clean
 clean: ## Remove build and test output

@@ -51,12 +51,24 @@ make check             # runs the same gates as CI
 
 ### Updating pinned tool versions
 
-Tool versions are pinned in three places, which must stay in step:
-- `scripts/dev-setup-ubuntu.sh` (version and SHA-256),
-- the `Makefile`,
-- `.github/workflows/`.
+Every tool version, and the SHA-256 of every downloaded binary, lives in one file: `tools.env`.
+The setup script, the `Makefile` and CI all read it, so they cannot drift apart.
 
-Take the new SHA-256 from the project's official release checksums file, never from a mirror.
+To update a tool:
+1. Change its `*_VERSION` in `tools.env` (Renovate opens these pull requests automatically).
+2. Run `scripts/update-tool-pins.sh` to fetch the matching SHA-256 from the project's official
+   release checksums.
+3. For Go, also update the `go` line in `go.mod`.
+
+CI runs `scripts/update-tool-pins.sh --check` (also part of `make check`) and fails when a version
+and its checksum disagree, so a version bump without its checksum cannot merge.
+
+| Failure | Cause | Fix |
+|---|---|---|
+| `MISMATCH X_SHA256` | version changed but checksum not refreshed | run `scripts/update-tool-pins.sh` |
+| `could not find the official checksum` | release has no linux/amd64 asset yet, or a network error | retry later; check the release page |
+| `go.mod says go …` | `tools.env` and `go.mod` disagree | set both to the same version |
+| `GITLEAKS_IMAGE is not v…` | gitleaks binary and CI image differ | update the image tag and digest |
 
 ## Everyday commands
 
