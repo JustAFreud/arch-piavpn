@@ -99,7 +99,7 @@ func TestRepairRestoresATamperedTable(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 
-	if fw.repair(ctx, log) {
+	if fw.Repair(ctx, log) {
 		t.Fatal("repair on an intact table")
 	}
 
@@ -111,7 +111,7 @@ func TestRepairRestoresATamperedTable(t *testing.T) {
 	nft.live = good // simulate nft re-creating it on apply
 	before := nft.applies
 	nft.live = bytes.Replace(good, []byte(`47000`), []byte(`47001`), 1) // the forwarded port was changed
-	if !fw.repair(ctx, log) {
+	if !fw.Repair(ctx, log) {
 		t.Fatal("changed table not repaired")
 	}
 	if nft.applies != before+1 {
@@ -123,3 +123,12 @@ func TestRepairRestoresATamperedTable(t *testing.T) {
 }
 
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+func TestVerifyLive(t *testing.T) {
+	if p := VerifyLive(context.Background(), &fakeNFT{live: liveFixture(t)}); len(p) != 0 {
+		t.Errorf("real ruleset: %v", p)
+	}
+	if p := VerifyLive(context.Background(), &fakeNFT{}); len(p) != 1 || !strings.Contains(p[0], "missing") {
+		t.Errorf("missing table: %v", p)
+	}
+}

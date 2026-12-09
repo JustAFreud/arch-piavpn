@@ -94,6 +94,16 @@ func (f *Firewall) listLive(ctx context.Context) ([]byte, error) {
 	return out, nil
 }
 
+// VerifyLive reads the live table and checks the kill-switch invariants. It
+// needs no state, so a separate process (the health check) can use it.
+func VerifyLive(ctx context.Context, nft Runner) []string {
+	live, err := nft.Run(ctx, "", "-j", "list", "table", "inet", "piavpn")
+	if err != nil {
+		return []string{"the piavpn table is missing or unreadable: " + err.Error()}
+	}
+	return Verify(live)
+}
+
 // Check compares the live table with what was applied and checks the
 // invariants. It returns a description of each problem; none means intact.
 func (f *Firewall) Check(ctx context.Context) []string {
@@ -129,14 +139,14 @@ func (f *Firewall) Watch(ctx context.Context, interval time.Duration, log *slog.
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			f.repair(ctx, log)
+			f.Repair(ctx, log)
 		}
 	}
 }
 
-// repair re-applies the table if Check finds a problem. It returns whether a
+// Repair re-applies the table if Check finds a problem. It returns whether a
 // repair was needed.
-func (f *Firewall) repair(ctx context.Context, log *slog.Logger) bool {
+func (f *Firewall) Repair(ctx context.Context, log *slog.Logger) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	problems := f.checkLocked(ctx)

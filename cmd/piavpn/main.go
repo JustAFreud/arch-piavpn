@@ -35,7 +35,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		defer stop()
 		return runDaemon(ctx, stdout, configRecheck)
 	case "health":
-		return runHealth(stderr)
+		return runHealth(context.Background(), stderr)
 	case "check":
 		return runCheck(stdout)
 	case "version":
