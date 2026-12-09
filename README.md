@@ -19,7 +19,8 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 Settings are environment variables on the `vpn` service. Credentials are never environment
 variables: they are files passed as Compose secrets, so `docker inspect` cannot reveal them.
 Every setting is checked at startup, and every problem is reported at once with its fix. Run
-the check by hand with `docker compose run --rm vpn piavpn check`.
+the check by hand with `docker compose run --rm vpn piavpn check`. Once the gateway runs,
+`docker compose exec vpn piavpn status` shows the tunnel's state, region and last error.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -52,10 +53,10 @@ chosen for the WebUI or inbound ports.
 
 | Document | Contents |
 |---|---|
-| `docs/architecture.md` | How the gateway works: startup order, kill switch, routing, repair |
+| `docs/architecture.md` | How the gateway works: processes, startup order, the tunnel, kill switch, routing, repair, health |
 | `docs/troubleshooting.md` | Known failure modes: symptom, how to confirm, fix |
 | `docs/security.md` | Threat model: what is protected, from whom, and the tests for each protection |
-| `docs/development.md` | Development environment, everyday commands, adding a setting |
+| `docs/development.md` | Development environment, everyday commands, the test stack and fake PIA, adding a setting |
 | `docs/decisions/` | Architecture decision records |
 | `SECURITY.md` | How to report a vulnerability |
 

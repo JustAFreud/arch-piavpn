@@ -5,5 +5,8 @@
 !go.sum
 !cmd/
 !internal/
+!assets/
+# Only built into test images (BUILD_TAGS=fakepia).
+!test/fakepia/
 **/*_test.go
 **/testdata/

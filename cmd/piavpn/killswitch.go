@@ -18,8 +18,8 @@ const watchInterval = 30 * time.Second
 type killSwitch interface {
 	// Close installs the fully closed firewall and the routing.
 	Close(ctx context.Context) error
-	// Open applies a firewall spec (inbound ports, tunnel, ...).
-	Open(ctx context.Context, spec firewall.Spec) error
+	// Apply applies a firewall spec (inbound ports, tunnel, ...).
+	Apply(ctx context.Context, spec firewall.Spec) error
 	// Watch restores the firewall and routing whenever they drift.
 	Watch(ctx context.Context, log *slog.Logger)
 	// Problems checks the live firewall and routing against their
@@ -43,7 +43,7 @@ func (k *systemKillSwitch) Close(ctx context.Context) error {
 	return netcfg.Ensure(k.nl)
 }
 
-func (k *systemKillSwitch) Open(ctx context.Context, spec firewall.Spec) error {
+func (k *systemKillSwitch) Apply(ctx context.Context, spec firewall.Spec) error {
 	return k.fw.Apply(ctx, spec)
 }
 

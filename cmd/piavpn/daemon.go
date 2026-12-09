@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
+	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
 // configRecheck is how often a broken setup is checked again. The container
@@ -22,16 +25,15 @@ func retryDelayForTest(d time.Duration) time.Duration {
 	return old
 }
 
-// runDaemon is the container's main process ("piavpn run"). It returns only
-// when ctx is cancelled (SIGTERM/SIGINT); on errors it reports and retries.
+// runCore does the work ("piavpn core", started by runParent). It returns
+// only when ctx is cancelled; on errors it reports and retries.
 //
-// Order matters: the closed firewall and the routing go in first, before the
-// configuration is even read, because Docker may start qBittorrent at the
-// same moment (it ignores start order after a reboot). On exit nothing is
-// removed, so the namespace stays closed.
-func runDaemon(ctx context.Context, logOut io.Writer, recheck time.Duration) int {
-	log := slog.New(slog.NewTextHandler(logOut, nil))
-	log.Info("piavpn starting", "version", version)
+// Order matters: the closed firewall and the routing go in first (again, in
+// case the core was restarted), before the configuration is even read. Then
+// the setup is checked, the inbound ports open, and the supervisor brings
+// the tunnel up. On exit nothing is removed, so the namespace stays closed.
+func runCore(ctx context.Context, logOut io.Writer, recheck time.Duration) int {
+	log := earlyLogger(logOut)
 
 	ks := newKillSwitch()
 	if !retry(ctx, log, "closing the network", func() error { return ks.Close(ctx) }) {
@@ -49,6 +51,7 @@ func runDaemon(ctx context.Context, logOut io.Writer, recheck time.Duration) int
 
 		if !r.ok() {
 			log.Error("setup checks failed; fix the problems above (run 'piavpn check' for a summary)", "next_check", recheck.String())
+			publishStatus(log, supervisor.Status{State: supervisor.ConfigError, Since: time.Now(), LastError: "setup checks failed; run 'piavpn check'"})
 			if !sleep(ctx, recheck) {
 				return stopping(log)
 			}
@@ -56,11 +59,19 @@ func runDaemon(ctx context.Context, logOut io.Writer, recheck time.Duration) int
 		}
 		log.Info("setup checks passed", "regions", r.cfg.PIA.Regions)
 		spec := firewallSpec(r.cfg)
-		if !retry(ctx, log, "opening the inbound ports", func() error { return ks.Open(ctx, spec) }) {
+		if !retry(ctx, log, "opening the inbound ports", func() error { return ks.Apply(ctx, spec) }) {
 			return stopping(log)
 		}
 		log.Info("inbound ports open", "ports", spec.InboundPorts)
-		sleep(ctx, -1) // nothing more until shutdown; the tunnel comes later
+
+		var tunnel tunnelRunner
+		if !retry(ctx, log, "preparing the tunnel", func() (err error) {
+			tunnel, err = newTunnelRunner(r.cfg, spec, ks, log)
+			return err
+		}) {
+			return stopping(log)
+		}
+		tunnel.Run(ctx) // until shutdown
 		return stopping(log)
 	}
 }
@@ -134,13 +145,58 @@ func newLogger(w io.Writer, format string, level slog.Level) *slog.Logger {
 // routing; tunnel, port and DNS checks join it as those parts are built.
 // Docker reads only the exit code; the message is for "docker inspect".
 func runHealth(ctx context.Context, stderr io.Writer) int {
-	if !checkSetup().ok() {
-		_, _ = io.WriteString(stderr, "unhealthy: setup checks fail; run 'piavpn check'\n")
-		return 1
-	}
-	if p := newKillSwitch().Problems(ctx); len(p) > 0 {
-		_, _ = io.WriteString(stderr, "unhealthy: "+strings.Join(p, "; ")+"\n")
+	if problem := healthProblem(ctx); problem != "" {
+		_, _ = io.WriteString(stderr, "unhealthy: "+problem+"\n")
 		return 1
 	}
 	return 0
+}
+
+// healthyHandshake is the oldest handshake a working tunnel has: WireGuard
+// re-handshakes every two minutes while the keepalive flows. The supervisor
+// reconnects at the same age.
+const healthyHandshake = 3 * time.Minute
+
+// healthProblem returns what is wrong, or "" when the gateway is healthy:
+// the setup is right, the kill switch is intact, the supervisor reports a
+// connection, and wg0 itself has a peer with a recent handshake (the status
+// file alone could be left over from a core that died).
+func healthProblem(ctx context.Context) string {
+	if !checkSetup().ok() {
+		return "setup checks fail; run 'piavpn check'"
+	}
+	if p := newKillSwitch().Problems(ctx); len(p) > 0 {
+		return strings.Join(p, "; ")
+	}
+	st, err := readStatus(statusFile)
+	switch {
+	case err != nil:
+		return "no status yet (starting)"
+	case st.State != supervisor.Connected:
+		msg := "the tunnel is " + string(st.State)
+		if st.LastError != "" {
+			msg += ": " + st.LastError
+		}
+		return msg
+	}
+	wg, err := tunnelStatus()
+	switch {
+	case err != nil:
+		return err.Error()
+	case !wg.HasPeer:
+		return netcfg.Interface + " has no peer"
+	case time.Since(wg.LastHandshake) > healthyHandshake:
+		return "no WireGuard handshake since " + wg.LastHandshake.Format(time.RFC3339)
+	}
+	return ""
+}
+
+// tunnelStatus reads wg0 from the kernel. Tests replace it.
+var tunnelStatus = func() (netcfg.Status, error) {
+	wg, err := netcfg.OpenWGDevices()
+	if err != nil {
+		return netcfg.Status{}, err
+	}
+	defer func() { _ = wg.Close() }()
+	return (&netcfg.Tunnel{WG: wg}).Status()
 }

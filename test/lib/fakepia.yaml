@@ -1,0 +1,37 @@
+# Test-only additions to compose.yaml (used by test/lib/stack.sh): a fake PIA
+# on the vpn network, and the gateway pointed at it. VPN_IMAGE must be a test
+# build ("make test-image"), which trusts the fake's keys instead of PIA's.
+services:
+  fakepia:
+    image: ${VPN_IMAGE:?}
+    entrypoint: ["/usr/local/bin/fakepia"]
+    # It runs a WireGuard server, so it needs NET_ADMIN, nothing else.
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    environment:
+      FAKEPIA_IP: 203.0.113.10
+      FAKEPIA_REGIONS: ${FAKEPIA_REGIONS:-uk,nl}
+      FAKEPIA_FAIL_REGIONS: ${FAKEPIA_FAIL_REGIONS:-}
+      FAKEPIA_USER: p0000000                  # the test secrets of stack.sh
+      FAKEPIA_PASS: ${FAKEPIA_PASS:-not-a-real-password}
+      FAKEPIA_ANCHORS: /anchors
+    volumes:
+      - fakepia:/anchors
+    networks:
+      vpn:
+        ipv4_address: 203.0.113.10
+    # Ready once it has written the keys the gateway must trust.
+    healthcheck:
+      test: ["CMD", "test", "-s", "/anchors/list-key.pem"]
+      interval: 2s
+      retries: 30
+
+  vpn:
+    depends_on:
+      fakepia:
+        condition: service_healthy
+    volumes:
+      - fakepia:/fakepia:ro
+
+volumes:
+  fakepia:

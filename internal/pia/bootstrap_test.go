@@ -19,7 +19,7 @@ import (
 
 // doh returns a resolver whose upstreams all lead to the fake PIA's DoH
 // endpoint (its test certificate is valid for example.com).
-func doh(p *fakepia.PIA, upstreams ...string) *DoHResolver {
+func doh(p *fakepia.Server, upstreams ...string) *DoHResolver {
 	roots := x509.NewCertPool()
 	roots.AddCert(p.Web.Certificate())
 	r := &DoHResolver{Dial: p.Dial, Roots: roots}
@@ -165,7 +165,7 @@ func TestBootstrapHTTP(t *testing.T) {
 		return p.Dial(ctx, network, addr)
 	}
 	allowErr := error(nil)
-	hc := BootstrapHTTP(res, dial, func(ips []netip.Addr) error { allowed = append(allowed, ips...); return allowErr })
+	hc := BootstrapHTTP(res, dial, nil, func(ips []netip.Addr) error { allowed = append(allowed, ips...); return allowErr })
 	roots := x509.NewCertPool()
 	roots.AddCert(p.Web.Certificate())
 	hc.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}

@@ -11,7 +11,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/test/fakepia"
 )
 
-func service(t *testing.T, p *fakepia.PIA) (*Service, *time.Time) {
+func service(t *testing.T, p *fakepia.Server) (*Service, *time.Time) {
 	t.Helper()
 	now := time.Now()
 	clock := func() time.Time { return now }

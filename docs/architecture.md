@@ -1,6 +1,6 @@
 # Architecture
 
-How the gateway works today. Sections are added as each part is built (tunnel, port forwarding,
+How the gateway works today. Sections are added as each part is built (port forwarding,
 control API, DNS forwarder). The reasons behind each choice are in `docs/decisions/`.
 
 ## The two containers
@@ -16,20 +16,66 @@ qBittorrent joins the vpn container's network namespace (`network_mode: service:
 has exactly the interfaces, routes and firewall that piavpn sets up, and no way to change them.
 Everything below happens inside that one namespace.
 
-## Startup order (`piavpn run`)
+## Processes
 
-1. **Close the network.** Install the firewall with nothing open and the routing rules. This
-   happens before the configuration is read, because Docker can start qBittorrent at the same
-   moment (it ignores start order after a host reboot). On failure piavpn logs the error and
-   retries every 5 seconds; nothing else happens until it succeeds.
+`piavpn run` is the container's main process: a small **parent** that never exits on errors.
+It closes the network, then starts `piavpn core` and restarts it whenever it exits, after 1 s
+and then up to once a minute (a core that ran for 5 minutes starts the backoff over). If the
+container itself exited, qBittorrent would be left with no network until it was restarted.
+On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and removes nothing.
+
+## Startup order
+
+1. **Close the network** (the parent, then again the core). Install the firewall with nothing
+   open and the routing rules. This happens before the configuration is read, because Docker
+   can start qBittorrent at the same moment (it ignores start order after a host reboot). On
+   failure piavpn logs the error and retries every 5 seconds; nothing else happens until it
+   succeeds.
 2. **Start the watchdog** (every 30 s, below).
 3. **Check the setup:** the configuration and the container (capabilities, sysctls, WireGuard,
    Docker subnet). A broken setup is logged and checked again every hour. The network stays
    closed and the container stays up, because exiting would leave qBittorrent without a network.
 4. **Open the inbound ports:** the WebUI port and `INBOUND_PORTS`, from `WEBUI_ALLOWED_CIDRS`
    if set.
+5. **Bring the tunnel up** and keep it up (below).
 
 On shutdown nothing is removed, so the namespace stays closed until the container is gone.
+
+## The tunnel (`internal/supervisor`)
+
+One state machine, a single `switch` in `Supervisor.Run`:
+
+```
+INIT ──► CONNECTING ──► CONNECTED ──► RECONNECTING ──► CONNECTING ...
+              │
+              └─ bad credentials ──► AUTH_FAILED ──(30-60 min)──► CONNECTING
+STOPPED: on request (control API).    CONFIG_ERROR: set by the core; the supervisor never starts.
+```
+
+**Connecting**, one attempt:
+
+1. The firewall's bootstrap set is reset to the DoH servers only.
+2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,
+   and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
+3. The next region in `PIA_REGIONS` order that is online with port forwarding, and a random
+   WireGuard server in it.
+4. A token (cached, renewed on a 401), and a new WireGuard key, kept in memory only.
+5. The server's address is added to the bootstrap set, and addKey is called (PIA's pinned CA).
+6. `wg0` is created if missing and configured; the firewall opens to that endpoint only, and
+   the bootstrap set is emptied.
+7. A handshake must follow within 20 s.
+
+A failed attempt moves to the next region at once. After every region has failed, rounds are
+spaced by an exponential backoff from 30 s to 15 min (±20%). Bad credentials wait 30-60 minutes
+instead, so the account is not locked.
+
+**Connected:** every 15 s the supervisor reads `wg0`. No peer, an error (for example `wg0`
+deleted), or a handshake older than 180 s at two checks in a row means reconnecting. WireGuard
+re-handshakes at least every two minutes while the 25 s keepalive flows, so a healthy tunnel
+never gets there. A reconnect tries the same region first.
+
+**Status:** every change is written to `/run/piavpn/status.json`, which `piavpn status` prints
+and `piavpn health` reads.
 
 ## The kill switch: two independent layers
 
@@ -87,18 +133,27 @@ re-applies it if they differ. It checks the routing rules and the unreachable ro
 them, removing any rule that is neither piavpn's nor the kernel's. Each repair is logged as
 "drift detected" (see `docs/troubleshooting.md`).
 
-`piavpn health`, Docker's health check, re-runs the setup checks and verifies the live firewall
-and routing. An unhealthy gateway keeps qBittorrent from starting.
+`piavpn health`, Docker's health check, is healthy only when the setup checks pass, the live
+firewall and routing hold the kill switch's rules, the supervisor reports `CONNECTED`, and `wg0`
+itself has a peer with a handshake under 3 minutes old (the status file alone could be left over
+from a core that died). qBittorrent starts only once the gateway is healthy, so it never starts
+without a tunnel; if the tunnel drops later, the kill switch keeps its traffic in.
 
 ## Code layout
 
 | Path | Contents |
 |---|---|
-| `cmd/piavpn` | the binary: `run`, `health`, `check`, `version` |
+| `cmd/piavpn` | the binary: `run` (parent), `core`, `status`, `health`, `check`, `version` |
+| `assets` | PIA's pinned CA and server-list key, with checksums |
 | `internal/config` | settings from the environment and secret files, with validation |
 | `internal/preflight` | container checks: capabilities, sysctls, WireGuard, subnet |
 | `internal/firewall` | the nftables template, `Verify`, apply and repair |
-| `internal/netcfg` | policy routing over netlink |
+| `internal/netcfg` | policy routing and the `wg0` interface, over netlink and wgctrl |
+| `internal/pia` | PIA's API: signed server list, token, addKey, bootstrap DoH |
+| `internal/supervisor` | the tunnel's state machine |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
 | `test/hardening` | checks the running stack's isolation |
 | `test/leak` | the leak matrix and its probe |
+| `test/fakepia` | a fake PIA, in-process for unit tests and as a container with a real WireGuard server |
+| `test/e2e` | end-to-end tests of the whole gateway against the fake PIA |
+| `test/lib` | the test stack: `compose.yaml` plus the fake PIA (`fakepia.yaml`) |

@@ -289,7 +289,7 @@ func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, pia.Region,
 	}
 	res.regions = len(usable)
 	if len(usable) == 0 {
-		return res, pia.Region{}, pia.Server{}, errors.New("none of PIA_REGIONS is online with port forwarding; run 'piavpn regions'")
+		return res, pia.Region{}, pia.Server{}, errors.New("none of PIA_REGIONS is online with port forwarding; check the region ids")
 	}
 	region := usable[s.next%len(usable)]
 	server := region.Servers.WireGuard[randomIndex(len(region.Servers.WireGuard))]
@@ -323,6 +323,10 @@ func (s *Supervisor) register(ctx context.Context, region pia.Region, server pia
 // matters: the peer first, then the firewall opens to its endpoint only, and
 // the bootstrap exceptions close.
 func (s *Supervisor) bringUp(ctx context.Context, key wgtypes.Key, peer *pia.Peer) error {
+	// Again on every attempt: someone may have deleted wg0.
+	if err := s.tunnel.EnsureInterface(s.cfg.Network.WGMTU); err != nil {
+		return fmt.Errorf("creating %s: %w", netcfg.Interface, err)
+	}
 	err := s.tunnel.Configure(netcfg.Peer{PrivateKey: key, PublicKey: wgtypes.Key(peer.ServerKey), Endpoint: peer.Endpoint, Address: peer.PeerIP})
 	if err != nil {
 		return err

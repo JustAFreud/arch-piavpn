@@ -29,8 +29,14 @@ COPY go.mod go.sum* ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY assets ./assets
+COPY test/fakepia ./test/fakepia
 ARG VERSION=dev
-RUN go build -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" -o /out/piavpn ./cmd/piavpn
+# BUILD_TAGS=fakepia makes a test image for the end-to-end tests: piavpn then
+# trusts the fake PIA, and the fake itself is included. Never published.
+ARG BUILD_TAGS=""
+RUN go build -buildvcs=false -tags "${BUILD_TAGS}" -ldflags "-s -w -X main.version=${VERSION}" -o /out/piavpn ./cmd/piavpn \
+ && if [ "${BUILD_TAGS}" = fakepia ]; then go build -buildvcs=false -tags fakepia -o /out/fakepia ./test/fakepia/cmd/fakepia; fi
 
 # ---- runtime: the base plus the kernel networking tools piavpn drives.
 FROM arch
@@ -40,7 +46,7 @@ FROM arch
 RUN pacman -S --noconfirm --needed nftables wireguard-tools \
  && pacman -Scc --noconfirm \
  && rm -rf /var/lib/pacman/sync/* /var/cache/pacman/pkg/* /usr/bin/captree
-COPY --from=build /out/piavpn /usr/local/bin/piavpn
+COPY --from=build /out/ /usr/local/bin/
 
 LABEL org.opencontainers.image.title="arch-piavpn" \
       org.opencontainers.image.description="PIA WireGuard VPN gateway with kill switch and port forwarding for qBittorrent" \

@@ -1,9 +1,11 @@
-// Package fakepia is a fake Private Internet Access for tests: the token and
-// server-list endpoints, a WireGuard server's addKey API, and a DoH
-// resolver. It has its own "PIA CA", "public CA" and list-signing key, and
-// switches for the failures and hostile answers piavpn must survive.
+// Package fakepia is a fake Private Internet Access, for tests: the token and
+// server-list endpoints, a WireGuard server's addKey API, and a DoH resolver.
+// It has its own "PIA CA", "public CA" and list-signing key, and switches for
+// the failures and hostile answers piavpn must survive.
 //
-// It does not import piavpn's packages, so their tests can use it.
+// It runs in-process for unit tests (New) and as a container with a real
+// WireGuard server for end-to-end tests (cmd/fakepia). It does not import
+// piavpn's packages, so their tests can use it.
 package fakepia
 
 import (
@@ -19,99 +21,192 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
-	"log"
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// The fake region. Its server addresses are documentation addresses
-// (public as far as piavpn's checks go); tests dial them through Dial.
+// Defaults for the fake world. The server address is a documentation
+// address, which piavpn's checks treat as public.
 const (
-	Region    = "uk"
-	RegionDNS = "uk-london.pvt.site"
-	ServerCN  = "fake-uk-1"
-	ServerIP  = "203.0.113.10"
-	MetaIP    = "203.0.113.11"
+	Region   = "uk"
+	ServerIP = "203.0.113.10"
+	ServerCN = "fake-uk-1"
+	// RegionDNS is the region's public name; *.pvt.site has a public-CA certificate.
+	RegionDNS = "uk.pvt.site"
 )
 
-// PIA is a running fake. Change the exported knobs under Lock/Unlock (or
-// before the first request).
+// PIA's real host names, which the web certificate covers so that piavpn's
+// normal URLs work against the fake.
+var webNames = []string{"www.privateinternetaccess.com", "serverlist.piaservers.net", "doh.fakepia.test"}
+
+// Options configure a fake PIA.
+type Options struct {
+	Username, Password string
+	ServerIP           string   // every fake server's address
+	Regions            []string // region ids, each with one server named fake-<id>-1
+	// AddPeer is called by addKey with the client's public key. It returns
+	// the client's tunnel address and the server's public key. The default
+	// returns 10.13.1.2 and an all-zero key.
+	AddPeer func(pub string) (peerIP, serverKey string, err error)
+}
+
+// PIA is a fake PIA. Change the exported knobs under Lock/Unlock.
 type PIA struct {
 	Username, Password string
 
-	CA       *x509.CertPool // the fake "PIA CA", pin this instead of the real one
-	PublicCA *x509.CertPool // the fake public CA, issuer of *.pvt.site
+	CA       *x509.CertPool // the fake "PIA CA"; pin this instead of the real one
+	PublicCA *x509.CertPool // the fake public CA, issuer of *.pvt.site and the web names
 	ListKey  *rsa.PublicKey // verifies the fake server list
-	Web      *httptest.Server
-	WG       *httptest.Server // addKey on what stands for port 1337
 
 	sync.Mutex
 	TokenStatus   int    // 0 means normal
 	TokenBody     string // replaces the normal answer when set
 	AddKeyStatus  int
 	AddKeyBody    string
-	WrongCert     bool // the WireGuard API presents a certificate from an unknown CA
+	FailRegions   map[string]bool // addKey answers 503 for servers of these regions
+	WrongCert     bool            // the WireGuard API presents a certificate from an unknown CA
 	ServerList    []byte
 	Records       map[string][]string // DoH answers: name -> IPv4 addresses
 	Tokens        []string            // tokens issued
 	RegisteredKey []string            // public keys sent to addKey, with the token used
 
-	listKey  *rsa.PrivateKey
-	leafs    map[string]*tls.Certificate
-	unrelate *tls.Certificate
+	addPeer   func(pub string) (string, string, error)
+	listKey   *rsa.PrivateKey
+	caPEM     []byte
+	pubCAPEM  []byte
+	leafs     map[string]*tls.Certificate // by server name
+	web       *tls.Certificate
+	unrelated *tls.Certificate
 }
 
-var quiet = log.New(io.Discard, "", 0)
-
-// New starts a fake PIA; it stops when the test ends.
-func New(t testing.TB) *PIA {
-	t.Helper()
-	p := &PIA{Username: "p1234567", Password: "correct horse", Records: map[string][]string{}, leafs: map[string]*tls.Certificate{}}
+// Build creates a fake PIA without starting anything.
+func Build(o Options) (*PIA, error) {
+	if o.ServerIP == "" {
+		o.ServerIP = ServerIP
+	}
+	if len(o.Regions) == 0 {
+		o.Regions = []string{Region}
+	}
+	if o.AddPeer == nil {
+		o.AddPeer = func(string) (string, string, error) {
+			return "10.13.1.2", base64.StdEncoding.EncodeToString(make([]byte, 32)), nil
+		}
+	}
+	p := &PIA{
+		Username: o.Username, Password: o.Password, addPeer: o.AddPeer,
+		FailRegions: map[string]bool{}, Records: map[string][]string{}, leafs: map[string]*tls.Certificate{},
+	}
 	var err error
 	if p.listKey, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	p.ListKey = &p.listKey.PublicKey
 
-	piaCA, piaCAKey := newCA(t, "fake PIA CA")
-	pubCA, pubCAKey := newCA(t, "fake public CA")
-	otherCA, otherCAKey := newCA(t, "unrelated CA")
+	piaCA, piaKey, err := newCA("fake PIA CA")
+	if err != nil {
+		return nil, err
+	}
+	pubCA, pubKey, err := newCA("fake public CA")
+	if err != nil {
+		return nil, err
+	}
+	otherCA, otherKey, err := newCA("unrelated CA")
+	if err != nil {
+		return nil, err
+	}
 	p.CA, p.PublicCA = pool(piaCA), pool(pubCA)
-	p.leafs[ServerCN] = newLeaf(t, piaCA, piaCAKey, ServerCN)
-	p.leafs[RegionDNS] = newLeaf(t, pubCA, pubCAKey, "*.pvt.site")
-	p.unrelate = newLeaf(t, otherCA, otherCAKey, ServerCN)
+	p.caPEM, p.pubCAPEM = pemCert(piaCA), pemCert(pubCA)
 
-	p.ServerList = p.Sign(fmt.Sprintf(`{"groups":{},"regions":[{"id":%q,"name":"Fake London","dns":%q,"port_forward":true,"offline":false,`+
-		`"servers":{"wg":[{"ip":%q,"cn":%q}],"meta":[{"ip":%q,"cn":%q}]}}]}`, Region, RegionDNS, ServerIP, ServerCN, MetaIP, ServerCN))
+	var regions []string
+	for _, id := range o.Regions {
+		cn := "fake-" + id + "-1"
+		if p.leafs[cn], err = newLeaf(piaCA, piaKey, cn); err != nil {
+			return nil, err
+		}
+		regions = append(regions, fmt.Sprintf(`{"id":%q,"name":"Fake %s","dns":"%s.pvt.site","port_forward":true,"offline":false,`+
+			`"servers":{"wg":[{"ip":%q,"cn":%q}],"meta":[{"ip":%q,"cn":%q}]}}`, id, id, id, o.ServerIP, cn, o.ServerIP, cn))
+	}
+	if p.unrelated, err = newLeaf(otherCA, otherKey, "fake-"+o.Regions[0]+"-1"); err != nil {
+		return nil, err
+	}
+	if p.leafs["*.pvt.site"], err = newLeaf(pubCA, pubKey, "*.pvt.site"); err != nil {
+		return nil, err
+	}
+	if p.web, err = newLeaf(pubCA, pubKey, webNames...); err != nil {
+		return nil, err
+	}
+	p.ServerList = p.Sign(`{"groups":{},"regions":[` + strings.Join(regions, ",") + `]}`)
+	for _, name := range webNames {
+		p.Records[name] = []string{o.ServerIP}
+	}
+	return p, nil
+}
 
-	web := http.NewServeMux()
-	web.HandleFunc("POST /api/client/v2/token", p.token)
-	web.HandleFunc("GET /vpninfo/servers/v6", p.serverList)
-	web.HandleFunc("POST /dns-query", p.doh)
-	p.Web = httptest.NewUnstartedServer(web)
-	p.Web.Config.ErrorLog = quiet
-	p.Web.StartTLS()
+// WebHandler serves the token, the server list and DoH.
+func (p *PIA) WebHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/client/v2/token", p.token)
+	mux.HandleFunc("GET /vpninfo/servers/v6", p.serverList)
+	mux.HandleFunc("POST /dns-query", p.doh)
+	return mux
+}
 
-	wg := http.NewServeMux()
-	wg.HandleFunc("GET /addKey", p.addKey)
-	p.WG = httptest.NewUnstartedServer(wg)
-	p.WG.Config.ErrorLog = quiet // rejected certificates are expected in tests
-	p.WG.TLS = &tls.Config{GetCertificate: p.certificate, MinVersion: tls.VersionTLS12}
-	p.WG.StartTLS()
+// WGHandler serves addKey, as a WireGuard server does on port 1337.
+func (p *PIA) WGHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /addKey", p.addKey)
+	return mux
+}
 
-	t.Cleanup(func() { p.Web.Close(); p.WG.Close() })
-	return p
+// WebTLS presents a public-CA certificate for PIA's web names.
+func (p *PIA) WebTLS() *tls.Config {
+	return &tls.Config{Certificates: []tls.Certificate{*p.web}, MinVersion: tls.VersionTLS12}
+}
+
+// WGTLS presents the server's PIA-CA certificate, or the public *.pvt.site
+// one when asked for a region name.
+func (p *PIA) WGTLS() *tls.Config {
+	return &tls.Config{GetCertificate: p.certificate, MinVersion: tls.VersionTLS12}
+}
+
+// WriteAnchors writes what a piavpn test build trusts: the fake PIA CA, the
+// fake public CA and the list key, as PEM files in dir. Each file appears
+// whole (written aside, then renamed), list-key.pem last.
+func (p *PIA) WriteAnchors(dir string) error {
+	keyDER, err := x509.MarshalPKIXPublicKey(p.ListKey)
+	if err != nil {
+		return err
+	}
+	files := []struct {
+		name string
+		data []byte
+	}{
+		{"ca.pem", p.caPEM},
+		{"public-ca.pem", p.pubCAPEM},
+		{"list-key.pem", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: keyDER})},
+	}
+	for _, f := range files {
+		tmp := filepath.Join(dir, "."+f.name)
+		if err := os.WriteFile(tmp, f.data, 0o644); err != nil { //nolint:gosec // public anchors
+			return err
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, f.name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Sign returns body in PIA's signed server-list format, signed by ListKey.
@@ -122,17 +217,6 @@ func (p *PIA) Sign(body string) []byte {
 		panic(err)
 	}
 	return []byte(body + "\n\n" + base64.StdEncoding.EncodeToString(sig) + "\n")
-}
-
-// Dial connects any ":1337" address to the fake WireGuard API, and anything
-// else to the web server: tests use it in place of the real network.
-func (p *PIA) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	target := p.Web.Listener.Addr().String()
-	if strings.HasSuffix(addr, ":1337") {
-		target = p.WG.Listener.Addr().String()
-	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, target)
 }
 
 func (p *PIA) token(w http.ResponseWriter, r *http.Request) {
@@ -164,8 +248,12 @@ func (p *PIA) serverList(w http.ResponseWriter, _ *http.Request) {
 func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
-	if p.AddKeyStatus != 0 {
-		w.WriteHeader(p.AddKeyStatus)
+	region := strings.TrimSuffix(strings.TrimPrefix(r.TLS.ServerName, "fake-"), "-1")
+	if r.TLS.ServerName != "" && strings.HasSuffix(r.TLS.ServerName, ".pvt.site") {
+		region = strings.TrimSuffix(r.TLS.ServerName, ".pvt.site")
+	}
+	if p.AddKeyStatus != 0 || p.FailRegions[region] {
+		w.WriteHeader(max(p.AddKeyStatus, http.StatusServiceUnavailable))
 		return
 	}
 	tok, pub := r.URL.Query().Get("pt"), r.URL.Query().Get("pubkey")
@@ -182,9 +270,14 @@ func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, p.AddKeyBody)
 		return
 	}
+	peerIP, serverKey, err := p.addPeer(pub)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status": "OK", "server_key": base64.StdEncoding.EncodeToString(make([]byte, 32)), "server_port": 1337,
-		"server_ip": ServerIP, "server_vip": "10.13.128.1", "peer_ip": "10.13.1.2", "peer_pubkey": pub,
+		"status": "OK", "server_key": serverKey, "server_port": 1337,
+		"server_vip": "10.13.128.1", "peer_ip": peerIP, "peer_pubkey": pub,
 		"dns_servers": []string{"10.0.0.243", "10.0.0.242"},
 	})
 }
@@ -227,56 +320,75 @@ func (p *PIA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) 
 	p.Lock()
 	defer p.Unlock()
 	if p.WrongCert {
-		return p.unrelate, nil
+		return p.unrelated, nil
 	}
 	if c, ok := p.leafs[hello.ServerName]; ok {
 		return c, nil
 	}
-	return p.leafs[ServerCN], nil
+	if strings.HasSuffix(hello.ServerName, ".pvt.site") {
+		return p.leafs["*.pvt.site"], nil
+	}
+	return p.unrelated, nil
 }
 
-func newCA(t testing.TB, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
-	t.Helper()
+// Dial connects any ":1337" address to wg and anything else to web: tests
+// use it in place of the real network.
+func Dial(web, wg string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		target := web
+		if strings.HasSuffix(addr, ":1337") {
+			target = wg
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, target)
+	}
+}
+
+func newCA(name string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(7 * 24 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cert, key
+	return cert, key, err
 }
 
-func newLeaf(t testing.TB, ca *x509.Certificate, caKey *ecdsa.PrivateKey, dnsName string) *tls.Certificate {
-	t.Helper()
+func newLeaf(ca *x509.Certificate, caKey *ecdsa.PrivateKey, names ...string) (*tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		return nil, err
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: dnsName}, DNSNames: []string{dnsName},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		SerialNumber: serial, Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(7 * 24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
 func pool(c *x509.Certificate) *x509.CertPool {
 	p := x509.NewCertPool()
 	p.AddCert(c)
 	return p
+}
+
+func pemCert(c *x509.Certificate) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 }
