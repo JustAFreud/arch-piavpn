@@ -4,6 +4,7 @@
 # docker and sudo.
 #
 #   stack_init IMAGE PROJECT [KEY=VALUE ...]   extra .env lines override the defaults
+#   stack_up ARGS...                           start the fake PIA and its route, then "compose up ARGS"
 #   compose ARGS...                            docker compose for this stack
 #   stack_cleanup                              stop everything and delete the work dir
 
@@ -30,11 +31,11 @@ stack_init() {
     echo "PIA_REGIONS=uk,nl"
     echo "WEBUI_PORT=$WEBUI_PORT"
     echo "WEBUI_BIND=127.0.0.1"
-    # The fake PIA lives at 203.0.113.10 on the vpn network: a documentation
-    # address, which piavpn's checks accept as public, like PIA's own.
+    # Documentation ranges, which piavpn's checks accept as public, like
+    # PIA's addresses (see test/lib/fakepia.yaml).
     echo "VPN_SUBNET=203.0.113.0/24"
     echo "DNS_PROVIDER=custom"
-    echo "DNS_UPSTREAMS=https://203.0.113.10/dns-query#doh.fakepia.test"
+    echo "DNS_UPSTREAMS=https://$FAKEPIA_IP/dns-query#doh.fakepia.test"
     echo "SECRETS_DIR=$STACK_WORK/secrets"
     echo "QBT_CONFIG_DIR=$STACK_WORK/qbittorrent"
     echo "DOWNLOADS_DIR=$STACK_WORK/downloads"
@@ -49,8 +50,17 @@ compose() {
     --env-file "$STACK_WORK/.env" "$@"
 }
 
+# stack_up ARGS...: start the fake PIA, route its public address through it
+# on the host, then "compose up ARGS".
+stack_up() {
+  compose up -d --wait --wait-timeout 60 fakepia || return 1
+  sudo ip route replace "$FAKEPIA_IP/32" via "$FAKEPIA_LINK_IP"
+  compose up "$@"
+}
+
 stack_cleanup() {
   compose down -v --timeout 5 >/dev/null 2>&1 || true
+  sudo ip route del "$FAKEPIA_IP/32" 2>/dev/null || true
   sudo rm -rf "$STACK_WORK"
 }
 
@@ -60,10 +70,10 @@ stack_logs() {
   compose logs --tail 60
 }
 
-# FAKEPIA_IP: the fake PIA's address (test/lib/fakepia.yaml), for the
-# scripts that source this file.
-# shellcheck disable=SC2034
-FAKEPIA_IP=203.0.113.10
+# The fake PIA's public address, and its address on the vpn network
+# (test/lib/fakepia.yaml).
+FAKEPIA_IP=198.51.100.10
+FAKEPIA_LINK_IP=203.0.113.10
 
 # vpn_status FIELD: one field of "piavpn status" in the vpn container.
 vpn_status() {

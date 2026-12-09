@@ -29,7 +29,7 @@ vpn() { compose ps -q vpn; }
 # start [KEY=VALUE ...]: a fresh stack (gateway and fake PIA), until healthy.
 start() {
   stack_init "$IMAGE" piavpn-e2e "$@"
-  if ! compose up -d --wait --wait-timeout 180 vpn; then
+  if ! stack_up -d --wait --wait-timeout 180 vpn; then
     stack_logs
     exit 1
   fi
@@ -88,7 +88,7 @@ stack_cleanup
 
 echo "==> wrong credentials"
 stack_init "$IMAGE" piavpn-e2e FAKEPIA_PASS=a-different-password
-compose up -d vpn
+stack_up -d vpn
 if wait_status AUTH_FAILED 90; then
   pass "AUTH_FAILED"
   if [[ "$(vpn_status "last error")" == *"password"* ]] || [[ "$(vpn_status "last error")" == *"credentials"* ]]; then

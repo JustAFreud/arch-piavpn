@@ -21,7 +21,7 @@ stack_init "$IMAGE" piavpn-hardening
 trap stack_cleanup EXIT
 
 echo "==> starting the stack"
-if ! compose up -d --wait --wait-timeout 300; then
+if ! stack_up -d --wait --wait-timeout 300; then
   stack_logs
   exit 1
 fi

@@ -1,6 +1,11 @@
-# Test-only additions to compose.yaml (used by test/lib/stack.sh): a fake PIA
-# on the vpn network, and the gateway pointed at it. VPN_IMAGE must be a test
-# build ("make test-image"), which trusts the fake's keys instead of PIA's.
+# Test-only additions to compose.yaml (used by test/lib/stack.sh): a fake PIA,
+# and the gateway pointed at it. VPN_IMAGE must be a test build ("make
+# test-image"), which trusts the fake's keys instead of PIA's.
+#
+# The fake is attached to the vpn network at 203.0.113.10, but serves on
+# 198.51.100.10, which stack_up routes on the host via 203.0.113.10. So the
+# gateway reaches it through the Docker host, as it reaches PIA: not on its
+# own network, where some routing mistakes would not show.
 services:
   fakepia:
     image: ${VPN_IMAGE:?}
@@ -9,7 +14,7 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
     environment:
-      FAKEPIA_IP: 203.0.113.10
+      FAKEPIA_IP: 198.51.100.10
       FAKEPIA_REGIONS: ${FAKEPIA_REGIONS:-uk,nl}
       FAKEPIA_FAIL_REGIONS: ${FAKEPIA_FAIL_REGIONS:-}
       FAKEPIA_USER: p0000000                  # the test secrets of stack.sh

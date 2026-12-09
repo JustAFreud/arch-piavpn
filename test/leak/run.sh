@@ -150,7 +150,7 @@ webui_status() { curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$
 
 # ---- CONFIG_ERROR: invalid settings; the gateway must stay closed. --------
 stack_init "$IMAGE" piavpn-leak "PIA_REGIONS=not a region!"
-compose up -d vpn
+stack_up -d vpn
 for _ in $(seq 60); do
   grep -q "setup checks failed" <<<"$(compose logs vpn 2>/dev/null)" && break
   sleep 1
@@ -229,7 +229,7 @@ expect_reconnect() {
 
 # ---- CONNECTING: every server refuses new keys; the gateway keeps trying. ---
 stack_init "$IMAGE" piavpn-leak FAKEPIA_FAIL_REGIONS=uk,nl
-compose up -d vpn
+stack_up -d vpn
 for _ in $(seq 120); do
   [[ "$(vpn_status "last error")" == *503* ]] && break
   sleep 1
@@ -245,7 +245,7 @@ stack_cleanup
 
 # ---- AUTH_FAILED: PIA refuses the credentials; retried only after 30+ min. ---
 stack_init "$IMAGE" piavpn-leak FAKEPIA_PASS=a-different-password
-compose up -d vpn
+stack_up -d vpn
 if ! wait_status AUTH_FAILED 120; then
   fail "auth failed: the state was not reached"
   stack_logs
@@ -256,7 +256,7 @@ stack_cleanup
 
 # ---- CONNECTED: the tunnel is up. -------------------------------------------
 stack_init "$IMAGE" piavpn-leak
-if ! compose up -d --wait --wait-timeout 300 vpn; then
+if ! stack_up -d --wait --wait-timeout 300 vpn; then
   stack_logs
   exit 1
 fi

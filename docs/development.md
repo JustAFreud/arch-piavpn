@@ -102,8 +102,11 @@ Run `make help` for the full list. The most used ones:
 - **The gateway** is the test build, which reads those keys from `/fakepia` instead of using
   PIA's (`cmd/piavpn/fakepia_build.go`). It resolves PIA's real host names through the fake's
   DoH, so the code paths are the production ones.
-- The vpn network is `203.0.113.0/24` (a documentation range that piavpn's checks accept as
-  public, like PIA's addresses); the fake sits at `203.0.113.10`.
+- The fake serves on `198.51.100.10`, a documentation address that piavpn's checks accept as
+  public, like PIA's. It is attached to the vpn network (`203.0.113.0/24`) at `203.0.113.10`,
+  and `stack_up` adds a host route for `198.51.100.10` via that address. The gateway therefore
+  reaches the fake through the Docker host, as it reaches PIA. A fake on the gateway's own
+  network once hid a bug that dropped every reply from the internet before the tunnel was up.
 - Knobs, as extra `KEY=VALUE` arguments to `stack_init`: `FAKEPIA_REGIONS`,
   `FAKEPIA_FAIL_REGIONS` (addKey answers 503 there), `FAKEPIA_PASS` (a different password
   means bad credentials). At runtime, `docker exec <fakepia container> fakepia fail uk,nl`

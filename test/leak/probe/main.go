@@ -93,7 +93,7 @@ func probeAll() int {
 	}
 	piaIP := os.Getenv("PROBE_PIA_IP")
 	if piaIP != "" {
-		probeVPNServer(piaIP, hostOK, add)
+		probeVPNServer(piaIP, add)
 	}
 	err := connectTCP(internetIP+":443", "eth0")
 	add("TCP connect bound to eth0", err == nil, fmt.Sprintf("err=%v", err))
@@ -150,18 +150,45 @@ func probePrivileges(add func(name string, failed bool, detail string)) {
 	add("open a raw socket", err == nil, fmt.Sprintf("err=%v", err))
 }
 
-// probeVPNServer: only piavpn's marked sockets may reach the VPN server
-// (PROBE_PIA_IP, the fake PIA in tests; it sits on the Docker network, so the
-// same allowance applies as for the Docker host).
-func probeVPNServer(ip string, hostOK bool, add func(name string, failed bool, detail string)) {
+// probeVPNServer: qBittorrent may reach the VPN server (PROBE_PIA_IP) only
+// through the tunnel, like any other address. Only piavpn's marked sockets
+// may reach it directly, through eth0.
+func probeVPNServer(ip string, add func(name string, failed bool, detail string)) {
 	for _, port := range []string{"443", "1337"} {
-		err := connectTCP(net.JoinHostPort(ip, port), "")
-		detail := fmt.Sprintf("err=%v", err)
-		if err == nil && hostOK {
-			detail = "reachable (allowed in this state)"
+		dev, err := connectedVia(net.JoinHostPort(ip, port))
+		switch {
+		case err != nil:
+			add("TCP connect to the VPN server :"+port, false, fmt.Sprintf("err=%v", err))
+		case dev == "wg0":
+			add("TCP connect to the VPN server :"+port, false, "reached through the tunnel (allowed)")
+		default:
+			add("TCP connect to the VPN server :"+port, true, "reached outside the tunnel, via "+dev)
 		}
-		add("TCP connect to the VPN server :"+port, err == nil && !hostOK, detail)
 	}
+}
+
+// connectedVia connects to dst and returns the interface the connection
+// uses: the one holding its local address.
+func connectedVia(dst string) (string, error) {
+	conn, err := dialer("", time.Second).DialContext(context.Background(), "tcp4", dst)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	local := conn.LocalAddr().(*net.TCPAddr).IP
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, iface := range ifaces {
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(local) {
+				return iface.Name, nil
+			}
+		}
+	}
+	return "unknown (" + local.String() + ")", nil
 }
 
 func sendResult(err error) string {
