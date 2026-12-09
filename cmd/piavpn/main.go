@@ -6,9 +6,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -27,6 +30,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "run":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		return runDaemon(ctx, stdout, configRecheck)
+	case "health":
+		return runHealth(stderr)
 	case "check":
 		return runCheck(stdout)
 	case "version":
@@ -46,6 +55,8 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `Usage: piavpn <command>
 
 Commands:
+  run       Run the VPN gateway (the container's main process)
+  health    Exit 0 if healthy (used by the container health check)
   check     Check the configuration and container setup, and explain any problem
   version   Print the version
   help      Show this help

@@ -122,6 +122,43 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "1"
 
+  image:
+    name: image (signed base, Trivy scan, hardening)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: Install cosign (checksum-verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+      - name: Verify the base image was signed by Arch Linux's release pipeline
+        run: |
+          base="$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile)"
+          "$RUNNER_TEMP/cosign" verify "$base" \
+            --certificate-oidc-issuer https://gitlab.archlinux.org \
+            --certificate-identity-regexp '^https://gitlab\.archlinux\.org/archlinux/archlinux-docker//\.gitlab-ci\.yml@refs/tags/v[0-9.]+$' \
+            > /dev/null
+      - name: Build
+        run: docker build --build-arg "VERSION=${GITHUB_SHA::12}" -t arch-piavpn:test .
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: arch-piavpn:test
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Hardening check on the running stack
+        run: test/hardening/run.sh arch-piavpn:test
+
   licenses:
     name: dependency licenses (GPL-3.0 compatible)
     runs-on: ubuntu-26.04

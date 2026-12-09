@@ -15,6 +15,21 @@
       ]
     },
     {
+      "description": "Arch Linux base image in the Dockerfile; its tag date also selects the package snapshot.",
+      "customType": "regex",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "regex:^base-(?<major>\\d{8})\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["ARG BASE_IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"]
+    },
+    {
+      "description": "Images in compose.yaml given as ${VAR:-image:tag@digest} defaults.",
+      "customType": "regex",
+      "datasourceTemplate": "docker",
+      "managerFilePatterns": ["/^compose\\.yaml$/"],
+      "matchStrings": [":-(?<depName>[a-z0-9./-]+):(?<currentValue>[^@\\s}]+)@(?<currentDigest>sha256:[a-f0-9]{64})"]
+    },
+    {
       "description": "Container images pinned by tag and digest in tools.env.",
       "customType": "regex",
       "datasourceTemplate": "docker",
@@ -27,6 +42,17 @@
     {
       "description": "Patch and digest updates merge automatically, but only after every CI gate passes.",
       "matchUpdateTypes": ["patch", "digest", "pin", "pinDigest"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "The built-in Dockerfile and compose managers would double-handle the images above (and try to pin our own unpublished image).",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "enabled": false
+    },
+    {
+      "description": "Weekly Arch base image updates merge automatically once the signature check, image scan and hardening check pass.",
+      "matchDepNames": ["ghcr.io/archlinux/archlinux"],
       "automerge": true,
       "automergeType": "pr"
     },

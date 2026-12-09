@@ -25,9 +25,6 @@ type Config struct {
 	ControlAPI ControlAPI
 	QBit       QBit
 	Log        Log
-
-	// Warnings are problems that do not stop startup (e.g. loose file modes).
-	Warnings []string
 }
 
 // PIA holds the account and server choice.
@@ -93,10 +90,12 @@ type FieldError struct {
 func (e *FieldError) Error() string { return e.Key + ": " + e.Problem }
 
 // Load reads and validates every setting. On failure the error lists every
-// problem found (errors.Join of *FieldError), not only the first.
-func Load(src Source) (*Config, error) {
+// problem found (errors.Join of *FieldError), not only the first. Warnings
+// (loose file modes, unknown settings) are returned in both cases, since a
+// typo warning often explains an error.
+func Load(src Source) (cfg *Config, warnings []string, err error) {
 	l := &loader{src: src}
-	cfg := &Config{}
+	cfg = &Config{}
 	l.loadPIA(&cfg.PIA)
 	l.loadNetwork(&cfg.Network)
 	l.loadDNS(&cfg.DNS)
@@ -105,10 +104,9 @@ func Load(src Source) (*Config, error) {
 	l.loadLog(&cfg.Log)
 	l.checkUnknown()
 	if len(l.errs) > 0 {
-		return nil, errors.Join(l.errs...)
+		return nil, l.warnings, errors.Join(l.errs...)
 	}
-	cfg.Warnings = l.warnings
-	return cfg, nil
+	return cfg, l.warnings, nil
 }
 
 // loader collects errors so every problem is reported in one run.

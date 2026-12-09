@@ -39,7 +39,7 @@ func validFiles() fstest.MapFS {
 }
 
 func TestLoadDefaults(t *testing.T) {
-	cfg, err := Load(testSource(map[string]string{"PIA_REGIONS": "de-frankfurt"}, validFiles()))
+	cfg, warnings, err := Load(testSource(map[string]string{"PIA_REGIONS": "de-frankfurt"}, validFiles()))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"API auth off", cfg.ControlAPI.Username == ""},
 		{"push off", !cfg.QBit.Push},
 		{"log info/text", cfg.Log.Level == slog.LevelInfo && cfg.Log.Format == "text"},
-		{"no warnings", len(cfg.Warnings) == 0},
+		{"no warnings", len(warnings) == 0},
 	}
 	for _, c := range checks {
 		if !c.ok {
@@ -88,7 +88,7 @@ func TestLoadValidSettings(t *testing.T) {
 		"LOG_LEVEL":            "DEBUG",
 		"LOG_FORMAT":           "json",
 	}
-	cfg, err := Load(testSource(env, files))
+	cfg, _, err := Load(testSource(env, files))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestLoadErrors(t *testing.T) {
 					files[k] = v
 				}
 			}
-			_, err := Load(testSource(env, files))
+			_, _, err := Load(testSource(env, files))
 			assertFieldError(t, err, tt.key, tt.want)
 			if err != nil && strings.Contains(err.Error(), "hunter2") {
 				t.Error("error message contains the secret value")
@@ -201,7 +201,7 @@ func unjoin(err error) []error {
 
 func TestLoadReportsEveryProblem(t *testing.T) {
 	env := map[string]string{"WEBUI_PORT": "x", "WG_MTU": "x", "LOG_LEVEL": "x"}
-	_, err := Load(testSource(env, fstest.MapFS{}))
+	_, _, err := Load(testSource(env, fstest.MapFS{}))
 	// PIA_REGIONS, two secret files, and the three bad values above.
 	if n := len(unjoin(err)); n != 6 {
 		t.Errorf("got %d problems, want 6: %v", n, err)
@@ -212,11 +212,11 @@ func TestLoadWarnings(t *testing.T) {
 	files := validFiles()
 	files["run/secrets/pia_password"] = &fstest.MapFile{Data: []byte("pw"), Mode: 0o644}
 	env := map[string]string{"PIA_REGIONS": "uk", "PIA_REGION": "uk", "HOME": "/root"}
-	cfg, err := Load(testSource(env, files))
+	_, warnings, err := Load(testSource(env, files))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	all := strings.Join(cfg.Warnings, "\n")
+	all := strings.Join(warnings, "\n")
 	if !strings.Contains(all, "readable by other users") {
 		t.Errorf("no warning for mode 0644: %q", all)
 	}
@@ -239,6 +239,16 @@ func (permFS) Open(name string) (fs.File, error) {
 func TestSecretPermissionDeniedExplainsFix(t *testing.T) {
 	src := testSource(map[string]string{"PIA_REGIONS": "uk"}, nil)
 	src.FS = permFS{}
-	_, err := Load(src)
+	_, _, err := Load(src)
 	assertFieldError(t, err, "PIA_PASSWORD_FILE", "make secrets")
+}
+
+// A typo warning must survive alongside errors: it often explains them.
+func TestLoadWarnsEvenWhenInvalid(t *testing.T) {
+	env := map[string]string{"PIA_REGION": "uk"} // PIA_REGIONS misspelt, so also missing
+	_, warnings, err := Load(testSource(env, validFiles()))
+	assertFieldError(t, err, "PIA_REGIONS", "required")
+	if !strings.Contains(strings.Join(warnings, "\n"), "unknown setting PIA_REGION ") {
+		t.Errorf("typo warning missing: %q", warnings)
+	}
 }

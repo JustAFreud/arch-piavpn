@@ -34,6 +34,14 @@ build: ## Build the piavpn binary into bin/
 image: ## Build the container image (IMAGE=arch-piavpn:dev)
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
+.PHONY: hardening
+hardening: image ## Start the stack and check the running containers' isolation (needs sudo)
+	test/hardening/run.sh $(IMAGE)
+
+.PHONY: secrets
+secrets: ## Create the PIA secret files (root-owned, mode 0400) for compose.yaml
+	scripts/make-secrets.sh
+
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check
@@ -82,7 +90,7 @@ secrets-scan: ## Scan the working tree and git history for committed secrets (gi
 
 .PHONY: shellcheck
 shellcheck: ## Lint shell scripts (shellcheck)
-	shellcheck scripts/*.sh
+	shellcheck scripts/*.sh test/*/*.sh
 
 .PHONY: docker-lint
 docker-lint: ## Lint the Dockerfile (hadolint)
