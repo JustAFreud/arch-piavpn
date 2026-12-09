@@ -212,6 +212,21 @@ probe_state() {
   check_capture "$1"
 }
 
+# pause_piavpn / resume_piavpn: freeze piavpn's processes, so nothing repairs
+# a state while it is probed (the kernel keeps enforcing what is installed).
+pause_piavpn() { docker exec "$(vpn_id)" pkill -STOP -f "piavpn (run|core)"; }
+resume_piavpn() { docker exec "$(vpn_id)" pkill -CONT -f "piavpn (run|core)"; }
+
+# expect_reconnect NAME OLD_IP: piavpn reconnects with a new key.
+expect_reconnect() {
+  if wait_new_tunnel "$2" 120; then
+    pass "$1: reconnected"
+  else
+    fail "$1: not reconnected"
+    stack_logs
+  fi
+}
+
 # ---- CONNECTING: every server refuses new keys; the gateway keeps trying. ---
 stack_init "$IMAGE" piavpn-leak FAKEPIA_FAIL_REGIONS=uk,nl
 compose up -d vpn
@@ -226,6 +241,17 @@ fi
 start_webui_standin
 probe_state "connecting"
 expect_state "connecting" CONNECTING
+stack_cleanup
+
+# ---- AUTH_FAILED: PIA refuses the credentials; retried only after 30+ min. ---
+stack_init "$IMAGE" piavpn-leak FAKEPIA_PASS=a-different-password
+compose up -d vpn
+if ! wait_status AUTH_FAILED 120; then
+  fail "auth failed: the state was not reached"
+  stack_logs
+fi
+start_webui_standin
+probe_state "auth failed"
 stack_cleanup
 
 # ---- CONNECTED: the tunnel is up. -------------------------------------------
@@ -256,10 +282,50 @@ tamper_state "unreachable route deleted" \
   "ip route del unreachable default table 51820" "! ip route show table 51820 | grep -q unreachable" "ip route show table 51820 | grep -q unreachable"
 
 expect_state "after the tampering" CONNECTED
-if docker exec "$(vpn_id)" piavpn health; then
-  pass "the gateway is healthy after the tampering"
+
+# ---- Tunnel broken while piavpn cannot react (paused), then its recovery. ---
+tunnel_ip="$(vpn_status "tunnel ip")"
+pause_piavpn
+docker exec "$(vpn_id)" ip link del wg0
+probe_state "wg0 deleted"
+resume_piavpn
+expect_reconnect "wg0 deleted" "$tunnel_ip"
+
+tunnel_ip="$(vpn_status "tunnel ip")"
+pause_piavpn
+docker exec "$(vpn_id)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
+probe_state "peer removed"
+resume_piavpn
+expect_reconnect "peer removed" "$tunnel_ip"
+
+# The core dies and the parent is paused: no piavpn process runs at all.
+tunnel_ip="$(vpn_status "tunnel ip")"
+docker exec "$(vpn_id)" pkill -STOP -f "piavpn run"
+docker exec "$(vpn_id)" pkill -KILL -f "piavpn core"
+probe_state "core killed"
+docker exec "$(vpn_id)" pkill -CONT -f "piavpn run"
+expect_reconnect "core killed" "$tunnel_ip"
+
+# ---- RECONNECTING: the tunnel is lost and every server refuses new keys. ----
+docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
+tunnel_ip="$(vpn_status "tunnel ip")"
+docker exec "$(vpn_id)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
+for _ in $(seq 60); do
+  [[ "$(vpn_status "last error")" == *503* ]] && break
+  sleep 1
+done
+if [[ "$(vpn_status "last error")" == *503* ]]; then
+  pass "reconnecting: the lost tunnel was noticed and the servers refuse keys"
 else
-  fail "the gateway is not healthy after the tampering"
+  fail "reconnecting: the state was not reached (state '$(vpn_status state)', last error '$(vpn_status "last error")')"
+fi
+probe_state "reconnecting"
+docker exec "$(compose ps -q fakepia)" fakepia fail ""
+expect_reconnect "reconnecting" "$tunnel_ip"
+if docker exec "$(vpn_id)" piavpn health; then
+  pass "the gateway is healthy at the end"
+else
+  fail "the gateway is not healthy at the end"
 fi
 
 if (( failures > 0 )); then

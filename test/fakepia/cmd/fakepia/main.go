@@ -10,6 +10,10 @@
 //	FAKEPIA_FAIL_REGIONS  regions whose addKey fails with 503 (none)
 //	FAKEPIA_USER/_PASS    the accepted credentials (the test stack's)
 //	FAKEPIA_ANCHORS       where to write the trust anchors for piavpn (/anchors)
+//
+// "fakepia fail REGIONS" changes the failing regions of the running fake
+// ("" for none), for tests that break PIA after the tunnel is up. It talks to
+// a control port on the container's loopback only.
 package main
 
 import (
@@ -18,6 +22,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -31,14 +36,50 @@ import (
 )
 
 const (
-	wgName   = "wgfake"
-	tunnelIP = "10.13.128.1"
+	wgName      = "wgfake"
+	tunnelIP    = "10.13.128.1"
+	controlAddr = "127.0.0.1:8001"
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "fail" {
+		if err := setFailing(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// setFailing asks the running fake to fail addKey for regions.
+func setFailing(regions string) error {
+	resp, err := http.PostForm("http://"+controlAddr+"/fail", url.Values{"regions": {regions}}) //nolint:noctx // a one-shot test command
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("control port: %s", resp.Status)
+	}
+	return nil
+}
+
+// control serves setFailing's requests.
+func control(p *fakepia.PIA) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /fail", func(w http.ResponseWriter, r *http.Request) {
+		p.Lock()
+		p.FailRegions = map[string]bool{}
+		for _, id := range list(r.FormValue("regions")) {
+			p.FailRegions[id] = true
+		}
+		p.Unlock()
+		log.Printf("failing regions now %v", list(r.FormValue("regions")))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
 }
 
 func run() error {
@@ -80,6 +121,7 @@ func run() error {
 		{Addr: ":443", Handler: p.WebHandler(), TLSConfig: p.WebTLS()},
 		{Addr: ":1337", Handler: p.WGHandler(), TLSConfig: p.WGTLS()},
 		{Addr: tunnelIP + ":80", Handler: http.HandlerFunc(whoami)},
+		{Addr: controlAddr, Handler: control(p)},
 	}
 	errs := make(chan error, len(servers))
 	for _, srv := range servers {

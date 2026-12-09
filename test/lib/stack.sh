@@ -81,3 +81,16 @@ wait_status() {
     sleep 1
   done
 }
+
+# wait_new_tunnel OLD_IP [TIMEOUT]: wait for a connection with a new key (the
+# fake hands out a new tunnel address for each key).
+wait_new_tunnel() {
+  local deadline=$((SECONDS + ${2:-90}))
+  until [[ "$(vpn_status state)" == CONNECTED && "$(vpn_status "tunnel ip")" != "$1" ]]; do
+    if (( SECONDS >= deadline )); then
+      echo "no new connection within ${2:-90} s (state '$(vpn_status state)', last error '$(vpn_status "last error")')" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}

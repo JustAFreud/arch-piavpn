@@ -207,8 +207,9 @@ jobs:
 
   leak:
     name: leak matrix (kernel ${{ matrix.os }})
-    # Puts the running gateway into each state (bad config, connecting,
-    # connected, each kill-switch layer removed), probes with qBittorrent's
+    # Puts the running gateway into each state (bad config, connecting, bad
+    # credentials, connected, each kill-switch layer removed, wg0 or its peer
+    # removed, piavpn dead, reconnecting), probes with qBittorrent's
     # privileges and captures what leaves. Kernel-sensitive, like the
     # integration tests.
     strategy:
