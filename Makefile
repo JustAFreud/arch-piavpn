@@ -34,6 +34,10 @@ build: ## Build the piavpn binary into bin/
 image: ## Build the container image (IMAGE=arch-piavpn:dev)
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
+.PHONY: integration
+integration: image ## Integration tests on the real kernel, in privileged throwaway containers
+	test/integration/run.sh $(IMAGE)
+
 .PHONY: hardening
 hardening: image ## Start the stack and check the running containers' isolation (needs sudo)
 	test/hardening/run.sh $(IMAGE)
