@@ -1,0 +1,97 @@
+# arch-piavpn: a PIA WireGuard gateway for qBittorrent.
+#
+# Copy .env.example to .env and edit it, create the secret files with
+# 'make secrets', then 'docker compose up -d'. Settings are documented in
+# README.md; every one is checked at startup ('docker compose run --rm vpn piavpn check').
+name: arch-piavpn
+
+services:
+  vpn:
+    image: ${VPN_IMAGE:-ghcr.io/justafreud/arch-piavpn:latest}
+    init: true                      # a tiny init reaps processes and forwards signals
+    restart: unless-stopped
+    # Least privilege: only NET_ADMIN (firewall, routes, WireGuard), nothing else.
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /run:size=8m,mode=0755
+      - /tmp:size=8m,mode=1777
+    # These apply only inside this container's network namespace, not the host.
+    sysctls:
+      net.ipv4.conf.all.src_valid_mark: 1      # routing by firewall mark
+      net.ipv4.conf.all.rp_filter: 2           # loose reverse-path filter for the tunnel
+      net.ipv4.tcp_fwmark_accept: 1            # WebUI replies keep their mark
+      net.ipv6.conf.all.disable_ipv6: 1        # IPv4 only: no IPv6 leak path
+      net.ipv6.conf.default.disable_ipv6: 1
+    # Must be set: with no dns entry, Docker resolves names through the host's
+    # network, outside the tunnel. piavpn answers DNS on 127.0.0.1.
+    dns: [127.0.0.1]
+    environment:
+      PIA_REGIONS: ${PIA_REGIONS:?set PIA_REGIONS in .env}
+      PORT_FORWARDING: ${PORT_FORWARDING:-true}
+      WEBUI_PORT: ${WEBUI_PORT:-8080}
+      INBOUND_PORTS: ${INBOUND_PORTS:-}
+      WEBUI_ALLOWED_CIDRS: ${WEBUI_ALLOWED_CIDRS:-}
+      WG_MTU: ${WG_MTU:-1420}
+      DNS_MODE: ${DNS_MODE:-doh}
+      DNS_PROVIDER: ${DNS_PROVIDER:-quad9}
+      DNS_UPSTREAMS: ${DNS_UPSTREAMS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    secrets: [pia_username, pia_password]
+    volumes:
+      - state:/state
+    # qBittorrent shares this container's network, so its WebUI is published
+    # here. Host and container port must match (qBittorrent checks the Host header).
+    ports:
+      - "${WEBUI_BIND:-0.0.0.0}:${WEBUI_PORT:-8080}:${WEBUI_PORT:-8080}"
+    networks: [vpn]
+    labels:
+      # Auto-updaters must not recreate this container behind Compose's back:
+      # qBittorrent would lose its network. Upgrade with 'docker compose pull && docker compose up -d'.
+      com.centurylinklabs.watchtower.enable: "false"
+
+  qbittorrent:
+    image: ${QBT_IMAGE:-binhex/arch-qbittorrent:latest@sha256:5445615c264c51839d462d8204f578bb849053fe19d7fea0ca4936f5c815f335}
+    restart: unless-stopped
+    # All of qBittorrent's traffic goes through the vpn container's network.
+    network_mode: service:vpn
+    depends_on:
+      vpn:
+        condition: service_healthy
+        restart: true               # restart qBittorrent when the vpn container is recreated
+    # NET_RAW would let it craft packets; it has no NET_ADMIN, so it cannot
+    # change the firewall, routes or socket marks.
+    cap_drop: [NET_RAW]
+    security_opt: [no-new-privileges:true]
+    environment:
+      VPN_ENABLED: "no"             # the vpn service provides the VPN
+      WEBUI_PORT: ${WEBUI_PORT:-8080}
+      GLUETUN_INCOMING_PORT: "yes"  # read the forwarded port from piavpn's control API
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      UMASK: ${UMASK:-002}
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ${QBT_CONFIG_DIR:-./qbittorrent}:/config
+      - ${DOWNLOADS_DIR:-./downloads}:/data
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+networks:
+  vpn:
+    ipam:
+      config:
+        # Must not overlap PIA's 10.0.0.0/8, your LAN or other Docker networks.
+        - subnet: ${VPN_SUBNET:-172.29.0.0/24}
+
+volumes:
+  state:
+
+secrets:
+  pia_username:
+    file: ${SECRETS_DIR:-./secrets}/pia_username
+  pia_password:
+    file: ${SECRETS_DIR:-./secrets}/pia_password

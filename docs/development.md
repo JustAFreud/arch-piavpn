@@ -81,6 +81,8 @@ Run `make help` for the full list. The most used ones:
 | `make fuzz FUZZTIME=2m` | every fuzz target, for the given time each |
 | `make cover` | coverage report in `coverage.html` |
 | `make build` / `make image` | the binary in `bin/`, or the container image |
+| `make hardening` | builds the image, starts the stack with test credentials, and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
+| `make secrets` | creates the PIA secret files, owned by root with mode 0400 |
 
 ## Adding a setting
 

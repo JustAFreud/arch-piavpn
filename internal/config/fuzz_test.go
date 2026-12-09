@@ -19,7 +19,7 @@ func FuzzLoad(f *testing.F) {
 		}
 		files := validFiles()
 		files["run/secrets/pia_username"] = secretFile(username)
-		cfg, err := Load(testSource(env, files))
+		cfg, _, err := Load(testSource(env, files))
 		if err != nil {
 			return
 		}

@@ -1,0 +1,9 @@
+# Only the Go sources are needed to build the image; everything else stays out,
+# especially secrets and local state.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+**/*_test.go
+**/testdata/
