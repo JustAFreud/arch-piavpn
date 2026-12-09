@@ -220,6 +220,10 @@ jobs:
         with:
           fail-on-severity: low
           allow-licenses: MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0, GPL-3.0-only, GPL-3.0-or-later
+          # BSD-3-Clause plus Go's PATENTS file, an extra patent grant (the
+          # same terms as the Go standard library); reported as a separate
+          # license that is not in the list above. 'make licenses' checks it.
+          allow-dependencies-licenses: pkg:golang/golang.org/x/sys
 
   workflow-security:
     name: GitHub Actions security (zizmor)
