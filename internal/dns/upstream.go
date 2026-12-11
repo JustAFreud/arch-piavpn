@@ -30,15 +30,17 @@ type Upstream interface {
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // DoH sends queries over DNS-over-HTTPS (RFC 8484), by the upstreams'
-// fixed addresses, in order until one answers. Connections are kept and
-// reused (HTTP/2), and checked with pings, so a dead one is dropped.
+// fixed addresses, moving to the next when one fails or is slow (see
+// failover). Connections are kept and reused (HTTP/2), and checked with
+// pings, so a dead one is dropped.
 type DoH struct {
 	Upstreams []config.Upstream
 	Dial      DialFunc
 	Roots     *x509.CertPool // nil means the system's roots
 
-	once    sync.Once
-	clients []*http.Client
+	once     sync.Once
+	clients  []*http.Client
+	failover failover
 }
 
 func (d *DoH) init() {
@@ -65,21 +67,14 @@ func (d *DoH) init() {
 // Exchange implements Upstream.
 func (d *DoH) Exchange(ctx context.Context, query []byte) ([]byte, error) {
 	d.init()
-	var errs []error
-	for i, u := range d.Upstreams {
-		answer, err := d.ask(ctx, d.clients[i], u, query)
-		if err == nil {
-			return answer, nil
-		}
-		errs = append(errs, fmt.Errorf("%s: %w", u.Addr, err))
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	if len(errs) == 0 {
+	if len(d.Upstreams) == 0 {
 		return nil, errors.New("no DoH upstreams configured")
 	}
-	return nil, errors.Join(errs...)
+	return d.failover.ask(ctx, len(d.Upstreams),
+		func(i int) string { return d.Upstreams[i].Addr.String() },
+		func(ctx context.Context, i int) ([]byte, error) {
+			return d.ask(ctx, d.clients[i], d.Upstreams[i], query)
+		})
 }
 
 func (d *DoH) ask(ctx context.Context, c *http.Client, u config.Upstream, query []byte) ([]byte, error) {
@@ -110,34 +105,31 @@ func (d *DoH) Reset() {
 
 // Plain sends queries as plain DNS, over UDP and, for answers too large
 // for UDP, TCP: to fixed resolvers, or to PIA's, which are reachable only
-// through the tunnel and change with each connection.
+// through the tunnel and change with each connection. It moves to the next
+// server when one fails or is slow (see failover).
 type Plain struct {
 	Servers func() []netip.Addr
 	Dial    DialFunc
+
+	failover failover
 }
 
 // Exchange implements Upstream.
 func (p *Plain) Exchange(ctx context.Context, query []byte) ([]byte, error) {
 	servers := p.Servers()
-	var errs []error
-	for _, s := range servers {
-		addr := netip.AddrPortFrom(s, 53).String()
-		answer, err := p.exchange(ctx, "udp", addr, query)
-		if err == nil && truncated(answer) {
-			answer, err = p.exchange(ctx, "tcp", addr, query)
-		}
-		if err == nil {
-			return answer, nil
-		}
-		errs = append(errs, fmt.Errorf("%s: %w", s, err))
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	if len(errs) == 0 {
+	if len(servers) == 0 {
 		return nil, errors.New("no DNS servers known")
 	}
-	return nil, errors.Join(errs...)
+	return p.failover.ask(ctx, len(servers),
+		func(i int) string { return servers[i].String() },
+		func(ctx context.Context, i int) ([]byte, error) {
+			addr := netip.AddrPortFrom(servers[i], 53).String()
+			answer, err := p.exchange(ctx, "udp", addr, query)
+			if err == nil && truncated(answer) {
+				answer, err = p.exchange(ctx, "tcp", addr, query)
+			}
+			return answer, err
+		})
 }
 
 // exchange sends query on a new connection and reads one answer. Each query

@@ -552,3 +552,16 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestCacheKeyFoldsASCIIOnly(t *testing.T) {
+	key := func(name string) string { return query{question: questionFor(name)}.cacheKey() }
+	if key("Example.COM.") != key("example.com.") {
+		t.Error("ASCII case changes the key")
+	}
+	// The Kelvin sign and dotless I fold to k and i under Unicode rules.
+	for _, name := range []string{"Kelvin.example.", "İnfo.example."} {
+		if key(name) == key("kelvin.example.") || key(name) == key("info.example.") {
+			t.Errorf("%q shares a cache key with an ASCII name", name)
+		}
+	}
+}
