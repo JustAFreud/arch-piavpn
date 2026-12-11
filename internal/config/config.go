@@ -100,7 +100,7 @@ func Load(src Source) (cfg *Config, warnings []string, err error) {
 	l.loadNetwork(&cfg.Network)
 	l.loadDNS(&cfg.DNS)
 	l.loadControlAPI(&cfg.ControlAPI)
-	l.loadQBit(&cfg.QBit)
+	l.loadQBit(&cfg.QBit, cfg.PIA.PortForwarding)
 	l.loadLog(&cfg.Log)
 	l.checkUnknown()
 	if len(l.errs) > 0 {
@@ -224,14 +224,21 @@ func (l *loader) loadControlAPI(c *ControlAPI) {
 	}
 }
 
-func (l *loader) loadQBit(q *QBit) {
+// qbtAPIKey is the shape of qBittorrent's API keys ("qbt_" and 28 letters
+// and digits in 5.3), loosely, so a mistaken copy is caught at startup.
+var qbtAPIKey = regexp.MustCompile(`^qbt_[A-Za-z0-9]{8,124}$`)
+
+func (l *loader) loadQBit(q *QBit, portForwarding bool) {
 	q.Push = parse(l, "QBT_PUSH", "false", parseBool)
 	if !q.Push {
 		return
 	}
+	if !portForwarding {
+		l.fail("QBT_PUSH", "pushes the forwarded port, so it needs PORT_FORWARDING=true")
+	}
 	q.APIKey = l.secret("QBT_API_KEY", "/run/secrets/qbt_api_key")
-	if strings.ContainsAny(q.APIKey.Value(), " \t") {
-		l.fail("QBT_API_KEY_FILE", "the API key contains spaces; copy it again from qBittorrent's WebUI settings")
+	if q.APIKey.IsSet() && !qbtAPIKey.MatchString(q.APIKey.Value()) {
+		l.fail("QBT_API_KEY_FILE", "not a qBittorrent API key (they start with qbt_, then letters and digits); copy it again from qBittorrent's WebUI (Options, WebUI, API key)")
 	}
 }
 

@@ -67,6 +67,10 @@ e2e-qbittorrent: test-image ## End-to-end with the real qBittorrent image: it ta
 secrets: ## Create the PIA secret files (root-owned, mode 0400), and copy the control API password from .env
 	scripts/make-secrets.sh
 
+.PHONY: qbt-api-key
+qbt-api-key: ## Save qBittorrent's API key as a secret file, for QBT_PUSH (compose.qbt-push.yaml)
+	scripts/make-secrets.sh qbt-api-key
+
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check

@@ -128,6 +128,18 @@ the firewall closes the old one before each new connection.
 **Health:** with port forwarding on, `piavpn health` also needs a port that is open and was
 bound within the last 20 minutes.
 
+**qBittorrent learns the port** from the control API (below), which its image polls. With
+`QBT_PUSH=true`, piavpn also sets it directly (`internal/qbit`), through qBittorrent's WebUI
+API on `127.0.0.1:WEBUI_PORT` with an API key (`Authorization: Bearer`, no cookies, no
+redirects followed):
+
+- It keeps four settings: the listening port, UPnP off, random port off, and the interface
+  `wg0`. It reads them and writes only on a difference, then reads them back.
+- It looks at the port every 5 s (a change is pushed at once) and asks qBittorrent every minute,
+  so a restarted or reconfigured qBittorrent is corrected.
+- qBittorrent may still be starting, so a failure is logged only once it has lasted 2 minutes,
+  then every 10 minutes; a refused API key is logged at once.
+
 **Status:** every change is written to `/run/piavpn/status.json`, which `piavpn status` prints
 and `piavpn health` reads.
 
