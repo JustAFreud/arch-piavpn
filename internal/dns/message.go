@@ -96,7 +96,7 @@ const (
 // cacheKey: answers differ by name (case-insensitive), type, and the DNSSEC
 // flags.
 func (q query) cacheKey() string {
-	return fmt.Sprintf("%s|%d|%t|%t", strings.ToLower(q.question.Name.String()), q.question.Type, q.do, q.cd)
+	return fmt.Sprintf("%s|%d|%t|%t", lowerASCII(q.question.Name.String()), q.question.Type, q.do, q.cd)
 }
 
 // upstreamQuery builds the query piavpn sends upstream with ID id. It is
@@ -205,4 +205,18 @@ func (q query) opt() dnsmessage.Resource {
 	var h dnsmessage.ResourceHeader
 	_ = h.SetEDNS0(ednsSize, dnsmessage.RCodeSuccess, q.do) // cannot fail with these values
 	return dnsmessage.Resource{Header: h, Body: &dnsmessage.OPTResource{}}
+}
+
+// lowerASCII lowercases A-Z only: DNS names compare without case for ASCII
+// letters alone (RFC 4343). strings.ToLower would also fold other bytes,
+// so that a crafted name (with the Kelvin sign, say) shared a cache entry
+// with a real one.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
