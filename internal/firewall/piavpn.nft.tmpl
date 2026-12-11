@@ -59,6 +59,18 @@ table inet piavpn {
 	counter blocked_egress {}
 	counter blocked_ingress {}
 
+	# Where blocked TCP and UDP packets were going, for "piavpn status": the
+	# kernel adds each destination as it drops a packet to it, and forgets it
+	# after an hour. When the set is full, packets are still dropped and
+	# counted; only their destination goes unrecorded.
+	set blocked_dst {
+		type ipv4_addr . inet_proto . inet_service
+		size 64
+		flags dynamic, timeout
+		timeout 1h
+		counter
+	}
+
 	chain prerouting {
 		type filter hook prerouting priority mangle; policy accept;
 		# Mark connections opened from the LAN to an inbound port, so their
@@ -101,7 +113,9 @@ table inet piavpn {
 		oifname "eth0" ct mark 0x00000001 ct direction reply ct state established accept
 		# piavpn's own HTTPS calls to PIA while the tunnel is down.
 		oifname "eth0" meta mark 0x00005150 ip daddr @boot_dst tcp dport { 443, 1337 } accept
-		# Anything else would leave outside the tunnel: count it and drop it.
+		# Anything else would leave outside the tunnel: note where it was going,
+		# count it and drop it.
+		meta l4proto { tcp, udp } update @blocked_dst { ip daddr . meta l4proto . th dport }
 		counter name "blocked_egress" drop
 	}
 

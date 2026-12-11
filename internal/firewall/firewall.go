@@ -163,8 +163,9 @@ func (f *Firewall) Repair(ctx context.Context, log *slog.Logger) bool {
 }
 
 // normalize removes what legitimately changes on its own (rule handles,
-// counter values, nft version), so two listings of an untouched table compare
-// equal. Maps are re-encoded with sorted keys.
+// counter values, nft version, and the destinations the kernel adds to
+// blocked_dst), so two listings of an untouched table compare equal. Maps
+// are re-encoded with sorted keys.
 func normalize(live []byte) (string, error) {
 	var doc any
 	if err := json.Unmarshal(live, &doc); err != nil {
@@ -182,9 +183,12 @@ func strip(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
 		out := map[string]any{}
+		filled := x["name"] == blockedSet // its elements and count are the kernel's
 		for k, val := range x {
-			switch k {
-			case "handle", "packets", "bytes", "metainfo":
+			switch {
+			case k == "handle", k == "packets", k == "bytes", k == "metainfo":
+				continue
+			case filled && (k == "elem" || k == "count"):
 				continue
 			}
 			out[k] = strip(val)

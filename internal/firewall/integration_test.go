@@ -300,3 +300,26 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 		})
 	}
 }
+
+// Blocked packets are recorded with their destination for "piavpn status",
+// and the recording is not mistaken for tampering.
+func TestLiveBlockedEgressIsRecorded(t *testing.T) {
+	fw := setup(t)
+	_ = sendUDP(t, 0, otherHost+":9")
+	_ = sendUDP(t, 0, otherHost+":9")
+	_ = connectTCP(t, 0, otherHost+":443")
+	b, err := BlockedEgress(context.Background(), ExecRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint64{}
+	for _, d := range b.To {
+		got[fmt.Sprintf("%s %s/%d", d.Addr, d.Proto, d.Port)] = d.Packets
+	}
+	if got[otherHost+" udp/9"] != 2 || got[otherHost+" tcp/443"] == 0 || b.Packets < 3 {
+		t.Errorf("Blocked = %+v, want both destinations and at least 3 packets", b)
+	}
+	if p := fw.Check(context.Background()); len(p) != 0 {
+		t.Errorf("recorded destinations reported as a problem: %v", p)
+	}
+}

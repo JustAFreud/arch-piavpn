@@ -68,6 +68,17 @@ and last error.
 
 ## Kill switch
 
+### `piavpn status` shows "blocked: N outgoing packets dropped"
+- This is the kill switch working: packets that would have left outside the tunnel. The lines
+  below list where the most of them were going (TCP and UDP, the last hour).
+- Common and harmless: while the tunnel is down (connecting, stopped), everything qBittorrent
+  sends is blocked. While connected, `239.255.255.250 udp/1900` or the LAN router on
+  `udp/5351` is UPnP or NAT-PMP, which qBittorrent should have off: the pinned qBittorrent image and
+  `QBT_PUSH` turn it off.
+- Worth a look: a steady count while `CONNECTED` to addresses on your LAN or the internet means
+  a program in the namespace (another container with `network_mode: service:vpn`) is trying
+  to get out another way. It cannot, but find out which one does.
+
 ### "closing the network failed; retrying"
 - piavpn could not install its firewall or routing, so it installs nothing else and keeps
   retrying every 5 seconds. Nothing leaves the container meanwhile, and the container reports

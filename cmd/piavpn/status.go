@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
@@ -78,5 +80,41 @@ func runStatus(stdout, stderr io.Writer) int {
 	if st.Port != nil {
 		line("port error", st.Port.LastError)
 	}
+	if wg, err := tunnelStatus(); err == nil && wg.HasPeer {
+		age := "never"
+		if !wg.LastHandshake.IsZero() {
+			age = time.Since(wg.LastHandshake).Round(time.Second).String() + " ago"
+		}
+		line("handshake", age)
+	}
+	printBlocked(stdout)
 	return 0
+}
+
+// blockedEgress reads what the kill switch dropped; tests replace it.
+var blockedEgress = func(ctx context.Context) (firewall.Blocked, error) {
+	return firewall.BlockedEgress(ctx, firewall.ExecRunner{})
+}
+
+// statusDestinations is how many blocked destinations status lists.
+const statusDestinations = 5
+
+// printBlocked shows how many packets the kill switch kept from leaving,
+// and where the most of them were going: something in the namespace
+// trying to get out shows up here.
+func printBlocked(w io.Writer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, err := blockedEgress(ctx)
+	if err != nil {
+		return // not in the gateway's namespace, or no firewall yet
+	}
+	fmt.Fprintf(w, "%-11s %d outgoing packets dropped since the firewall was last loaded\n", "blocked:", b.Packets)
+	for i, d := range b.To {
+		if i == statusDestinations {
+			fmt.Fprintf(w, "%-11s and %d more destinations\n", "", len(b.To)-i)
+			break
+		}
+		fmt.Fprintf(w, "%-11s %s %s/%d: %d\n", "", d.Addr, d.Proto, d.Port, d.Packets)
+	}
 }
