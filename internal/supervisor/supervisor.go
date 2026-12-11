@@ -56,6 +56,9 @@ var (
 	// portTimeout bounds one round of port forwarding, during which the
 	// state machine does nothing else.
 	portTimeout = time.Minute
+	// requestGap spaces the connections that Start and Reconnect ask for: a
+	// client looping stop/start must not churn through PIA's servers.
+	requestGap = time.Minute
 )
 
 // Firewall applies a firewall spec atomically.
@@ -106,13 +109,36 @@ type Status struct {
 	Port           *portforward.Status `json:"forwarded_port,omitempty"`
 }
 
-type command int
+// requests holds what Stop, Start and Reconnect asked for until Run acts
+// on it. Only the latest wanted state counts, but a reconnect is kept until
+// done: a stop quickly followed by a start (how qBittorrent's image restarts
+// the VPN) still reconnects, even if Run was busy in between.
+type requests struct {
+	mu        sync.Mutex
+	stopped   bool          // the tunnel should be down
+	reconnect bool          // connect once more, to another server
+	wake      chan struct{} // capacity 1: wakes Run when it waits
+}
 
-const (
-	cmdReconnect command = iota + 1
-	cmdStop
-	cmdStart
-)
+// update changes the requests under the lock, then wakes Run.
+func (r *requests) update(change func()) {
+	r.mu.Lock()
+	change()
+	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default: // a wake-up is already pending; Run reads the latest requests
+	}
+}
+
+// take returns the wanted state and whether a reconnect is pending, and
+// clears the latter.
+func (r *requests) take() (stopped, reconnect bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	reconnect, r.reconnect = r.reconnect, false
+	return r.stopped, reconnect
+}
 
 // Supervisor runs the state machine. Create it with New.
 type Supervisor struct {
@@ -126,14 +152,19 @@ type Supervisor struct {
 	after    func(time.Duration) <-chan time.Time
 	now      func() time.Time
 
-	cmds       chan command
-	failed     int    // consecutive rounds in which every region failed
-	next       int    // index into the usable regions for the next attempt
-	staleN     int    // consecutive stale handshake checks
-	lastFailed string // the server of the last failed attempt, not preferred again
-	status     Status
-	specMu     sync.Mutex
-	spec       firewall.Spec
+	req    requests
+	failed int // consecutive rounds in which every region failed
+	next   int // index into the usable regions for the next attempt
+	staleN int // consecutive stale handshake checks
+	// avoid is a server not to pick next: the one the last attempt failed
+	// on, or the one a requested reconnect left.
+	avoid       string
+	requestedAt time.Time // when the last requested connection may start
+	authRetryAt time.Time // after refused credentials, no attempt before this
+	authErr     error     // the refusal, shown again while waiting
+	status      Status
+	specMu      sync.Mutex
+	spec        firewall.Spec
 }
 
 // New returns a supervisor; base is the firewall spec from the
@@ -146,32 +177,44 @@ func New(cfg *config.Config, base firewall.Spec, fw Firewall, tun Tunnel, p PIA,
 	return &Supervisor{
 		cfg: cfg, firewall: fw, tunnel: tun, pia: p, pf: pf, log: log, onStatus: onStatus,
 		after: time.After, now: time.Now,
-		cmds:   make(chan command, 1),
+		req:    requests{wake: make(chan struct{}, 1)},
 		spec:   base,
 		status: Status{State: Init, PortForwarding: pf != nil},
 	}
 }
 
-// Reconnect asks for a reconnect to the next server; Stop takes the tunnel
-// down until Start. They return at once; Run acts on them.
-func (s *Supervisor) Reconnect() { s.send(cmdReconnect) }
+// Stop takes the tunnel down until Start; the network stays closed. Start
+// connects again, to another server of the region; Reconnect moves to
+// another server now. They return at once, and Run acts on them. Requested
+// connections are at least a minute apart.
+func (s *Supervisor) Stop() {
+	s.req.update(func() { s.req.stopped, s.req.reconnect = true, false })
+}
 
-// Stop takes the tunnel down (the network stays closed) until Start.
-func (s *Supervisor) Stop() { s.send(cmdStop) }
-
-// Start resumes after Stop.
-func (s *Supervisor) Start() { s.send(cmdStart) }
-
-func (s *Supervisor) send(c command) {
-	select {
-	case s.cmds <- c:
-	default: // a command is already pending; the newest one wins next time
-		select {
-		case <-s.cmds:
-		default:
+// Start undoes Stop (see Stop).
+func (s *Supervisor) Start() {
+	s.req.update(func() {
+		if s.req.stopped {
+			s.req.stopped, s.req.reconnect = false, true
 		}
-		s.cmds <- c
-	}
+	})
+}
+
+// Reconnect moves to another server (see Stop). It is ignored while
+// stopped.
+func (s *Supervisor) Reconnect() {
+	s.req.update(func() {
+		if !s.req.stopped {
+			s.req.reconnect = true
+		}
+	})
+}
+
+// Running reports the wanted state: false from Stop until Start.
+func (s *Supervisor) Running() bool {
+	s.req.mu.Lock()
+	defer s.req.mu.Unlock()
+	return !s.req.stopped
 }
 
 // AllowBootstrap adds addresses to the firewall's bootstrap set, so
@@ -221,6 +264,11 @@ func (s *Supervisor) setForwardedPort(ctx context.Context, port uint16) error {
 // errors: they are logged, reported in the status, and retried.
 func (s *Supervisor) Run(ctx context.Context) {
 	for ctx.Err() == nil {
+		select { // requests made while busy
+		case <-s.req.wake:
+			s.applyRequests()
+		default:
+		}
 		switch s.status.State {
 		case Init:
 			s.init(ctx)
@@ -231,7 +279,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 		case Reconnecting:
 			s.reconnect()
 		case AuthFailed:
-			s.waitThen(ctx, randomBetween(authRetryMin, authRetryMax), Connecting)
+			s.waitThen(ctx, s.authRetryAt.Sub(s.now()), Connecting)
 		case Stopped:
 			s.stopped(ctx)
 		default:
@@ -252,6 +300,12 @@ func (s *Supervisor) init(ctx context.Context) {
 
 // connect makes one attempt with the next region.
 func (s *Supervisor) connect(ctx context.Context) {
+	if d := s.requestedAt.Sub(s.now()); d > 0 {
+		s.log.Info("waiting before the requested connection; they are at least a minute apart", "wait", d.Round(time.Second).String())
+		if !s.wait(ctx, d) {
+			return
+		}
+	}
 	if err := s.setSpec(ctx, netip.AddrPort{}, s.dohAddrs()); err != nil {
 		s.set(Connecting, fmt.Errorf("updating the firewall: %w", err))
 		s.wait(ctx, backoffMin)
@@ -260,7 +314,7 @@ func (s *Supervisor) connect(ctx context.Context) {
 	attempt, err := s.attempt(ctx)
 	switch {
 	case err == nil:
-		s.failed, s.staleN, s.lastFailed = 0, 0, ""
+		s.failed, s.staleN, s.avoid = 0, 0, ""
 		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region.ID, attempt.server.CN, attempt.peer.Endpoint
 		s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = attempt.peer.PeerIP, attempt.peer.ServerVIP, attempt.peer.TLSMode
 		s.set(Connected, nil)
@@ -271,11 +325,12 @@ func (s *Supervisor) connect(ctx context.Context) {
 		}
 	case errors.Is(err, pia.ErrBadCredentials):
 		s.log.Error("PIA refused the username or password; check the secret files. Retrying in 30-60 minutes")
+		s.authRetryAt, s.authErr = s.now().Add(randomBetween(authRetryMin, authRetryMax)), err
 		s.set(AuthFailed, err)
 	case ctx.Err() != nil:
 	default:
 		s.log.Warn("connection attempt failed", "region", attempt.region.ID, "err", err)
-		s.lastFailed = attempt.server.CN
+		s.avoid = attempt.server.CN
 		s.set(Connecting, err)
 		s.afterFailure(ctx, attempt.regions)
 	}
@@ -330,25 +385,39 @@ func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, error) {
 	if fromCache {
 		s.log.Warn("using the cached server list; PIA's list server is unreachable")
 	}
-	usable, unknown := list.Usable(s.cfg.PIA.Regions)
+	usable, unknown := list.Usable(s.cfg.PIA.Regions, s.pf != nil)
 	if len(unknown) > 0 {
 		s.log.Warn("PIA_REGIONS lists regions PIA does not have", "regions", unknown)
 	}
 	res.regions = len(usable)
 	if len(usable) == 0 {
-		return res, errors.New("none of PIA_REGIONS is online with port forwarding; check the region ids")
+		what := "online"
+		if s.pf != nil {
+			what = "online with port forwarding"
+		}
+		return res, fmt.Errorf("none of PIA_REGIONS is %s; check the region ids", what)
 	}
 	res.region = usable[s.next%len(usable)]
 	if server, ok := s.lastServer(res.region); ok {
 		res.server = server
 	} else {
-		res.server = res.region.Servers.WireGuard[randomIndex(len(res.region.Servers.WireGuard))]
+		res.server = pickServer(res.region.Servers.WireGuard, s.avoid)
 	}
 	return res, nil
 }
 
+// pickServer picks one of servers at random, but not avoid unless it is
+// the only one.
+func pickServer(servers []pia.Server, avoid string) pia.Server {
+	others := slices.DeleteFunc(slices.Clone(servers), func(sv pia.Server) bool { return sv.CN == avoid })
+	if len(others) == 0 {
+		others = servers
+	}
+	return others[randomIndex(len(others))]
+}
+
 // lastServer is the server of the saved forwarded port, if it belongs to
-// region r and the last attempt did not fail on it.
+// region r and is not to be avoided (see Supervisor.avoid).
 //
 // It need not be in the current list: PIA's list names a rotating subset of
 // each region's servers, so it usually is not. It came from a verified list,
@@ -359,7 +428,7 @@ func (s *Supervisor) lastServer(r pia.Region) (pia.Server, bool) {
 		return pia.Server{}, false
 	}
 	region, server := s.pf.LastServer()
-	if region != r.ID || server.CN == "" || !server.IP.IsValid() || server.CN == s.lastFailed {
+	if region != r.ID || server.CN == "" || !server.IP.IsValid() || server.CN == s.avoid {
 		return pia.Server{}, false
 	}
 	return server, true
@@ -512,32 +581,69 @@ func (s *Supervisor) waitThen(ctx context.Context, d time.Duration, next State) 
 	}
 }
 
-// wait sleeps for d. It returns false if ctx ended or a command arrived
-// (the command has then been applied to the state).
+// wait sleeps for d. It returns false if ctx ended, or if a request
+// changed the state (see applyRequests).
 func (s *Supervisor) wait(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-s.after(d):
-		return true
-	case c := <-s.cmds:
-		s.apply(c)
-		return false
+	timer := s.after(d)
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer:
+			return true
+		case <-s.req.wake:
+			if s.applyRequests() {
+				return false
+			}
+		}
 	}
 }
 
-func (s *Supervisor) apply(c command) {
-	switch {
-	case c == cmdStop:
-		s.log.Info("stopping the tunnel on request")
+// applyRequests acts on Stop, Start and Reconnect, and reports whether the
+// state changed.
+func (s *Supervisor) applyRequests() bool {
+	stopped, reconnect := s.req.take()
+	switch st := s.status.State; {
+	case stopped && st != Stopped:
+		s.log.Info("stopping the tunnel on request; the network stays closed")
+		s.leave()
 		s.set(Stopped, nil)
-	case c == cmdStart && s.status.State == Stopped:
-		s.log.Info("starting the tunnel on request")
+	case !stopped && st == Stopped && s.now().Before(s.authRetryAt):
+		s.log.Warn("starting on request, but PIA refused the credentials; waiting before the next try", "until", s.authRetryAt.Format(time.TimeOnly))
+		s.set(AuthFailed, s.authErr)
+	case !stopped && st == Stopped:
+		s.log.Info("starting the tunnel on request, on another server")
+		s.spaceRequests()
 		s.set(Connecting, nil)
-	case c == cmdReconnect && s.status.State != Stopped:
-		s.log.Info("reconnecting on request")
+	case reconnect && st == AuthFailed:
+		s.log.Warn("not reconnecting: PIA refused the credentials; fix the secret files and restart the container")
+		return false
+	case reconnect && (st == Connected || st == Connecting):
+		s.log.Info("reconnecting on request, to another server")
+		s.leave()
+		s.spaceRequests()
 		s.set(Reconnecting, nil)
+	default:
+		return false
 	}
+	return true
+}
+
+// leave marks the current server as the one not to pick next.
+func (s *Supervisor) leave() {
+	if s.status.Server != "" {
+		s.avoid = s.status.Server
+	}
+}
+
+// spaceRequests sets when a requested connection may start: at least
+// requestGap after the previous one (connect waits until then).
+func (s *Supervisor) spaceRequests() {
+	next := s.requestedAt.Add(requestGap)
+	if now := s.now(); next.Before(now) {
+		next = now
+	}
+	s.requestedAt = next
 }
 
 // set changes the state and publishes the status.

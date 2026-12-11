@@ -22,6 +22,7 @@ type fakePF struct {
 	last        pia.Server // and server
 	connected   []string   // servers, in order
 	disconnects int
+	busy        chan struct{} // if set, Tick blocks until it is closed
 }
 
 func (f *fakePF) Connected(_ pia.Region, s pia.Server) {
@@ -32,7 +33,11 @@ func (f *fakePF) Connected(_ pia.Region, s pia.Server) {
 
 func (f *fakePF) Disconnected() { f.mu.Lock(); f.disconnects++; f.mu.Unlock() }
 
-func (f *fakePF) Tick(context.Context) {}
+func (f *fakePF) Tick(context.Context) {
+	if f.busy != nil {
+		<-f.busy
+	}
+}
 
 func (f *fakePF) Status() portforward.Status {
 	f.mu.Lock()

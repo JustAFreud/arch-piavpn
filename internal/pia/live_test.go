@@ -27,7 +27,7 @@ func TestLiveServerList(t *testing.T) {
 	for _, r := range list.Regions {
 		all = append(all, r.ID)
 	}
-	usable, _ := list.Usable(all)
+	usable, _ := list.Usable(all, true)
 	t.Logf("%d regions, %d usable with port forwarding", len(list.Regions), len(usable))
 	if len(usable) < 20 {
 		t.Errorf("only %d usable regions; the format may have changed", len(usable))
@@ -43,7 +43,7 @@ func TestLivePinnedCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usable, _ := list.Usable([]string{"uk", "nl_amsterdam", "de-frankfurt", "ca_toronto"})
+	usable, _ := list.Usable([]string{"uk", "nl_amsterdam", "de-frankfurt", "ca_toronto"}, true)
 	if len(usable) == 0 {
 		t.Fatal("no usable test region")
 	}

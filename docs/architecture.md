@@ -49,8 +49,21 @@ One state machine, a single `switch` in `Supervisor.Run`:
 INIT ──► CONNECTING ──► CONNECTED ──► RECONNECTING ──► CONNECTING ...
               │
               └─ bad credentials ──► AUTH_FAILED ──(30-60 min)──► CONNECTING
-STOPPED: on request (control API).    CONFIG_ERROR: set by the core; the supervisor never starts.
+STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the supervisor never starts.
 ```
+
+**Requests** (from the control API and the CLI) are acted on between steps:
+
+- **Stop** takes the tunnel down; the firewall stays closed, so nothing leaves. It lasts until
+  Start, or until the container restarts.
+- **Start** (after Stop) and **Reconnect** connect again, to *another* server of the region: a
+  reconnect is asked for when something is wrong with the current one. The forwarded port
+  then changes. (A container restart, by contrast, returns to the same server and port.)
+- Requested connections are at least a minute apart, so a client looping stop/start cannot
+  churn through PIA's servers. They never cut short the wait after refused credentials.
+- Only the latest wanted state counts, but a reconnect is never lost: qBittorrent's image
+  restarts the VPN with a stop and, 5 s later, a start, and that must reconnect even if the
+  supervisor was busy in between (in a port-forwarding call, for example).
 
 **Connecting**, one attempt:
 
@@ -59,9 +72,10 @@ STOPPED: on request (control API).    CONFIG_ERROR: set by the core; the supervi
    earlier attempt would be cut by this reset and hang.
 2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
-3. The next region in `PIA_REGIONS` order that is online with port forwarding, and a server in
-   it: the one holding the saved forwarded port (see below), unless the last attempt failed on
-   it; otherwise one of the list at random.
+3. The next region in `PIA_REGIONS` order that is online (and supports port forwarding, when
+   `PORT_FORWARDING` is on), and a server in it: the one holding the saved forwarded port (see
+   below), unless the last attempt failed on it or a requested reconnect left it; otherwise one
+   of the list at random, avoiding that server if there is another.
 4. A token (reused for 20 hours, also across restarts, and renewed on a 401), and a new
    WireGuard key, kept in memory only.
 5. The server's address is added to the bootstrap set, and addKey is called (PIA's pinned CA).
