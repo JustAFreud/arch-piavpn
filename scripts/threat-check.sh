@@ -13,6 +13,8 @@ HARDENING="test/hardening/run.sh"
 LEAK="test/leak/run.sh"
 E2E=(test/e2e/run.sh test/e2e/qbittorrent.sh)
 WORKFLOW=".github/workflows/ci.yml"
+RELEASE=".github/workflows/release.yml"
+NIGHTLY=".github/workflows/nightly.yml"
 failed=0
 planned=()
 declare -A seen=()
@@ -41,9 +43,12 @@ check_link() {
       if ! grep -qF "echo \"==> $target\"" "${E2E[@]}"; then
         fail "$id: $link: no such section in ${E2E[*]}"
       fi ;;
-    ci)
-      if ! grep -qE "^  ${target}:$" "$WORKFLOW"; then
-        fail "$id: $link: no job '$target' in $WORKFLOW"
+    ci | release | nightly)
+      local file="$WORKFLOW"
+      [[ "$kind" == release ]] && file="$RELEASE"
+      [[ "$kind" == nightly ]] && file="$NIGHTLY"
+      if ! grep -qE "^  ${target}:$" "$file" 2>/dev/null; then
+        fail "$id: $link: no job '$target' in $file"
       fi ;;
     planned)
       [[ "$target" =~ ^M[0-9]+$ ]] || fail "$id: $link: use planned:M<number>"

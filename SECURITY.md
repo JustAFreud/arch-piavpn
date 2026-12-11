@@ -28,6 +28,8 @@ GitHub security advisories.
 ## Supported versions
 
 Only the latest release (the `latest` tag, and the newest `YYYYMMDD` tag) receives security fixes.
+Releases are signed; check one with `scripts/verify-release.sh` (see the README, "Verifying the
+image").
 Upgrade with `docker compose pull && docker compose up -d`.
 
 ## How the project looks for vulnerabilities
