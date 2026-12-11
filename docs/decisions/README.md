@@ -19,3 +19,4 @@ Format: `NNNN-short-title.md`, with sections **Status**, **Context**, **Decision
 | 0008 | [Ubuntu 26.04 for development and CI, plus a kernel matrix](0008-development-and-ci-platform.md) | Accepted |
 | 0009 | [Container hardening and running as root](0009-container-hardening.md) | Accepted |
 | 0010 | [Signed releases from main, gated again on the pushed image](0010-release-pipeline.md) | Accepted |
+| 0011 | [Upgrades and rollbacks are tested on every change](0011-upgrade-gate.md) | Accepted |
