@@ -2,7 +2,8 @@
 # Live canary: the gateway against PIA's real servers, with a PIA account,
 # set up as the README sets it up. It must connect, forward a port, pass
 # its own health check, and, from qBittorrent's place, resolve names and
-# reach the Internet from an address that is not this host's.
+# reach the Internet (PIA's own website, so no outside service learns this
+# host's address). The leak tests prove that the traffic goes through the tunnel.
 #
 # The nightly job runs it with a dedicated test account, when one is set up
 # (docs/development.md, "Live PIA canary"). The credentials come from
@@ -77,13 +78,8 @@ if docker exec "$(vpn)" piavpn health >/dev/null 2>&1; then pass "health"; else 
 
 echo "==> from qBittorrent's place"
 if as_qbittorrent getent hosts www.privateinternetaccess.com >/dev/null; then pass "a name resolves"; else fail "no name resolves"; fi
-host_ip="$(curl -fsS -m 10 https://api.ipify.org || true)"
-tunnel_ip="$(as_qbittorrent curl -fsS -m 15 https://api.ipify.org || true)"
-if [[ -n "$tunnel_ip" && "$tunnel_ip" != "$host_ip" ]]; then
-  pass "the Internet sees another address than this host's"
-else
-  fail "exit address '$tunnel_ip' (this host: '$host_ip')"
-fi
+code="$(as_qbittorrent curl -sS -m 15 -o /dev/null -w '%{http_code}' https://www.privateinternetaccess.com/ || true)"
+if [[ "$code" =~ ^[23][0-9][0-9]$ ]]; then pass "the Internet is reachable (HTTP $code)"; else fail "the Internet is not reachable (HTTP '$code')"; fi
 
 if (( failures )); then
   compose logs --tail 80 vpn
