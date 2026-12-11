@@ -43,6 +43,9 @@ services:
       # Port forwarding binds every 10 s and retries within 2-10 s (test
       # builds only), so the tests see it fail and recover quickly.
       PIAVPN_TEST_FAST_PF: "1"
+      # piavpn's own lookups use the fake's DoH in every DNS mode (test
+      # builds only).
+      PIAVPN_TEST_BOOTSTRAP_DOH: 198.51.100.10
     volumes:
       - fakepia:/fakepia:ro
 

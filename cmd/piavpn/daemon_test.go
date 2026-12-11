@@ -256,6 +256,7 @@ func TestHealth(t *testing.T) {
 			old := tunnelStatus
 			t.Cleanup(func() { tunnelStatus = old })
 			tunnelStatus = func() (netcfg.Status, error) { return tt.wg, tt.wgErr }
+			useDNS(t, "")
 
 			var out bytes.Buffer
 			code := run([]string{"health"}, &out, &out)
@@ -264,6 +265,42 @@ func TestHealth(t *testing.T) {
 			}
 			if tt.want != "" && (code != 1 || !strings.Contains(out.String(), tt.want)) {
 				t.Errorf("exit %d, %q; want 1 and %q", code, out.String(), tt.want)
+			}
+		})
+	}
+}
+
+// useDNS makes the DNS canary report problem ("" for none).
+func useDNS(t *testing.T, problem string) {
+	t.Helper()
+	old := dnsProblem
+	t.Cleanup(func() { dnsProblem = old })
+	dnsProblem = func(context.Context) string { return problem }
+}
+
+func TestHealthNeedsDNS(t *testing.T) {
+	fresh := netcfg.Status{HasPeer: true, LastHandshake: time.Now().Add(-time.Minute)}
+	for _, c := range []struct {
+		name   string
+		status supervisor.Status
+		want   string
+	}{
+		{"DNS fails", supervisor.Status{State: supervisor.Connected}, "DNS: DNS answers SERVFAIL"},
+		// The port problem is the more useful one to show.
+		{"port and DNS fail", supervisor.Status{State: supervisor.Connected, PortForwarding: true}, "no forwarded port yet"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useFakes(t, map[string]string{"PIA_REGIONS": "uk"}, "0000000000001000")
+			if err := writeStatus(statusFile, c.status); err != nil {
+				t.Fatal(err)
+			}
+			old := tunnelStatus
+			t.Cleanup(func() { tunnelStatus = old })
+			tunnelStatus = func() (netcfg.Status, error) { return fresh, nil }
+			useDNS(t, "DNS: DNS answers SERVFAIL: the DNS upstream cannot be reached through the tunnel")
+			var out bytes.Buffer
+			if code := run([]string{"health"}, &out, &out); code != 1 || !strings.Contains(out.String(), c.want) {
+				t.Errorf("exit %d, %q; want 1 and %q", code, out.String(), c.want)
 			}
 		})
 	}

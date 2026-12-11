@@ -15,6 +15,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/assets"
 	"github.com/JustAFreud/arch-piavpn/internal/api"
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/dns"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
@@ -42,7 +43,8 @@ type piaTarget struct {
 	tokenURL, listURL string
 	ca                *x509.CertPool // PIA's own CA, for addKey
 	listKey           *rsa.PublicKey
-	publicRoots       *x509.CertPool // nil: the system's roots
+	publicRoots       *x509.CertPool    // nil: the system's roots
+	bootstrapDoH      []config.Upstream // nil: from the DNS settings
 }
 
 var loadTarget = func() (piaTarget, error) {
@@ -79,7 +81,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 	var sup *supervisor.Supervisor // set below, before anything calls allow
 	allow := func(ips []netip.Addr) error { return sup.AllowBootstrap(ips) }
 	resolver := &pia.CachedResolver{
-		Resolver: &pia.DoHResolver{Upstreams: cfg.DNS.BootstrapUpstreams(), Dial: allowing(dial, allow), Roots: target.publicRoots},
+		Resolver: &pia.DoHResolver{Upstreams: bootstrapUpstreams(cfg, target), Dial: allowing(dial, allow), Roots: target.publicRoots},
 		State:    store,
 	}
 	hc := pia.BootstrapHTTP(resolver, dial, target.publicRoots, allow)
@@ -120,19 +122,62 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		Password:   cfg.ControlAPI.Password,
 		Log:        log,
 	}
-	return &gateway{tunnel: sup, control: control, log: log}, nil
+	return &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), log: log}, nil
 }
 
-// gateway runs the tunnel together with its two control interfaces: the
-// control API for qBittorrent and the command socket for the CLI.
-type gateway struct {
-	tunnel  tunnelRunner
-	control *api.Server
-	log     *slog.Logger
+// bootstrapUpstreams are the DoH servers for piavpn's own lookups while the
+// tunnel is down: the DNS provider's, whatever DNS_MODE is.
+func bootstrapUpstreams(cfg *config.Config, target piaTarget) []config.Upstream {
+	if target.bootstrapDoH != nil {
+		return target.bootstrapDoH
+	}
+	return cfg.DNS.BootstrapUpstreams()
 }
+
+// newResolver builds the namespace's DNS forwarder for DNS_MODE. Its
+// sockets carry the DNS mark: past the port-53 redirect, into the tunnel.
+func newResolver(cfg *config.Config, sup *supervisor.Supervisor, roots *x509.CertPool, log *slog.Logger) *dns.Forwarder {
+	dial := dns.DialFunc(pia.MarkedDialer(firewall.MarkDNS))
+	var upstream dns.Upstream
+	switch cfg.DNS.Mode {
+	case config.DNSModeDoH:
+		upstream = &dns.DoH{Upstreams: cfg.DNS.Upstreams, Dial: dial, Roots: roots}
+	case config.DNSModePlain:
+		var servers []netip.Addr
+		for _, u := range cfg.DNS.Upstreams {
+			servers = append(servers, u.Addr)
+		}
+		upstream = &dns.Plain{Servers: func() []netip.Addr { return servers }, Dial: dial}
+	default: // PIA's resolvers, which come with each connection
+		upstream = &dns.Plain{Servers: func() []netip.Addr { return sup.Status().DNS }, Dial: dial}
+	}
+	return &dns.Forwarder{
+		Upstream: upstream,
+		Tunnel: func() dns.Tunnel {
+			st := sup.Status()
+			return dns.Tunnel{Up: st.State == supervisor.Connected, ID: st.PeerIP.String()}
+		},
+		Log: log,
+	}
+}
+
+// gateway runs the tunnel together with the namespace's DNS forwarder and
+// the two control interfaces: the control API for qBittorrent and the
+// command socket for the CLI.
+type gateway struct {
+	tunnel   tunnelRunner
+	control  *api.Server
+	resolver *dns.Forwarder
+	log      *slog.Logger
+}
+
+// dnsAddr is where the namespace's resolver listens: the vpn service sets
+// dns: 127.0.0.1, and the firewall redirects other port-53 traffic here.
+const dnsAddr = "127.0.0.1:53"
 
 func (g *gateway) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	wg.Go(func() { g.resolver.ListenAndServe(ctx, dnsAddr) })
 	wg.Go(func() {
 		api.Serve(ctx, "control API", listenControlAPI, g.control.ControlAPI(), api.ControlAPILimits, g.log)
 	})

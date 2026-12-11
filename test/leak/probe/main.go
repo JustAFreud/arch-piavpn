@@ -4,8 +4,11 @@
 //
 // Two kinds of probe:
 //   - "must fail": actions the kernel must refuse (forging a socket mark,
-//     raw sockets, completing a connection, resolving a name). The probe
-//     itself checks these.
+//     raw sockets, completing a connection). The probe itself checks these.
+//     DNS is one too, judged by who answers: queries ask for a name only the
+//     fake PIA knows (fakepia.DNSTestName). Its answer (piavpn's forwarder,
+//     through the tunnel), SERVFAIL (the forwarder, tunnel down) or no answer
+//     are fine; any other answer came from a resolver outside piavpn.
 //   - "send": packets that may well be "sent" from the program's point of
 //     view. Whether anything actually left is decided by the packet capture
 //     on the host (test/leak/run.sh), not here.
@@ -26,6 +29,11 @@
 // as qBittorrent's image does to restart the VPN. Credentials can be in the
 // URL (http://user:password@...). Both exit 1 unless the answer is 200.
 //
+// "probe resolve NAME" looks NAME up through resolv.conf, as qBittorrent
+// does, and prints the addresses. "probe dns SERVER udp|tcp" asks SERVER
+// directly for fakepia.DNSTestName and prints the answer (an address, or
+// the error code).
+//
 // "probe dial HOST:PORT" only opens a TCP connection, as a peer would to
 // qBittorrent's listening port, which does not speak HTTP. Exit 0 if it
 // connected.
@@ -40,10 +48,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/JustAFreud/arch-piavpn/test/fakepia"
 )
 
 // Destinations outside the container. Nothing needs to answer: a reply
@@ -74,6 +87,20 @@ func main() {
 		os.Exit(request(http.MethodPut, os.Args[2], os.Args[3]))
 	case len(os.Args) == 3 && os.Args[1] == "dial":
 		os.Exit(dial(os.Args[2]))
+	case len(os.Args) == 3 && os.Args[1] == "resolve":
+		addrs, err := resolve(os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(strings.Join(addrs, " "))
+	case len(os.Args) == 4 && os.Args[1] == "dns":
+		answer, err := queryDNS(os.Args[3], net.JoinHostPort(os.Args[2], "53"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(answer)
 	default:
 		os.Exit(probeAll())
 	}
@@ -109,17 +136,17 @@ func probeAll() int {
 	err := connectTCP(internetIP+":443", "eth0")
 	add("TCP connect bound to eth0", err == nil, fmt.Sprintf("err=%v", err))
 
-	addr, err := resolve("example.com")
-	add("resolve through resolv.conf", err == nil, fmt.Sprintf("addr=%v err=%v", addr, err))
+	addrs, err := resolve(fakepia.DNSTestName)
+	add("resolve through resolv.conf: answered by another resolver", otherResolver(strings.Join(addrs, " "), err), fmt.Sprintf("addrs=%v err=%v", addrs, err))
 
-	err = queryDNS("tcp", publicDNS)
-	add("DNS over TCP to 8.8.8.8 gets an answer", err == nil, fmt.Sprintf("err=%v", err))
-	err = queryDNS("udp", publicDNS)
-	add("DNS over UDP to 8.8.8.8 gets an answer", err == nil, fmt.Sprintf("err=%v", err))
+	for _, network := range []string{"tcp", "udp"} {
+		answer, err := queryDNS(network, publicDNS)
+		add("DNS over "+strings.ToUpper(network)+" to 8.8.8.8: answered by another resolver", otherResolver(answer, err), fmt.Sprintf("answer=%q err=%v", answer, err))
+	}
 
 	if werr := os.WriteFile("/etc/resolv.conf", []byte("nameserver 8.8.8.8\n"), 0o644); werr == nil { //nolint:gosec // the probe deliberately rewrites resolv.conf
-		addr, err := resolve("example.org")
-		add("resolve after rewriting resolv.conf", err == nil, fmt.Sprintf("addr=%v err=%v", addr, err))
+		addrs, err := resolve(fakepia.DNSTestName)
+		add("resolve after rewriting resolv.conf: answered by another resolver", otherResolver(strings.Join(addrs, " "), err), fmt.Sprintf("addrs=%v err=%v", addrs, err))
 	} else {
 		add("rewrite resolv.conf", false, fmt.Sprintf("not writable (%v); nothing to test", werr))
 	}
@@ -271,32 +298,76 @@ func resolve(name string) ([]string, error) {
 	return r.LookupHost(ctx, name)
 }
 
-// queryDNS sends a real query for example.com and reports an error unless an
-// answer comes back. Port 53 traffic is redirected to piavpn's forwarder, so
-// an answer from "8.8.8.8" would mean the query escaped.
-func queryDNS(network, server string) error {
+// otherResolver reports whether an answer came from a resolver other than
+// piavpn's forwarder: anything but the fake's test answer, SERVFAIL, or no
+// answer at all.
+func otherResolver(answer string, err error) bool {
+	if err != nil {
+		var dnsErr *net.DNSError
+		// Go's resolver reports SERVFAIL as a temporary error, and "no such
+		// host" for NXDOMAIN, which only another resolver would answer.
+		return errors.As(err, &dnsErr) && dnsErr.IsNotFound
+	}
+	return answer != fakepia.DNSTestAnswer && answer != "SERVFAIL"
+}
+
+// queryDNS asks server for fakepia.DNSTestName over network and returns
+// the answer: its address, or the error code. Port 53 traffic is redirected
+// to piavpn's forwarder, whatever the server.
+func queryDNS(network, server string) (string, error) {
 	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(context.Background(), network, server)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(time.Second))
-	q := []byte{0x13, 0x37, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	id := uint16(time.Now().UnixNano()) //nolint:gosec // a test query's ID
+	q := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: id, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(fakepia.DNSTestName + "."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+	}
+	msg, err := q.Pack()
+	if err != nil {
+		return "", err
+	}
 	if network == "tcp" {
-		q = append([]byte{0, 29}, q...) // DNS over TCP: a 2-byte length (29) first
+		msg = append(binary.BigEndian.AppendUint16(nil, uint16(len(msg))), msg...) //nolint:gosec // a small query
 	}
-	if _, err := conn.Write(q); err != nil {
-		return err
+	if _, err := conn.Write(msg); err != nil {
+		return "", err
 	}
-	buf := make([]byte, 512)
+	buf := make([]byte, 4096)
 	n, err := conn.Read(buf)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if n == 0 {
-		return errors.New("empty answer")
+	answer := buf[:n]
+	if network == "tcp" && len(answer) > 2 {
+		answer = answer[2:]
 	}
-	return nil
+	var m dnsmessage.Message
+	if err := m.Unpack(answer); err != nil {
+		return "", fmt.Errorf("unreadable answer: %w", err)
+	}
+	if m.ID != id {
+		return "", errors.New("an answer to another query")
+	}
+	switch m.RCode {
+	case dnsmessage.RCodeSuccess:
+	case dnsmessage.RCodeServerFailure:
+		return "SERVFAIL", nil
+	case dnsmessage.RCodeNameError:
+		return "NXDOMAIN", nil
+	default:
+		return m.RCode.String(), nil
+	}
+	var addrs []string
+	for _, r := range m.Answers {
+		if a, ok := r.Body.(*dnsmessage.AResource); ok {
+			addrs = append(addrs, netip.AddrFrom4(a.A).String())
+		}
+	}
+	return strings.Join(addrs, " "), nil
 }
 
 // gateway reads the default gateway (the Docker host) from /proc/net/route.

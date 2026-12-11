@@ -5,7 +5,9 @@
 # API, and stops trying for a while when the credentials are wrong. Port
 # forwarding: a port is forwarded through the tunnel, kept across a restart,
 # and replaced when PIA refuses it, expires or collides with a port in use.
-# The control API answers qBittorrent's image as it expects, and its VPN
+# DNS: every query, whatever its server, is answered through the tunnel
+# (DoH, plain, or PIA's resolvers), and gets SERVFAIL while it is down. The
+# control API answers qBittorrent's image as it expects, and its VPN
 # restart and the CLI's commands move to another server.
 #
 # Usage: test/e2e/run.sh [IMAGE]   (default arch-piavpn:test-fakepia, a test
@@ -48,6 +50,27 @@ through_tunnel() {
 }
 
 healthy() { docker exec "$(vpn)" piavpn health 2>&1 && echo healthy; }
+
+# in_vpn ARGS...: run the probe from qBittorrent's place in the gateway's
+# namespace, with its privileges: "in_vpn get URL", "in_vpn put URL BODY",
+# "in_vpn resolve NAME", "in_vpn dns SERVER udp|tcp" (see test/leak/probe).
+in_vpn() {
+  docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
+    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" "$@" 2>/dev/null | tr -d '\n' || true
+}
+
+# The name only the fake's resolvers answer, and its answer
+# (fakepia.DNSTestName): a query that gets it went through the tunnel.
+DNS_NAME=dns-test.fakepia.test
+DNS_ANSWER=192.0.2.53
+
+# dns_via_tunnel PROTO: the fake saw a PROTO (doh, udp) query for DNS_NAME
+# from the tunnel's address, so it came through the tunnel.
+dns_via_tunnel() {
+  local logs
+  logs="$(fakepia_logs)"
+  grep -q "dns: $1 query for $DNS_NAME from $(vpn_status "tunnel ip"):" <<<"$logs"
+}
 
 fakepia_id() { compose ps -q fakepia; }
 pf() { docker exec "$(fakepia_id)" fakepia pf "$@" >/dev/null; } # change the fake's port forwarding
@@ -118,6 +141,34 @@ fi
 # and with pipefail the writer's SIGPIPE would fail the pipeline.
 logs="$(compose logs vpn 2>&1)"
 if grep -q "restarting the core" <<<"$logs"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
+stack_cleanup
+
+echo "==> DNS"
+start
+expect "a name resolves through resolv.conf, as qBittorrent resolves names" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
+if dns_via_tunnel doh; then pass "over DoH, through the tunnel"; else fail "the fake saw no DoH query from the tunnel"; fi
+expect "a query to 8.8.8.8 over UDP is answered by piavpn" "$(in_vpn dns 8.8.8.8 udp)" "$DNS_ANSWER"
+expect "and over TCP" "$(in_vpn dns 8.8.8.8 tcp)" "$DNS_ANSWER"
+docker exec "$(vpn)" piavpn stop >/dev/null
+if wait_status STOPPED 30; then
+  expect "while the tunnel is down: SERVFAIL, at once" "$(in_vpn dns 8.8.8.8 udp)" SERVFAIL
+fi
+docker exec "$(vpn)" piavpn start >/dev/null
+if wait_port "" 120 >/dev/null; then
+  expect "health checks DNS too" "$(healthy)" healthy
+fi
+stack_cleanup
+
+echo "==> DNS: plain DNS through the tunnel"
+start DNS_MODE=plain DNS_UPSTREAMS=198.51.100.10
+expect "a name resolves" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
+if dns_via_tunnel udp; then pass "over UDP, through the tunnel"; else fail "the fake saw no plain query from the tunnel"; fi
+stack_cleanup
+
+echo "==> DNS: PIA's resolvers"
+start DNS_MODE=pia
+expect "a name resolves through the resolver addKey named" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
+if dns_via_tunnel udp; then pass "over UDP, through the tunnel"; else fail "the fake saw no plain query from the tunnel"; fi
 stack_cleanup
 
 echo "==> port forwarding"
@@ -199,35 +250,29 @@ stack_cleanup
 echo "==> control API and CLI"
 start
 API=http://127.0.0.1:8000/v1
-# api get URL | api put URL BODY: a request from qBittorrent's place in the
-# gateway's namespace, with its privileges, as its image makes them.
-api() {
-  docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" "$@" 2>/dev/null | tr -d '\n' || true
-}
 if first="$(wait_port "")"; then
   server="$(vpn_status server)"
-  expect "the forwarded port, as qBittorrent's image reads it" "$(api get "$API/portforward")" "{\"port\":$first}"
-  expect "the same on the older route" "$(api get "$API/openvpn/portforwarded")" "{\"port\":$first}"
-  expect "the VPN status" "$(api get "$API/vpn/status")" '{"status":"running"}'
-  expect "the public IP route names the region" "$(api get "$API/publicip/ip")" '{"city":"","country":"","public_ip":"","region":"uk"}'
+  expect "the forwarded port, as qBittorrent's image reads it" "$(in_vpn get "$API/portforward")" "{\"port\":$first}"
+  expect "the same on the older route" "$(in_vpn get "$API/openvpn/portforwarded")" "{\"port\":$first}"
+  expect "the VPN status" "$(in_vpn get "$API/vpn/status")" '{"status":"running"}'
+  expect "the public IP route names the region" "$(in_vpn get "$API/publicip/ip")" '{"city":"","country":"","public_ip":"","region":"uk"}'
   vpn_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)")"
   expect "the control API is closed to the LAN" "$(curl -s -m 3 "http://$vpn_ip:8000/v1/portforward" || true)" ""
   expect "and to the tunnel" "$(from_fakepia "http://$(vpn_status "tunnel ip"):8000/v1/portforward")" ""
-  expect "a bad request changes nothing" "$(api put "$API/vpn/status" '{"status":"paused"}')$(vpn_status state)" \
+  expect "a bad request changes nothing" "$(in_vpn put "$API/vpn/status" '{"status":"paused"}')$(vpn_status state)" \
     '{"error":"status must be \"running\" or \"stopped\""}CONNECTED'
 
   # qBittorrent's image restarts the VPN this way when no usable port comes.
-  api put "$API/vpn/status" $'{\n  "status": "stopped"\n}' >/dev/null
+  in_vpn put "$API/vpn/status" $'{\n  "status": "stopped"\n}' >/dev/null
   if wait_status STOPPED 30; then pass "PUT stopped takes the tunnel down"; else fail "PUT stopped: not STOPPED"; fi
-  expect "the status reads stopped" "$(api get "$API/vpn/status")" '{"status":"stopped"}'
-  expect "no port while stopped" "$(api get "$API/portforward")" '{"port":0}'
+  expect "the status reads stopped" "$(in_vpn get "$API/vpn/status")" '{"status":"stopped"}'
+  expect "no port while stopped" "$(in_vpn get "$API/portforward")" '{"port":0}'
   if docker exec "$(vpn)" piavpn health >/dev/null 2>&1; then fail "healthy while stopped"; else pass "unhealthy while stopped"; fi
-  api put "$API/vpn/status" '{"status": "running"}' >/dev/null
+  in_vpn put "$API/vpn/status" '{"status": "running"}' >/dev/null
   if second="$(wait_port "$first" 90)"; then
     pass "PUT running connects again, with a new port ($first -> $second)"
     if [[ "$(vpn_status server)" != "$server" ]]; then pass "on another server"; else fail "on the same server ($server)"; fi
-    expect "qBittorrent's image reads the new port" "$(api get "$API/portforward")" "{\"port\":$second}"
+    expect "qBittorrent's image reads the new port" "$(in_vpn get "$API/portforward")" "{\"port\":$second}"
   fi
   if grep -q "control API: stop requested" <<<"$(compose logs vpn 2>&1)"; then pass "who asked is logged"; else fail "the API's request is not logged"; fi
 

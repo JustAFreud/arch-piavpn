@@ -1,0 +1,252 @@
+package dns
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/net/netutil"
+)
+
+const (
+	queryTimeout = 4 * time.Second // glibc gives each try 5 s
+	maxInFlight  = 256             // UDP queries answered at once
+	maxTCPConns  = 32
+	tcpIdle      = 10 * time.Second // a TCP client's time to send its next query
+)
+
+// Tunnel is what the forwarder needs to know of the tunnel.
+type Tunnel struct {
+	Up bool
+	// ID changes with each connection (the tunnel's address): kept upstream
+	// connections went through the previous one and are dropped.
+	ID string
+}
+
+// Forwarder answers the namespace's DNS queries by sending them through the
+// tunnel to Upstream. While the tunnel is down it answers SERVFAIL at once:
+// it never falls back to a resolver outside the tunnel.
+type Forwarder struct {
+	Upstream Upstream
+	Tunnel   func() Tunnel
+	Log      *slog.Logger
+	Now      func() time.Time // nil means time.Now
+
+	cache cache
+
+	mu       sync.Mutex
+	tunnelID string
+	lastLog  time.Time // of the last upstream failure logged
+	failures int       // since then
+}
+
+// Answer returns the reply to one query, or nil when the query must be
+// dropped. Over UDP (tcp false) a reply larger than the client takes is
+// truncated, so the client asks again over TCP.
+func (f *Forwarder) Answer(ctx context.Context, msg []byte, tcp bool) []byte {
+	q, rcode, ok := parseQuery(msg)
+	if !ok {
+		return nil
+	}
+	if rcode != dnsmessage.RCodeSuccess {
+		return q.refusal(rcode)
+	}
+	if !f.tunnelUp() {
+		return q.refusal(dnsmessage.RCodeServerFailure)
+	}
+	limit := q.udpSize
+	if tcp {
+		limit = maxMessage
+	}
+	key := q.cacheKey()
+	if m, ok := f.cache.get(key, f.now()); ok {
+		return q.reply(m, limit)
+	}
+	m, err := f.ask(ctx, q)
+	if err != nil {
+		f.logFailure(err)
+		return q.refusal(dnsmessage.RCodeServerFailure)
+	}
+	f.cache.put(key, m, f.now())
+	return q.reply(m, limit)
+}
+
+// ask sends q upstream and checks the answer.
+func (f *Forwarder) ask(ctx context.Context, q query) (dnsmessage.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	id := randomID()
+	out, err := q.upstreamQuery(id)
+	if err != nil {
+		return dnsmessage.Message{}, err
+	}
+	raw, err := f.Upstream.Exchange(ctx, out)
+	if err != nil {
+		return dnsmessage.Message{}, err
+	}
+	return checkAnswer(raw, id, q.question)
+}
+
+// tunnelUp reports whether the tunnel is up, and drops kept upstream
+// connections when it is a new one.
+func (f *Forwarder) tunnelUp() bool {
+	t := f.Tunnel()
+	f.mu.Lock()
+	changed := t.ID != f.tunnelID
+	f.tunnelID = t.ID
+	f.mu.Unlock()
+	if changed {
+		f.Upstream.Reset()
+	}
+	return t.Up
+}
+
+// logFailure logs upstream failures at most once a minute: a broken
+// upstream must not flood the log. Query names are never logged.
+func (f *Forwarder) logFailure(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failures++
+	if now := f.now(); now.Sub(f.lastLog) >= time.Minute {
+		f.Log.Warn("DNS: the upstream did not answer; queries get SERVFAIL", "error", err, "failures", f.failures)
+		f.lastLog, f.failures = now, 0
+	}
+}
+
+func (f *Forwarder) now() time.Time {
+	if f.Now != nil {
+		return f.Now()
+	}
+	return time.Now()
+}
+
+// randomID is a query ID nobody can guess, so a forged answer is unlikely
+// to match.
+func randomID() uint16 {
+	var b [2]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
+	return binary.BigEndian.Uint16(b[:])
+}
+
+// ServeUDP answers queries on conn until ctx ends.
+func (f *Forwarder) ServeUDP(ctx context.Context, conn net.PacketConn) error {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	slots := make(chan struct{}, maxInFlight)
+	buf := make([]byte, maxMessage)
+	for {
+		n, addr, err := conn.ReadFrom(buf)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		msg := append([]byte(nil), buf[:n]...)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots }()
+			if reply := f.Answer(ctx, msg, false); reply != nil {
+				_, _ = conn.WriteTo(reply, addr)
+			}
+		}()
+	}
+}
+
+// ServeTCP answers queries on connections from l until ctx ends.
+func (f *Forwarder) ServeTCP(ctx context.Context, l net.Listener) error {
+	l = netutil.LimitListener(l, maxTCPConns)
+	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
+	defer stop()
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			return err
+		}
+		go f.serveConn(ctx, conn)
+	}
+}
+
+// serveConn answers one TCP client's queries, in order, until it is idle
+// for tcpIdle.
+func (f *Forwarder) serveConn(ctx context.Context, conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	for {
+		_ = conn.SetDeadline(time.Now().Add(tcpIdle))
+		msg, err := readFramed(conn)
+		if err != nil {
+			return
+		}
+		reply := f.Answer(ctx, msg, true)
+		if reply == nil {
+			return
+		}
+		_ = conn.SetDeadline(time.Now().Add(tcpIdle))
+		if err := writeFramed(conn, reply); err != nil {
+			return
+		}
+	}
+}
+
+// relistenDelay is the wait before trying again to listen.
+var relistenDelay = 30 * time.Second
+
+// ListenAndServe answers on addr (UDP and TCP) until ctx ends. If it cannot
+// listen (something else has the port), it says so and tries again: DNS is
+// needed, but the tunnel and the kill switch do not depend on it.
+func (f *Forwarder) ListenAndServe(ctx context.Context, addr string) {
+	for ctx.Err() == nil {
+		err := f.listenAndServe(ctx, addr)
+		if ctx.Err() != nil {
+			return
+		}
+		f.Log.Error("DNS forwarder: cannot listen; retrying", "addr", addr, "err", err, "retry_in", relistenDelay)
+		select {
+		case <-ctx.Done():
+		case <-time.After(relistenDelay):
+		}
+	}
+}
+
+func (f *Forwarder) listenAndServe(ctx context.Context, addr string) error {
+	var lc net.ListenConfig
+	pc, err := lc.ListenPacket(ctx, "udp4", addr)
+	if err != nil {
+		return err
+	}
+	l, err := lc.Listen(ctx, "tcp4", addr)
+	if err != nil {
+		_ = pc.Close()
+		return err
+	}
+	f.Log.Info("DNS forwarder listening", "addr", addr)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 2)
+	go func() { errs <- f.ServeUDP(ctx, pc) }()
+	go func() { errs <- f.ServeTCP(ctx, l) }()
+	err = <-errs // the first to stop stops the other
+	cancel()
+	if err2 := <-errs; err == nil {
+		err = err2
+	}
+	if err == nil && ctx.Err() == nil {
+		err = errors.New("stopped serving")
+	}
+	return err
+}

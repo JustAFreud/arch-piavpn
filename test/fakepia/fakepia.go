@@ -86,7 +86,7 @@ type PIA struct {
 	ServerList    []byte
 	rotation      [][]byte // with RotateServers: the lists served in turn
 	fetches       int
-	Records       map[string][]string // DoH answers: name -> IPv4 addresses
+	Records       map[string][]string // DNS answers (DoH and plain): name -> IPv4 addresses
 	Tokens        []string            // tokens issued
 	RegisteredKey []string            // public keys sent to addKey, with the token used
 
@@ -169,8 +169,22 @@ func Build(o Options) (*PIA, error) {
 	for _, name := range webNames {
 		p.Records[name] = []string{o.WebIP}
 	}
+	p.Records[DNSTestName] = []string{DNSTestAnswer}
 	return p, nil
 }
+
+// DNSTestName is a name only the fake's resolvers answer, with
+// DNSTestAnswer (a documentation address). A test that gets this answer
+// knows its query went to the fake: through piavpn's forwarder and the
+// tunnel, since no other resolver knows it.
+const (
+	DNSTestName   = "dns-test.fakepia.test"
+	DNSTestAnswer = "192.0.2.53"
+)
+
+// TunnelResolver is the fake's own resolver inside its tunnel, given to
+// clients as PIA gives its resolvers (addKey's dns_servers).
+const TunnelResolver = "10.13.128.1"
 
 // WebHandler serves the token, the server list and DoH.
 func (p *PIA) WebHandler() http.Handler {
@@ -437,46 +451,61 @@ func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status": "OK", "server_key": serverKey, "server_port": 1337,
 		"server_vip": "10.13.128.1", "peer_ip": peerIP, "peer_pubkey": pub,
-		"dns_servers": []string{"10.0.0.243", "10.0.0.242"},
+		"dns_servers": []string{TunnelResolver},
 	})
 }
 
-// doh answers A queries from Records.
+// doh answers A queries from Records, over DNS-over-HTTPS.
 func (p *PIA) doh(w http.ResponseWriter, r *http.Request) {
 	if r.ProtoMajor < 2 { // as Quad9 does
 		w.WriteHeader(http.StatusHTTPVersionNotSupported)
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
-	var parser dnsmessage.Parser
-	h, err := parser.Start(body)
+	answer, err := p.AnswerDNS(body, "doh", r.RemoteAddr)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	w.Header().Set("Content-Type", "application/dns-message")
+	_, _ = w.Write(answer)
+}
+
+// AnswerDNS answers a DNS query from Records: their A records, or "no such
+// name". Each query is logged with how it came (proto) and from whom, so
+// tests can tell whether it came through the tunnel.
+func (p *PIA) AnswerDNS(query []byte, proto, from string) ([]byte, error) {
+	var parser dnsmessage.Parser
+	h, err := parser.Start(query)
+	if err != nil {
+		return nil, err
 	}
 	q, err := parser.Question()
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
+		return nil, err
 	}
+	name := strings.TrimSuffix(q.Name.String(), ".")
 	p.Lock()
-	ips := p.Records[strings.TrimSuffix(q.Name.String(), ".")]
+	ips := p.Records[strings.ToLower(name)]
 	p.Unlock()
+	if p.Logf != nil {
+		p.Logf("dns: %s query for %s from %s", proto, name, from)
+	}
 	rcode := dnsmessage.RCodeSuccess
 	if ips == nil {
 		rcode = dnsmessage.RCodeNameError
 	}
-	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RCode: rcode})
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true, RCode: rcode})
 	_ = b.StartQuestions()
 	_ = b.Question(q)
 	_ = b.StartAnswers()
-	for _, s := range ips {
-		a := netip.MustParseAddr(s).As4()
-		_ = b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: a})
+	if q.Type == dnsmessage.TypeA {
+		for _, s := range ips {
+			a := netip.MustParseAddr(s).As4()
+			_ = b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: a})
+		}
 	}
-	msg, _ := b.Finish()
-	w.Header().Set("Content-Type", "application/dns-message")
-	_, _ = w.Write(msg)
+	return b.Finish()
 }
 
 func (p *PIA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
