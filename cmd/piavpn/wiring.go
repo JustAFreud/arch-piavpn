@@ -124,6 +124,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		Log:        log,
 	}
 	g := &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), log: log}
+	sup.WatchDNS(g.resolver.FailingFor) // DNS failing through a server is a reason to leave it
 	if cfg.QBit.Push {
 		g.pusher = newPusher(cfg, sup, log)
 	}

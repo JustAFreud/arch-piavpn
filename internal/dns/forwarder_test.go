@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -379,6 +380,57 @@ func TestUpstreamFailuresAreLoggedOnceAMinute(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "secret-name") {
 		t.Error("a query name was logged")
+	}
+}
+
+func TestFailingFor(t *testing.T) {
+	u := newUpstream()
+	broken := true
+	u.answer = func(q []byte) ([]byte, error) {
+		if broken {
+			return nil, errors.New("timeout")
+		}
+		return u.resolve(q), nil
+	}
+	c := newClock()
+	f, _ := newForwarder(u, c)
+	id := uint16(0)
+	ask := func(advance time.Duration) {
+		c.advance(advance)
+		id++ // a new name each time: no cached answer
+		f.Answer(context.Background(), buildQuery(t, queryOptions{id: id, name: fmt.Sprintf("n%d.example.com.", id)}), false)
+	}
+	if d := f.FailingFor(); d != 0 {
+		t.Errorf("before any query: %v", d)
+	}
+	ask(0)
+	ask(2 * time.Minute)
+	if d := f.FailingFor(); d != 2*time.Minute {
+		t.Errorf("failing for %v, want 2m", d)
+	}
+	c.advance(time.Hour) // nobody asks: no new evidence
+	if d := f.FailingFor(); d != 2*time.Minute {
+		t.Errorf("without queries: %v, want still 2m", d)
+	}
+	broken = false
+	ask(0)
+	if d := f.FailingFor(); d != 0 {
+		t.Errorf("after an answer: %v", d)
+	}
+	broken = true
+	ask(0)
+	ask(time.Minute)
+	f.Tunnel = upTunnel("10.13.1.3")
+	if d := f.FailingFor(); d != 0 {
+		t.Errorf("a new tunnel before any query: %v, want 0 (the old tunnel's record)", d)
+	}
+	ask(0)
+	if d := f.FailingFor(); d != 0 {
+		t.Errorf("a new tunnel's first failure: %v, want 0", d)
+	}
+	f.Tunnel = func() Tunnel { return Tunnel{} }
+	if d := f.FailingFor(); d != 0 {
+		t.Errorf("tunnel down: %v, want 0", d)
 	}
 }
 

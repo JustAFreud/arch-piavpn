@@ -150,9 +150,12 @@ type Supervisor struct {
 	pia      PIA
 	pf       PortForwarder // nil: port forwarding is off
 	log      *slog.Logger
-	onStatus func(Status)
-	after    func(time.Duration) <-chan time.Time
-	now      func() time.Time
+	// dnsFailing reports how long DNS through the tunnel has failed (nil:
+	// not watched); see WatchDNS.
+	dnsFailing func() time.Duration
+	onStatus   func(Status)
+	after      func(time.Duration) <-chan time.Time
+	now        func() time.Time
 
 	req    requests
 	failed int // consecutive rounds in which every region failed
@@ -162,6 +165,7 @@ type Supervisor struct {
 	// on, or the one a requested reconnect left.
 	avoid       string
 	requestedAt time.Time              // when the last requested connection may start
+	recoveredAt time.Time              // the last move away from a failing server (see recover)
 	authRetryAt time.Time              // after refused credentials, no attempt before this
 	authErr     error                  // the refusal, shown again while waiting
 	status      Status                 // owned by Run
@@ -169,6 +173,11 @@ type Supervisor struct {
 	specMu      sync.Mutex
 	spec        firewall.Spec
 }
+
+// WatchDNS makes DNS failures count among the reasons to move to another
+// server (see recover). failing reports how long DNS through the tunnel has
+// failed (dns.Forwarder.FailingFor). Call it before Run.
+func (s *Supervisor) WatchDNS(failing func() time.Duration) { s.dnsFailing = failing }
 
 // New returns a supervisor; base is the firewall spec from the
 // configuration (inbound ports), which every applied spec builds on. pf is
@@ -540,7 +549,52 @@ func (s *Supervisor) monitor(ctx context.Context) {
 	}
 	if s.status.State == Connected {
 		s.forwardPort(ctx)
+		s.recover()
 	}
+}
+
+// Recovery: Docker only reports an unhealthy container, it does not fix it,
+// so piavpn itself moves to another server when the forwarded port or DNS
+// keeps failing on this one.
+const (
+	portGrace  = 10 * time.Minute // a new connection's time to get a port
+	StaleBind  = 20 * time.Minute // a bound port not renewed for longer is failing (binds are every 15 min)
+	dnsGrace   = 5 * time.Minute  // DNS failing this long
+	recoverGap = 30 * time.Minute // between such moves, in case the fault is not the server's
+)
+
+// recover reconnects to another server if the connection is failing (see
+// failing), at most once per recoverGap.
+func (s *Supervisor) recover() {
+	reason := s.failing()
+	if reason == "" || (!s.recoveredAt.IsZero() && s.now().Sub(s.recoveredAt) < recoverGap) {
+		return
+	}
+	s.log.Warn(reason+"; reconnecting to another server", "region", s.status.Region, "server", s.status.Server)
+	s.recoveredAt = s.now()
+	s.leave()
+	s.set(Reconnecting, errors.New(reason))
+}
+
+// failing says what is wrong with a connected tunnel that another server
+// may fix, or "".
+func (s *Supervisor) failing() string {
+	now := s.now()
+	if s.pf != nil {
+		p := s.status.Port
+		switch {
+		case (p == nil || p.Port == 0) && now.Sub(s.status.Since) > portGrace:
+			return fmt.Sprintf("no forwarded port after %s", portGrace)
+		case p != nil && p.Port != 0 && now.Sub(p.BoundAt) > StaleBind:
+			return fmt.Sprintf("forwarded port %d not renewed for %s", p.Port, StaleBind)
+		}
+	}
+	if s.dnsFailing != nil {
+		if d := s.dnsFailing(); d >= dnsGrace {
+			return fmt.Sprintf("DNS through this server has failed for %s", d.Round(time.Second))
+		}
+	}
+	return ""
 }
 
 // forwardPort lets the port forwarder do what is due, then opens its port
