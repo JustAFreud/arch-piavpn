@@ -281,7 +281,12 @@ because Docker's DNS rules live in the same namespace.
   - default drop, and IPv6 dropped;
   - allowed: loopback, the tunnel interface, marked WireGuard packets to the endpoint, marked
     bootstrap calls to PIA's addresses, and replies on marked WebUI connections;
-  - everything else is counted (`blocked_egress`) and dropped.
+  - everything else is counted (`blocked_egress`) and dropped. For TCP and UDP, the kernel
+    also records the destination (address, protocol and port) in the dynamic set
+    `blocked_dst`, with a packet count, for an hour, at most 64 at a time. `piavpn status`
+    shows both, so something in the namespace trying to leak is visible. Drift checks ignore
+    the set's contents, which the kernel changes. Both start from zero whenever piavpn reloads
+    the table: on each connection, when the forwarded port opens, and after a repair.
 - **input:**
   - default drop;
   - allowed: established connections, the inbound ports on eth0, and the forwarded port on the

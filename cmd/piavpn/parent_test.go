@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/firewall"
+	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
@@ -117,10 +119,21 @@ func TestParentKeepsTryingToStartTheCore(t *testing.T) {
 	}
 }
 
+// useStatusReaders replaces the readers of wg0 and the firewall that
+// "piavpn status" uses.
+func useStatusReaders(t *testing.T, wg netcfg.Status, wgErr error, b firewall.Blocked, bErr error) {
+	oldWG, oldBlocked := tunnelStatus, blockedEgress
+	t.Cleanup(func() { tunnelStatus, blockedEgress = oldWG, oldBlocked })
+	tunnelStatus = func() (netcfg.Status, error) { return wg, wgErr }
+	blockedEgress = func(context.Context) (firewall.Blocked, error) { return b, bErr }
+}
+
 func TestStatusCommand(t *testing.T) {
 	old := statusFile
 	t.Cleanup(func() { statusFile = old })
 	statusFile = filepath.Join(t.TempDir(), "status.json")
+	// Outside the gateway's namespace: neither wg0 nor the firewall.
+	useStatusReaders(t, netcfg.Status{}, errors.New("no wg0"), firewall.Blocked{}, errors.New("no table"))
 
 	var out bytes.Buffer
 	if code := run([]string{"status"}, &out, &out); code != 1 || !strings.Contains(out.String(), "no status yet") {
@@ -140,7 +153,8 @@ func TestStatusCommand(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "last error") || strings.Contains(out.String(), "invalid") || strings.Contains(out.String(), "port") {
+	if strings.Contains(out.String(), "last error") || strings.Contains(out.String(), "invalid") || strings.Contains(out.String(), "port") ||
+		strings.Contains(out.String(), "handshake") || strings.Contains(out.String(), "blocked") {
 		t.Errorf("empty fields printed:\n%s", out.String())
 	}
 
@@ -170,5 +184,39 @@ func TestEarlyLoggerFollowsLogFormat(t *testing.T) {
 	earlyLogger(&out).Info("hello")
 	if !strings.Contains(out.String(), "msg=hello") {
 		t.Errorf("LOG_FORMAT=text gave %q", out.String())
+	}
+}
+
+func TestStatusShowsHandshakeAndBlocked(t *testing.T) {
+	old := statusFile
+	t.Cleanup(func() { statusFile = old })
+	statusFile = filepath.Join(t.TempDir(), "status.json")
+	if err := writeStatus(statusFile, supervisor.Status{State: supervisor.Connected, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var to []firewall.Destination
+	for i := range 7 {
+		to = append(to, firewall.Destination{Addr: netip.MustParseAddr("192.168.1.1"), Proto: "udp", Port: uint16(1900 + i), Packets: uint64(9 - i)})
+	}
+	useStatusReaders(t, netcfg.Status{HasPeer: true, LastHandshake: time.Now().Add(-40 * time.Second)}, nil,
+		firewall.Blocked{Packets: 42, To: to}, nil)
+	var out bytes.Buffer
+	if code := run([]string{"status"}, &out, &out); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	for _, want := range []string{"handshake:  40s ago", "blocked:    42 outgoing packets dropped", "192.168.1.1 udp/1900: 9", "and 2 more destinations"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "udp/1905") {
+		t.Errorf("more than %d destinations listed:\n%s", statusDestinations, out.String())
+	}
+
+	useStatusReaders(t, netcfg.Status{HasPeer: true}, nil, firewall.Blocked{}, nil)
+	out.Reset()
+	run([]string{"status"}, &out, &out)
+	if !strings.Contains(out.String(), "handshake:  never") || !strings.Contains(out.String(), "blocked:    0 outgoing") {
+		t.Errorf("no handshake yet, nothing blocked:\n%s", out.String())
 	}
 }
