@@ -25,15 +25,14 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 ```sh
 git clone https://github.com/JustAFreud/arch-piavpn.git && cd arch-piavpn
 cp .env.example .env              # then edit: PIA_REGIONS, PUID/PGID, QBT_CONFIG_DIR, DOWNLOADS_DIR
-make image                        # builds arch-piavpn:dev (Docker only; no Go needed)
-echo VPN_IMAGE=arch-piavpn:dev >> .env
 make secrets                      # asks for the PIA username and password
 docker compose run --rm vpn piavpn check
 docker compose up -d
 docker compose exec vpn piavpn status
 ```
 
-- `make image` builds the image locally. Published images come with the first release.
+- The image is `ghcr.io/justafreud/arch-piavpn`, signed by this repository's release workflow;
+  see "Verifying the image" to check it before you run it.
 - `docker compose run --rm vpn piavpn check` reports every configuration problem at once, with
   its fix.
 - `docker compose up -d` starts the vpn container. qBittorrent starts once it is healthy: the
@@ -138,9 +137,15 @@ Note the image in use first, to roll back to: `docker compose images vpn`.
 
 ```sh
 git pull                          # the compose file and documentation
-make image                        # a new arch-piavpn:dev (for published images: docker compose pull)
+docker compose pull               # the newest images
 docker compose up -d              # recreates what changed, qBittorrent with the vpn container
 ```
+
+- Images are tagged `latest`, by date (`20261211`, or `20261211.2` for a second release that
+  day) and by commit (`sha-…`). A date tag never moves to another image. To upgrade only when
+  you choose, set `VPN_IMAGE=ghcr.io/justafreud/arch-piavpn:20261211` (say) in `.env`.
+- Releases follow every change to the image's code, and Arch Linux's weekly base image update
+  (security updates included).
 
 - piavpn returns to the same server and forwarded port after an upgrade: they are kept in the
   `state` volume.
@@ -150,12 +155,33 @@ docker compose up -d              # recreates what changed, qBittorrent with the
   `docker compose up -d --force-recreate vpn`, or Watchtower, which updates one container at a
   time. Both services carry the label that tells Watchtower to skip them. If it happens, see
   `docs/troubleshooting.md` ("qBittorrent has no network").
-- To keep a known-good image before building a new one: `docker tag arch-piavpn:dev
-  arch-piavpn:previous`.
-
-**Rolling back:** set `VPN_IMAGE` in `.env` to the earlier image (a tag, or `name@sha256:...`),
+**Rolling back:** set `VPN_IMAGE` in `.env` to the earlier date tag (or `name@sha256:...`),
 then `docker compose up -d`. An older piavpn ignores a state file it does not understand and
 fetches everything in it again. The forwarded port may change once.
+
+## Verifying the image
+
+Each release is signed by this repository's release workflow on `main`, without a long-lived
+key: the signing certificate names the workflow, and the signature is recorded in the public
+Rekor transparency log. The image also carries an SBOM (every package and Go module in it)
+and a build provenance attestation, which the signature covers. With cosign 3 or later:
+
+```sh
+scripts/verify-release.sh ghcr.io/justafreud/arch-piavpn:latest
+```
+
+or by hand:
+
+```sh
+cosign verify ghcr.io/justafreud/arch-piavpn:latest \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/JustAFreud/arch-piavpn/\.github/workflows/release\.yml@refs/heads/main$'
+docker buildx imagetools inspect ghcr.io/justafreud/arch-piavpn:latest --format '{{json .SBOM}}'
+```
+
+**Building it yourself** instead: `make image` builds `arch-piavpn:dev` (Docker only, no Go
+needed); add `VPN_IMAGE=arch-piavpn:dev` to `.env`. To keep a known-good build before making a
+new one: `docker tag arch-piavpn:dev arch-piavpn:previous`.
 
 ## Documentation
 

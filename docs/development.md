@@ -196,6 +196,24 @@ It is also what makes a rollback safe: an older piavpn ignores a newer file.
    free text, a parameter to `FuzzLoad` with an invariant in `checkInvariants`.
 5. Document it in the README configuration table.
 
+## Releases
+
+`.github/workflows/release.yml` publishes `ghcr.io/justafreud/arch-piavpn`. It runs from `main`
+when something that goes into the image changes, or by hand (Actions, release, Run workflow).
+How it works and why: `docs/decisions/0010-release-pipeline.md`.
+
+- **Nothing to do for a release:** merging the change is the release. The run's summary lists
+  the tags and the digest.
+- **When a release fails,** `latest` stays where it was. The failed step names the gate:
+  - the base signature;
+  - the release-build check;
+  - Trivy: a fixable HIGH or CRITICAL vulnerability, fixed by a newer base image (merge
+    Renovate's update, or bump `BASE_IMAGE`);
+  - the signature or attestation check.
+- **The image's tools:** BuildKit and its SBOM scanner are pinned by digest in `tools.env`
+  (`BUILDKIT_IMAGE`, `SYFT_SCANNER_IMAGE`), and Renovate updates them.
+- **Check a published image** with `scripts/verify-release.sh IMAGE`, as users do.
+
 ## Security changes and the threat model
 
 A change that adds a risk, or a protection, updates the table in `docs/security.md` and links
