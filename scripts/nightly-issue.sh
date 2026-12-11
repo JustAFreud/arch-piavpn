@@ -34,7 +34,10 @@ case "$action" in
     text="$(tail -c 60000 "$file")"
     # The finding's fingerprint, so an unchanged finding is not posted again.
     mark="<!-- nightly-finding $(printf '%s' "$text" | sha256sum | cut -c1-16) -->"
+    # A fence longer than any run of backticks in the text, so the text
+    # cannot close it and be rendered (links, mentions).
     fence='```'
+    while [[ "$text" == *"$fence"* ]]; do fence+='`'; done
     body="$(printf '%s\n%s\n\n%s\n%s\n%s\n\nRun: %s\n' "$mark" "${4:-}" "$fence" "$text" "$fence" "$run")"
     number="$(existing)"
     if [[ -z "$number" ]]; then
