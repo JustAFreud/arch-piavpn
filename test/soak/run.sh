@@ -89,7 +89,7 @@ fault_network_down() { # nothing reaches the container
   sleep "$1"
   sudo tc qdisc del dev "$(host_veth)" root
 }
-fault_token_api_down() {
+fault_token_api_down() { # bites only when piavpn needs a new token: it keeps a valid one
   fakepia token-status 502
   in_core "piavpn reconnect" >/dev/null || true
   sleep "$1"

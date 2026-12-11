@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "token": {
+    "value": "fake-token-for-the-fixture",
+    "fetched": "2026-12-01T10:00:00Z",
+    "account": "fake-account-hash"
+  },
+  "lease": {
+    "region": "ca_vancouver",
+    "server": "vancouver420",
+    "server_ip": "10.13.0.1",
+    "port": 47317,
+    "obtained": "2026-12-01T10:00:05Z",
+    "expires": "2027-01-30T10:00:05Z",
+    "payload": "fake-payload-for-the-fixture",
+    "signature": "fake-signature-for-the-fixture"
+  },
+  "resolved": {
+    "www.privateinternetaccess.com": {
+      "Addrs": ["203.0.113.7"],
+      "At": "2026-12-01T09:59:58Z"
+    }
+  }
+}

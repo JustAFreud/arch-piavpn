@@ -151,3 +151,29 @@ func TestClearingTheLease(t *testing.T) {
 		t.Errorf("the cleared lease is still in the file:\n%s", data)
 	}
 }
+
+// TestReadsVersion1Files reads a file as version 1 wrote it. An upgrade
+// keeps the token, the forwarded port and the server, so this must keep
+// passing until Version changes; a change to the format without one fails
+// here. (A new Version adds its own fixture; older ones then load as empty.)
+func TestReadsVersion1Files(t *testing.T) {
+	st, err := (&Store{Path: "testdata/state-v1.json"}).Load() // Load only reads
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Version != 1 {
+		if st.Lease.IsSet() || st.Token.Value.IsSet() {
+			t.Errorf("a version 1 file loaded as version %d", Version)
+		}
+		return
+	}
+	l, tok, r := st.Lease, st.Token, st.Resolved["www.privateinternetaccess.com"]
+	got := fmt.Sprintf("%s %s %s %d %s %s %s | %s %s | %v",
+		l.Region, l.Server, l.ServerIP, l.Port, l.Expires.UTC().Format(time.RFC3339), l.Payload.Value(), l.Signature.Value(),
+		tok.Value.Value(), tok.Account, r.Addrs)
+	want := "ca_vancouver vancouver420 10.13.0.1 47317 2027-01-30T10:00:05Z fake-payload-for-the-fixture fake-signature-for-the-fixture" +
+		" | fake-token-for-the-fixture fake-account-hash | [203.0.113.7]"
+	if got != want {
+		t.Errorf("read\n%s\nwant\n%s", got, want)
+	}
+}

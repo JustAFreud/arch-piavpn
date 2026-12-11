@@ -89,6 +89,7 @@ Run `make help` for the full list. The most used ones:
 | `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
 | `make live` | checks against PIA's real servers, without credentials: the server list's signature and the pinned CA |
+| `make upgrade` | upgrade and rollback as the README describes them: the published release's code (built as a test build), then this code, then the release again, on one state volume. The server and forwarded port must carry over. CI runs it with the end-to-end tests |
 | `make soak SOAK_DURATION=1h` | faults at random, one after another, for the given time (default 30m; nightly, 5h): every recovery must finish within 5 minutes, with no leak, forbidden actions still refused, and piavpn's goroutines, heap, open files and memory bounded. Each fault's recovery time and resource use go to `soak-metrics.tsv` (needs tcpdump, and netem for the network faults) |
 | `make secrets` | creates the PIA secret files, owned by root with mode 0400, and copies the optional control API password from `.env` |
 
@@ -230,7 +231,30 @@ run; the output is in the issue.
 | Nightly: PIA's servers no longer pass the live checks | PIA changed its server list, signing key or certificates. | Run `make live` to see it; update `assets/` (the pinned key or CA) only after checking the change is genuine (`docs/security.md`, T15). |
 | Nightly: the newest qBittorrent image changed or broke | Its scripts ask something new of the control API (the issue shows the difference), or the end-to-end test failed with it. | Read what changed in the image's scripts; make piavpn serve it; rewrite the fixture with `scripts/qbt-contract.sh binhex/arch-qbittorrent:latest --write internal/api/testdata/qbittorrent-contract.txt`. Until then, Compose's pinned image keeps working. |
 | Nightly: the soak test found a leak, a stuck state or growing memory | Five hours of random faults found traffic outside the tunnel, a fault piavpn did not recover from within 5 minutes, or resources growing. | The issue names the fault and what failed. Reproduce with `make soak SOAK_DURATION=1h`; the run's `soak-metrics` artifact shows each fault's recovery time and resource use, for a trend. |
+| Nightly: the published image no longer works with PIA (canary) | With a real PIA account, the published image did not connect, forward a port, pass its health check, or send traffic out through PIA. Only when the canary is set up (below). | The issue has the failed steps and the log. Try `make live`, then the README's quick start with your own account; PIA may have changed its API (compare with `docs/troubleshooting.md`, "Tunnel"). |
 | Weekly: the published binary does not rebuild identically | `piavpn` in `latest` differs from what its commit builds. | `scripts/check-reproducible.sh ghcr.io/justafreud/arch-piavpn:latest` locally. Different build information points at the toolchain or flags; identical information means the code differs, which may mean tampering. |
+
+**Drills.** To check that a failing check really opens an issue, run the workflow by hand
+with `drill` set:
+- `contract-drift` adds a request to the contract fixture that the image does not send;
+- `vulnerable-image` has Trivy scan an old Alpine release with known, fixable vulnerabilities.
+
+The issue opens with `DRILL:` in its text. The next run without a drill closes it.
+
+### Live PIA canary
+
+Optional: a nightly connection to PIA's real servers with a PIA account, which catches changes
+to the token, addKey and port forwarding APIs, the parts `make live` cannot reach without
+credentials. It is off until set up. Use a **dedicated** PIA account for it, never your own: its
+password is stored in GitHub, and CI connects with it every night. To set it up, in the
+repository's Settings:
+1. Environments: create `pia-canary`, and limit its deployment branches to `main`.
+2. In that environment, add the secrets `PIA_CANARY_USERNAME` and `PIA_CANARY_PASSWORD`.
+3. Variables (Actions): add `PIA_CANARY` = `true`. Optionally `PIA_CANARY_REGIONS`, a
+   `PIA_REGIONS` list (default `ca_vancouver,ca_toronto,ca_montreal`).
+
+It runs `test/canary/run.sh` on the published image. Locally, with secret files made by
+`make secrets`: `CANARY_SECRETS_DIR=./secrets test/canary/run.sh ghcr.io/justafreud/arch-piavpn:latest`.
 
 ## Security changes and the threat model
 

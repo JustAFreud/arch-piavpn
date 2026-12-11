@@ -49,6 +49,10 @@ hardening: test-image ## Start the stack (on fakepia) and check the running cont
 	test/hardening/run.sh $(TEST_IMAGE)
 
 .PHONY: live
+.PHONY: upgrade
+upgrade: test-image ## Upgrade from the published release (its code, as a test build) to this code, and roll back (needs sudo)
+	test/upgrade/run.sh $(TEST_IMAGE)
+
 .PHONY: soak
 soak: test-image ## Random faults for SOAK_DURATION (default 30m): no leak, every recovery, bounded memory (needs sudo, tcpdump, tc)
 	test/soak/run.sh $(TEST_IMAGE) $(SOAK_DURATION)

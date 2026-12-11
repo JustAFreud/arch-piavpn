@@ -16,6 +16,14 @@ on:
     - cron: "23 4 * * *" # every night
     - cron: "41 5 * * 0" # Sundays: also the reproducible build check
   workflow_dispatch: # runs every check, the weekly one too
+    inputs:
+      drill:
+        description: >-
+          Test the alerting: make one check fail on purpose. Its issue opens;
+          the next run without a drill closes it.
+        type: choice
+        options: [none, contract-drift, vulnerable-image]
+        default: none
 
 permissions: {}
 
@@ -29,6 +37,10 @@ defaults:
 
 env:
   IMAGE: ghcr.io/justafreud/arch-piavpn:latest
+  DRILL: ${{ inputs.drill || 'none' }}
+  # The vulnerable-image drill scans this instead: an old Alpine release with
+  # fixable HIGH and CRITICAL vulnerabilities, pinned so the drill never stops failing.
+  DRILL_IMAGE: docker.io/library/alpine:3.10.0@sha256:ca1c944a4f8486a153024d9965aafbe24f5723c1d5c02f4964c045a16d19dc54
   FINDING: ${{ github.workspace }}/finding.txt # one per job: its output, kept on failure
 
 jobs:
@@ -149,8 +161,13 @@ jobs:
         run: COSIGN="$RUNNER_TEMP/cosign" scripts/verify-release.sh "$IMAGE" 2>&1 | tee "$FINDING"
       - name: Fixable HIGH and CRITICAL vulnerabilities
         run: |
+          target="$IMAGE"
+          if [[ "$DRILL" == vulnerable-image ]]; then
+            echo "DRILL: scanning $DRILL_IMAGE instead of $IMAGE" | tee -a "$FINDING"
+            target="$DRILL_IMAGE"
+          fi
           "$RUNNER_TEMP/trivy" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            "$IMAGE" 2>&1 | tee -a "$FINDING"
+            "$target" 2>&1 | tee -a "$FINDING"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -197,7 +214,12 @@ jobs:
       - name: Pull the newest image
         run: docker pull -q "$QBT_IMAGE"
       - name: It asks nothing new of the control API
-        run: scripts/qbt-contract.sh "$QBT_IMAGE" --check internal/api/testdata/qbittorrent-contract.txt 2>&1 | tee "$FINDING"
+        run: |
+          if [[ "$DRILL" == contract-drift ]]; then
+            echo "DRILL: the fixture gains a request the image does not send" | tee "$FINDING"
+            echo "request GET /v1/drill" >> internal/api/testdata/qbittorrent-contract.txt
+          fi
+          scripts/qbt-contract.sh "$QBT_IMAGE" --check internal/api/testdata/qbittorrent-contract.txt 2>&1 | tee -a "$FINDING"
       - name: Build the test image
         if: success() || failure()
         run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
@@ -232,7 +254,9 @@ jobs:
       - name: Install tcpdump, and netem for the network faults
         run: |
           command -v tcpdump || { sudo apt-get update -q && sudo apt-get install -yq tcpdump; }
-          sudo modprobe sch_netem || sudo apt-get install -yq "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe sch_netem ||
+            { sudo apt-get update -q && sudo apt-get install -yq "linux-modules-extra-$(uname -r)"; } ||
+            echo "no netem: the soak test leaves the network faults out"
       - name: Build the test image
         run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
       - name: Load the WireGuard module
@@ -250,6 +274,36 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finding-soak
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  canary:
+    name: live PIA canary (a test account)
+    # Only once a dedicated PIA test account is set up for it:
+    # docs/development.md, "Live PIA canary".
+    if: vars.PIA_CANARY == 'true' && github.ref == 'refs/heads/main'
+    environment: pia-canary
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load the WireGuard module
+        run: sudo modprobe wireguard
+      - run: docker pull -q "$IMAGE"
+      - name: The published image connects through PIA
+        env:
+          PIA_CANARY_USERNAME: ${{ secrets.PIA_CANARY_USERNAME }}
+          PIA_CANARY_PASSWORD: ${{ secrets.PIA_CANARY_PASSWORD }}
+          REGIONS: ${{ vars.PIA_CANARY_REGIONS }}
+        run: test/canary/run.sh "$IMAGE" ${REGIONS:+"$REGIONS"} 2>&1 | tee "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-canary
           path: ${{ env.FINDING }}
           if-no-files-found: ignore
 
@@ -279,7 +333,7 @@ jobs:
 
   report:
     name: open or close an issue per check
-    needs: [fuzz-targets, fuzz, vuln, published-image, live, upstream, soak, reproducible]
+    needs: [fuzz-targets, fuzz, vuln, published-image, live, upstream, soak, canary, reproducible]
     if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -328,4 +382,5 @@ jobs:
           report live "Nightly: PIA's servers no longer pass the live checks"
           report upstream "Nightly: the newest qBittorrent image changed or broke"
           report soak "Nightly: the soak test found a leak, a stuck state or growing memory"
+          report canary "Nightly: the published image no longer works with PIA (canary)"
           report reproducible "Weekly: the published binary does not rebuild identically"

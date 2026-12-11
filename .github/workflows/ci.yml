@@ -241,7 +241,8 @@ jobs:
   e2e:
     name: end-to-end (fake PIA)
     # The whole gateway against the fake PIA over a real WireGuard tunnel:
-    # connect, traffic, failover, a deleted wg0, a killed core, bad credentials.
+    # connect, traffic, failover, a deleted wg0, a killed core, bad credentials;
+    # then an upgrade from the published release, and a rollback to it.
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -249,6 +250,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the upgrade test builds the published release's commit
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -258,6 +260,8 @@ jobs:
         run: sudo modprobe wireguard
       - name: End-to-end tests
         run: test/e2e/run.sh arch-piavpn:test-fakepia
+      - name: Upgrade from the published release, and roll back to it
+        run: test/upgrade/run.sh arch-piavpn:test-fakepia
 
   licenses:
     name: dependency licenses (GPL-3.0 compatible)

@@ -25,6 +25,9 @@ on:
       - scripts/next-date-tag.sh
       - scripts/verify-release.sh
       - .github/workflows/release.yml
+      # Tests never reach the image (.dockerignore).
+      - "!**/*_test.go"
+      - "!**/testdata/**"
   workflow_dispatch:
 
 permissions: {}
