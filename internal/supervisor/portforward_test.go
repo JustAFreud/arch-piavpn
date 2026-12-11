@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,9 @@ type fakePF struct {
 	connected   []string   // servers, in order
 	disconnects int
 	busy        chan struct{} // if set, Tick blocks until it is closed
+	now         func() time.Time
+	unbound     bool // no port, as when PIA's port forwarding fails
+	stale       bool // a port whose last bind is old
 }
 
 func (f *fakePF) Connected(_ pia.Region, s pia.Server) {
@@ -41,11 +45,20 @@ func (f *fakePF) Tick(context.Context) {
 
 func (f *fakePF) Status() portforward.Status {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.connected) == f.disconnects {
-		return portforward.Status{}
+	down, unbound, stale, port, now := len(f.connected) == f.disconnects, f.unbound, f.stale, f.port, f.now
+	f.mu.Unlock() // the clock takes the world's lock, which tests hold while taking this one
+	if now == nil {
+		now = time.Now
 	}
-	return portforward.Status{Port: f.port, BoundAt: time.Unix(1_800_000_000, 0)}
+	switch {
+	case down:
+		return portforward.Status{}
+	case unbound:
+		return portforward.Status{LastError: "getSignature: HTTP 503"}
+	case stale:
+		return portforward.Status{Port: port, BoundAt: now().Add(-time.Hour)}
+	}
+	return portforward.Status{Port: port, BoundAt: now()} // bound just now: the test clock runs fast
 }
 
 func (f *fakePF) LastServer() (string, pia.Server) {
@@ -59,6 +72,7 @@ func newPFWorld(t *testing.T, port uint16, regions ...string) (*world, *Supervis
 	t.Helper()
 	pf := &fakePF{port: port}
 	w, s := newWorldPF(t, pf, regions...)
+	pf.now = w.clock // before start: no lock needed
 	return w, s, pf
 }
 
@@ -170,5 +184,75 @@ func TestNoPortForwarding(t *testing.T) {
 	start(t, s)
 	if st := w.waitState(t, Connected); st.PortForwarding || st.Port != nil {
 		t.Errorf("status %+v", st)
+	}
+}
+
+// A server whose port forwarding keeps failing is left for another, but
+// no more than once per recoverGap.
+func TestNoPortMeansAnotherServer(t *testing.T) {
+	w, s, pf := newPFWorld(t, 40001)
+	w.ukServers = 3
+	pf.unbound = true
+	start(t, s)
+	first := w.waitState(t, Connected)
+	st := w.waitState(t, Reconnecting)
+	if !strings.Contains(st.LastError, "no forwarded port after 10m0s") {
+		t.Errorf("reason %q", st.LastError)
+	}
+	// The statuses carry the fake clock's times; the clock itself runs on.
+	if gap := st.Since.Sub(first.Since); gap < portGrace {
+		t.Errorf("left after %v, before portGrace", gap)
+	}
+	second := w.waitState(t, Connected)
+	if second.Server == first.Server {
+		t.Errorf("connected to %s again: want another server", second.Server)
+	}
+	again := w.waitState(t, Reconnecting)
+	if gap := again.Since.Sub(st.Since); gap < recoverGap {
+		t.Errorf("moved again after %v, before recoverGap", gap)
+	}
+}
+
+func TestStaleBindMeansAnotherServer(t *testing.T) {
+	w, s, pf := newPFWorld(t, 40001)
+	start(t, s)
+	w.waitPort(t, 40001)
+	pf.mu.Lock()
+	pf.stale = true
+	pf.mu.Unlock()
+	st := w.waitState(t, Reconnecting)
+	if !strings.Contains(st.LastError, "forwarded port 40001 not renewed") {
+		t.Errorf("reason %q", st.LastError)
+	}
+}
+
+func TestFailingDNSMeansAnotherServer(t *testing.T) {
+	w, s, _ := newPFWorld(t, 40001)
+	var failing atomic.Int64 // nanoseconds
+	s.WatchDNS(func() time.Duration { return time.Duration(failing.Load()) })
+	start(t, s)
+	w.waitPort(t, 40001)
+	failing.Store(int64(dnsGrace - time.Second))
+	for range 20 { // many checks, none of which moves
+		w.waitPort(t, 40001)
+	}
+	failing.Store(int64(dnsGrace))
+	st := w.waitState(t, Reconnecting)
+	if !strings.Contains(st.LastError, "DNS through this server has failed for 5m0s") {
+		t.Errorf("reason %q", st.LastError)
+	}
+}
+
+func TestHealthyConnectionStays(t *testing.T) {
+	w, s, _ := newPFWorld(t, 40001)
+	s.WatchDNS(func() time.Duration { return 0 })
+	start(t, s)
+	w.waitState(t, Connected)
+	start := w.clock()
+	for w.clock().Sub(start) < 2*recoverGap {
+		st := w.waitPort(t, 40001)
+		if st.State != Connected {
+			t.Fatalf("state %s", st.State)
+		}
 	}
 }

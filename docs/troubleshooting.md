@@ -142,6 +142,14 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
   reconnects on its own, to the same region first. Occasional reconnects are normal; constant
   ones point at an unstable host connection, or a lower `WG_MTU` may help (try 1380).
 
+### "... ; reconnecting to another server" (no forwarded port, port not renewed, DNS failing)
+- piavpn left a server that connected but kept failing: no forwarded port within 10 minutes,
+  a port not renewed for 20, or DNS failing for 5. The log line names the reason, the region
+  and the server left. Nothing needs doing if the next server works.
+- It happens at most every 30 minutes. If it repeats every half hour, the fault is not one
+  server's: see "no forwarded port yet" and "Names do not resolve" below for the causes
+  (PIA's port service, the DNS provider, `DNS_UPSTREAMS`).
+
 ### "the core exited" and "restarting the core"
 - piavpn's worker process stopped unexpectedly and the parent restarted it; the firewall stayed
   closed meanwhile. A one-off restart recovers by itself. If it repeats, report it with the log
@@ -170,8 +178,9 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   - `getSignature ... HTTP 401` or `403`: the token was rejected; piavpn gets a new one and
     retries. If it repeats, check that the account still has an active subscription.
   - `getSignature ... HTTP 5xx` or a timeout: PIA's port-forwarding service on that server is
-    down. `piavpn` keeps retrying; `piavpn reconnect` (another server in the region) often
-    helps, and qBittorrent's image does the same by itself after a few minutes without a port.
+    down. piavpn keeps retrying, and after 10 minutes without a port moves to another server
+    of the region by itself (qBittorrent's image may ask for that sooner); `piavpn reconnect`
+    does it at once.
   - `PIA gave an unusable port: port N is used inside the gateway`: PIA handed out a port that
     is your `WEBUI_PORT`, 8000, or one of `INBOUND_PORTS`. It is never opened; piavpn asks
     for another one by itself.
@@ -180,8 +189,8 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - Binding has failed for over 20 minutes, so PIA has probably dropped the port.
 - `PIA refused to bind the port: ...` (for example an expired payload): the lease is dropped and
   a new port is requested on the next try. Nothing needs doing.
-- A timeout: the tunnel may be passing handshakes but not traffic. If it repeats,
-  `piavpn reconnect`.
+- A timeout: the tunnel may be passing handshakes but not traffic. At 20 minutes piavpn moves
+  to another server by itself.
 
 ### The port changed
 - Expected after reconnecting to another server (PIA ports belong to a server), about a week
@@ -198,8 +207,10 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   count) shows the forwarder is up but its upstream does not answer.
 - While the tunnel is not `CONNECTED`, every query gets SERVFAIL on purpose: there is no
   fallback outside the tunnel. Fix the tunnel first.
-- With `DNS_MODE=doh` (default): the provider may be unreachable from this PIA server. Try
-  `piavpn reconnect` (another server), or another `DNS_PROVIDER` (`cloudflare`, `mullvad`).
+- After 5 minutes of failures piavpn moves to another server by itself (at most every 30
+  minutes); `piavpn reconnect` does that at once.
+- With `DNS_MODE=doh` (default): the provider may be unreachable from this PIA server, or down.
+  If another server does not help, try another `DNS_PROVIDER` (`cloudflare`, `mullvad`).
 - With `DNS_MODE=pia`: PIA's resolvers on this server are failing; `piavpn reconnect`, or use
   `doh`.
 - With `DNS_PROVIDER=custom`: check the addresses (and, for DoH, the path and TLS name) in

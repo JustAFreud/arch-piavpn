@@ -160,8 +160,9 @@ func runHealth(ctx context.Context, stderr io.Writer) int {
 const healthyHandshake = 3 * time.Minute
 
 // healthyBind: a forwarded port not bound for longer is failing (binds are
-// every 15 minutes, retried within 5 when they fail).
-const healthyBind = 20 * time.Minute
+// every 15 minutes, retried within 5 when they fail). The supervisor moves
+// to another server at the same age.
+const healthyBind = supervisor.StaleBind
 
 // healthProblem returns what is wrong, or "" when the gateway is healthy:
 // the setup is right, the kill switch is intact, the supervisor reports a

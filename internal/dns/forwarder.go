@@ -40,10 +40,12 @@ type Forwarder struct {
 
 	cache cache
 
-	mu       sync.Mutex
-	tunnelID string
-	lastLog  time.Time // of the last upstream failure logged
-	failures int       // since then
+	mu           sync.Mutex
+	tunnelID     string
+	lastLog      time.Time // of the last upstream failure logged
+	failures     int       // since then
+	failingSince time.Time // the first failure since the last answer; zero while answering
+	lastFailure  time.Time
 }
 
 // Answer returns the reply to one query, or nil when the query must be
@@ -73,6 +75,9 @@ func (f *Forwarder) Answer(ctx context.Context, msg []byte, tcp bool) []byte {
 		f.logFailure(err)
 		return q.refusal(dnsmessage.RCodeServerFailure)
 	}
+	f.mu.Lock()
+	f.failingSince, f.lastFailure = time.Time{}, time.Time{}
+	f.mu.Unlock()
 	f.cache.put(key, m, f.now())
 	return q.reply(m, limit)
 }
@@ -100,11 +105,29 @@ func (f *Forwarder) tunnelUp() bool {
 	f.mu.Lock()
 	changed := t.ID != f.tunnelID
 	f.tunnelID = t.ID
+	if changed {
+		f.failingSince, f.lastFailure = time.Time{}, time.Time{} // a new tunnel starts with a clean record
+	}
 	f.mu.Unlock()
 	if changed {
 		f.Upstream.Reset()
 	}
 	return t.Up
+}
+
+// FailingFor is how long every query sent upstream has failed: the time
+// from the first failure to the latest, with no answer in between; 0 while
+// they are answered, or before any was sent on this tunnel. It only grows
+// while queries keep failing, not while nobody asks. The supervisor moves
+// to another server when it lasts (see supervisor.dnsGrace).
+func (f *Forwarder) FailingFor() time.Duration {
+	t := f.Tunnel()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !t.Up || t.ID != f.tunnelID {
+		return 0 // the record is of an earlier tunnel
+	}
+	return f.lastFailure.Sub(f.failingSince)
 }
 
 // logFailure logs upstream failures at most once a minute: a broken
@@ -113,7 +136,12 @@ func (f *Forwarder) logFailure(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failures++
-	if now := f.now(); now.Sub(f.lastLog) >= time.Minute {
+	now := f.now()
+	if f.failingSince.IsZero() {
+		f.failingSince = now
+	}
+	f.lastFailure = now
+	if now.Sub(f.lastLog) >= time.Minute {
 		f.Log.Warn("DNS: the upstream did not answer; queries get SERVFAIL", "error", err, "failures", f.failures)
 		f.lastLog, f.failures = now, 0
 	}

@@ -92,6 +92,19 @@ deleted), or a handshake older than 180 s at two checks in a row means reconnect
 re-handshakes at least every two minutes while the 25 s keepalive flows, so a healthy tunnel
 never gets there. A reconnect tries the same region first.
 
+**Recovery:** Docker only marks a container unhealthy; nothing restarts it, and an exit would
+take qBittorrent's network with it. So the supervisor itself moves to another server of the
+region when a connected tunnel keeps failing in ways another server may fix:
+- port forwarding is on and no port came within 10 minutes of connecting;
+- the forwarded port has not been renewed for 20 minutes (binds are every 15; the health check
+  reports the same age);
+- every DNS query through the tunnel has failed for 5 minutes. The forwarder measures from the
+  first failure to the latest with no answer between, so a quiet gateway proves nothing; the
+  health check's canary asks every 30 s anyway.
+
+It does so at most once every 30 minutes: a fault that is not the server's (the DNS provider
+down, PIA's port service down everywhere) costs a short reconnect each half hour, not a loop.
+
 ## Port forwarding
 
 With `PORT_FORWARDING=true` (the default), `internal/portforward` keeps a forwarded port on the
