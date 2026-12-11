@@ -346,6 +346,16 @@ else
 fi
 probe_state "stopped"
 expect_state "stopped" STOPPED
+# What the probes tried shows in piavpn status: the count of dropped packets
+# and where they were going.
+blocked="$(docker exec "$(vpn_id)" piavpn status 2>/dev/null | sed -n '/^blocked:/,$p')"
+if [[ "$blocked" =~ blocked:\ +([0-9]+)\ outgoing ]] && (( BASH_REMATCH[1] > 0 )) &&
+  grep -qE '^ +[0-9.]+ (tcp|udp)/[0-9]+: [0-9]+$' <<<"$blocked"; then
+  pass "stopped: piavpn status shows what was blocked ($(grep -cE '^ +[0-9.]+ ' <<<"$blocked") destinations listed)"
+else
+  fail "stopped: piavpn status does not show what was blocked:"
+  echo "$blocked" >&2
+fi
 docker exec "$(vpn_id)" piavpn start >/dev/null
 expect_reconnect "stopped" "$tunnel_ip"
 

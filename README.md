@@ -85,7 +85,7 @@ password: qBittorrent's image turns on "bypass authentication for clients on loc
 ## Managing the gateway
 
 ```sh
-docker compose exec vpn piavpn status      # state, region, server, forwarded port, last error
+docker compose exec vpn piavpn status      # state, server, forwarded port, handshake, last error, what was blocked
 docker compose exec vpn piavpn reconnect   # move to another server of the region (the port changes)
 docker compose exec vpn piavpn stop        # take the tunnel down; nothing leaves until "start"
 docker compose exec vpn piavpn start       # connect again, to another server
