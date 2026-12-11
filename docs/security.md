@@ -93,15 +93,16 @@ Why routing alone allows the Docker network: `docs/decisions/0004-kill-switch.md
 ## Checking it yourself
 
 **On a running gateway:**
-- `docker compose exec vpn piavpn status` shows the kill switch at work. `blocked:` counts the
-  packets it kept from leaving since the firewall was last loaded, and lists where the most of
-  them were going (see `docs/troubleshooting.md`).
+- `docker compose exec vpn piavpn status`: `blocked:` counts the packets the firewall dropped
+  on their way out of `eth0` since it was last loaded, and lists where the most of them were
+  going. It should stay `0` (see `docs/troubleshooting.md`).
 - `docker compose exec qbittorrent curl -s https://ifconfig.me` must print a PIA address, never
   your own.
 - `docker compose exec vpn piavpn health` runs the same check as Docker's health check: the setup,
   the live firewall and routing against their invariants, the tunnel, the port and DNS.
 - `docker compose exec vpn piavpn stop` takes the tunnel down. The same `curl` must then fail,
-  and `piavpn status` count what it tried. `piavpn start` reconnects.
+  because names do not resolve (`dig @8.8.8.8 example.com` gets SERVFAIL: every query goes to
+  piavpn) and addresses have no route. `piavpn start` reconnects.
 
 **The leak matrix** (`make leak`, on a development machine; see `docs/development.md`) starts
 the stack against the fake PIA. It puts the gateway through every state: no configuration,

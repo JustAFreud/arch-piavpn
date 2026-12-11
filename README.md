@@ -39,9 +39,11 @@ docker compose exec vpn piavpn status
 - `docker compose up -d` starts the vpn container. qBittorrent starts once it is healthy: the
   tunnel is up and DNS answers through it, usually within 30 seconds.
 - `piavpn status` should show `CONNECTED` and, after a few seconds, a `port`.
-- qBittorrent's WebUI is on `http://HOST:8080` (`WEBUI_PORT`). The user is `admin`. Its first,
-  temporary password is in `docker compose logs qbittorrent`; set your own under Options, WebUI.
-  Within a minute qBittorrent's listening port is the forwarded port, bound to `wg0`.
+- qBittorrent's WebUI is on `http://HOST:8080` (`WEBUI_PORT`). The user is `admin`. qBittorrent's
+  image makes up a password on first start and keeps it in a file only `PUID` can read:
+  `cat qbittorrent/qBittorrent/config/.webui_auto_password` (under `QBT_CONFIG_DIR`). Change it
+  under Options, WebUI if you like; the image keeps your change.
+- Within a minute, qBittorrent's listening port is the forwarded port, bound to `wg0`.
 - `docker compose exec vpn piavpn regions` lists the region ids for `PIA_REGIONS`, and which of
   them forward ports.
 

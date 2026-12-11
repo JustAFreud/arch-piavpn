@@ -319,7 +319,9 @@ because Docker's DNS rules live in the same namespace.
   - everything else is counted (`blocked_egress`) and dropped. For TCP and UDP, the kernel
     also records the destination (address, protocol and port) in the dynamic set
     `blocked_dst`, with a packet count, for an hour, at most 64 at a time. `piavpn status`
-    shows both, so something in the namespace trying to leak is visible. Drift checks ignore
+    shows both, so a program trying to get around the tunnel through `eth0` is visible.
+    Traffic with no route (anything for the internet while the tunnel is down) is refused by
+    routing before the firewall, and is not counted. Drift checks ignore
     the set's contents, which the kernel changes. Both start from zero whenever piavpn reloads
     the table: on each connection, when the forwarded port opens, and after a repair.
 - **input:**
