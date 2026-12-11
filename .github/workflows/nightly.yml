@@ -216,7 +216,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Pull the newest image
-        run: docker pull -q "$QBT_IMAGE"
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$QBT_IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
       - name: It asks nothing new of the control API
         run: |
           if [[ "$DRILL" == contract-drift ]]; then
@@ -298,7 +304,14 @@ jobs:
           persist-credentials: false
       - name: Load the WireGuard module
         run: sudo modprobe wireguard
-      - run: docker pull -q "$IMAGE"
+      - name: Pull the published image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
       - name: The published image connects through PIA
         env:
           PIA_CANARY_USERNAME: ${{ secrets.PIA_CANARY_USERNAME }}
@@ -327,7 +340,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: docker pull -q "$IMAGE"
+      - name: Pull the published image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
       - run: scripts/check-reproducible.sh "$IMAGE" 2>&1 | tee "$FINDING"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
