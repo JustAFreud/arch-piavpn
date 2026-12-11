@@ -223,6 +223,18 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   The vpn container's health check waits for the port, so this happens only if port forwarding
   keeps failing; restart qBittorrent once the port is there.
 
+### "qBittorrent: cannot set its listening port; retrying" (`QBT_PUSH`)
+- **"refused the API key":** the key in the secret file is not qBittorrent's current one (it was
+  rotated or deleted, or copied with a mistake). Create one in the WebUI (Options, WebUI, API
+  key), `make qbt-api-key`, then `docker compose up -d --force-recreate vpn`.
+- **"does not answer":** qBittorrent is not running, or its WebUI is not on `WEBUI_PORT` over
+  HTTP. `WEBUI_PORT` must match qBittorrent's own WebUI port, and HTTPS in qBittorrent's WebUI
+  settings must be off.
+- **"did not take the settings":** qBittorrent accepted the request but kept other values; a
+  qBittorrent older than 5.2, or one that cannot use `wg0`. Check its log.
+- **"QBT_PUSH: … needs PORT_FORWARDING=true"** at startup: there is no port to push without
+  port forwarding; turn one of them off.
+
 ### The tunnel is `STOPPED` and nobody ran `piavpn stop`
 - **Confirm:** the vpn log says who asked: "control API: stop requested" (qBittorrent's image,
   through the API) or "command: stop" (the CLI).

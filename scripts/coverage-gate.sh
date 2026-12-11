@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 FLOOR=85
-CRITICAL=(config preflight firewall netcfg pia state supervisor portforward dns api)
+CRITICAL=(config preflight firewall netcfg pia state supervisor portforward dns api qbit)
 failed=0
 
 for name in "${CRITICAL[@]}"; do
