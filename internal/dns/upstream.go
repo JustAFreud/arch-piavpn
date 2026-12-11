@@ -1,0 +1,213 @@
+package dns
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/config"
+)
+
+// Upstream sends one query and returns the raw answer.
+type Upstream interface {
+	Exchange(ctx context.Context, query []byte) ([]byte, error)
+	// Reset drops kept connections: they went through a tunnel that is gone.
+	Reset()
+}
+
+// DialFunc opens a connection. piavpn's dialer marks its sockets, which
+// sends them through the tunnel, past the port-53 redirect.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// DoH sends queries over DNS-over-HTTPS (RFC 8484), by the upstreams'
+// fixed addresses, in order until one answers. Connections are kept and
+// reused (HTTP/2), and checked with pings, so a dead one is dropped.
+type DoH struct {
+	Upstreams []config.Upstream
+	Dial      DialFunc
+	Roots     *x509.CertPool // nil means the system's roots
+
+	once    sync.Once
+	clients []*http.Client
+}
+
+func (d *DoH) init() {
+	d.once.Do(func() {
+		for _, u := range d.Upstreams {
+			addr := net.JoinHostPort(u.Addr.String(), "443")
+			d.clients = append(d.clients, &http.Client{
+				Transport: &http.Transport{
+					DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+						return d.Dial(ctx, network, addr)
+					},
+					TLSClientConfig: &tls.Config{RootCAs: d.Roots, ServerName: u.TLSName, MinVersion: tls.VersionTLS12},
+					// HTTP/2: some DoH servers (Quad9) answer HTTP/1.1 with 505.
+					ForceAttemptHTTP2: true,
+					HTTP2:             &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 5 * time.Second},
+					IdleConnTimeout:   2 * time.Minute,
+					Proxy:             nil,
+				},
+			})
+		}
+	})
+}
+
+// Exchange implements Upstream.
+func (d *DoH) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+	d.init()
+	var errs []error
+	for i, u := range d.Upstreams {
+		answer, err := d.ask(ctx, d.clients[i], u, query)
+		if err == nil {
+			return answer, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", u.Addr, err))
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("no DoH upstreams configured")
+	}
+	return nil, errors.Join(errs...)
+}
+
+func (d *DoH) ask(ctx context.Context, c *http.Client, u config.Upstream, query []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.URL(), bytes.NewReader(query))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return readAtMost(resp.Body, maxMessage)
+}
+
+// Reset implements Upstream.
+func (d *DoH) Reset() {
+	d.init()
+	for _, c := range d.clients {
+		c.CloseIdleConnections()
+	}
+}
+
+// Plain sends queries as plain DNS, over UDP and, for answers too large
+// for UDP, TCP: to fixed resolvers, or to PIA's, which are reachable only
+// through the tunnel and change with each connection.
+type Plain struct {
+	Servers func() []netip.Addr
+	Dial    DialFunc
+}
+
+// Exchange implements Upstream.
+func (p *Plain) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+	servers := p.Servers()
+	var errs []error
+	for _, s := range servers {
+		addr := netip.AddrPortFrom(s, 53).String()
+		answer, err := p.exchange(ctx, "udp", addr, query)
+		if err == nil && truncated(answer) {
+			answer, err = p.exchange(ctx, "tcp", addr, query)
+		}
+		if err == nil {
+			return answer, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", s, err))
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("no DNS servers known")
+	}
+	return nil, errors.Join(errs...)
+}
+
+// exchange sends query on a new connection and reads one answer. Each query
+// has its own connection: answers to earlier queries cannot be mistaken for
+// this one's.
+func (p *Plain) exchange(ctx context.Context, network, addr string, query []byte) ([]byte, error) {
+	conn, err := p.Dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if network == "udp" {
+		if _, err := conn.Write(query); err != nil {
+			return nil, err
+		}
+		buf := make([]byte, maxMessage)
+		n, err := conn.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		return buf[:n], nil
+	}
+	if err := writeFramed(conn, query); err != nil {
+		return nil, err
+	}
+	return readFramed(conn)
+}
+
+// Reset implements Upstream: Plain keeps no connections.
+func (p *Plain) Reset() {}
+
+// truncated reports whether a DNS message has the TC flag.
+func truncated(msg []byte) bool { return len(msg) > 2 && msg[2]&0x02 != 0 }
+
+// writeFramed and readFramed send and read one message over TCP, which
+// prefixes each with its length (RFC 1035 4.2.2).
+func writeFramed(w io.Writer, msg []byte) error {
+	if len(msg) > maxMessage {
+		return fmt.Errorf("message longer than %d bytes", maxMessage)
+	}
+	framed := make([]byte, 2+len(msg))
+	binary.BigEndian.PutUint16(framed, uint16(len(msg))) //nolint:gosec // DNS messages are at most 65535 bytes
+	copy(framed[2:], msg)
+	_, err := w.Write(framed)
+	return err
+}
+
+func readFramed(r io.Reader) ([]byte, error) {
+	var size [2]byte
+	if _, err := io.ReadFull(r, size[:]); err != nil {
+		return nil, err
+	}
+	msg := make([]byte, binary.BigEndian.Uint16(size[:]))
+	if _, err := io.ReadFull(r, msg); err != nil {
+		return nil, err
+	}
+	return msg, nil
+}
+
+// readAtMost reads r, failing if it is longer than limit.
+func readAtMost(r io.Reader, limit int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > limit {
+		return nil, fmt.Errorf("answer longer than %d bytes", limit)
+	}
+	return b, nil
+}

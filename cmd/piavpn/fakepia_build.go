@@ -11,10 +11,13 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
 	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 )
@@ -54,7 +57,17 @@ func init() {
 		if !ok {
 			return piaTarget{}, errors.New("list-key.pem is not an RSA key")
 		}
-		return piaTarget{tokenURL: pia.TokenURL, listURL: pia.ServerListURL, ca: ca, listKey: rsaKey, publicRoots: public}, nil
+		target := piaTarget{tokenURL: pia.TokenURL, listURL: pia.ServerListURL, ca: ca, listKey: rsaKey, publicRoots: public}
+		// In DNS modes other than doh, piavpn's own lookups still use DoH:
+		// the provider's, which the tests cannot reach. They use the fake's.
+		if ip := os.Getenv("PIAVPN_TEST_BOOTSTRAP_DOH"); ip != "" {
+			addr, err := netip.ParseAddr(ip)
+			if err != nil {
+				return piaTarget{}, fmt.Errorf("PIAVPN_TEST_BOOTSTRAP_DOH: %w", err)
+			}
+			target.bootstrapDoH = []config.Upstream{{Addr: addr, Path: "/dns-query", TLSName: "doh.fakepia.test"}}
+		}
+		return target, nil
 	}
 }
 

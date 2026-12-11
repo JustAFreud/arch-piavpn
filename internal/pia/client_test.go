@@ -120,7 +120,7 @@ func TestAddKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	if peer.Endpoint != netip.MustParseAddrPort(fakepia.ServerIP+":1337") || peer.PeerIP != netip.MustParseAddr("10.13.1.2") ||
-		peer.ServerVIP != netip.MustParseAddr("10.13.128.1") || len(peer.DNS) != 2 || peer.TLSMode != pinnedCA {
+		peer.ServerVIP != netip.MustParseAddr("10.13.128.1") || len(peer.DNS) != 1 || peer.DNS[0] != netip.MustParseAddr(fakepia.TunnelResolver) || peer.TLSMode != pinnedCA {
 		t.Errorf("peer = %+v", peer)
 	}
 	if len(p.RegisteredKey) != 1 || p.RegisteredKey[0] != pub.String()+" "+tok.Value() {
