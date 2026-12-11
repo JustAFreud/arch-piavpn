@@ -436,15 +436,8 @@ func TestANewTunnelDropsUpstreamConnections(t *testing.T) {
 func serve(t *testing.T, f *Forwarder) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	pc, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc, l := udpAndTCP(ctx, t)
 	addr := pc.LocalAddr().String()
-	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = f.ServeUDP(ctx, pc) })
 	wg.Go(func() { _ = f.ServeTCP(ctx, l) })

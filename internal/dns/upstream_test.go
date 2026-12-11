@@ -156,18 +156,30 @@ func TestDoHChecksTheServerName(t *testing.T) {
 
 // plainServer answers like fakeUpstream over UDP and TCP on one loopback
 // port. With truncateUDP, its UDP answers only say "truncated".
+// udpAndTCP listens on UDP and TCP on the same free port of 127.0.0.1. The
+// port is free for UDP; another test may hold it for TCP, so it tries again.
+func udpAndTCP(ctx context.Context, t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	for range 20 {
+		pc, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", pc.LocalAddr().String())
+		if err == nil {
+			return pc, l
+		}
+		_ = pc.Close()
+	}
+	t.Fatal("no port free for both UDP and TCP")
+	return nil, nil
+}
+
 func plainServer(t *testing.T, truncateUDP bool) (string, *atomic.Int32) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	pc, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc, l := udpAndTCP(ctx, t)
 	addr := pc.LocalAddr().String()
-	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
 	u := newUpstream()
 	tcpQueries := &atomic.Int32{}
 	var wg sync.WaitGroup
