@@ -24,6 +24,10 @@ on:
         type: choice
         options: [none, contract-drift, vulnerable-image]
         default: none
+      soak:
+        description: Run the 5-hour soak test (the report waits for it)
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -238,6 +242,7 @@ jobs:
 
   soak:
     name: soak (5 hours of random faults)
+    if: github.event_name == 'schedule' || inputs.soak
     runs-on: ubuntu-26.04
     timeout-minutes: 340 # GitHub stops a job at 6 hours
     permissions:

@@ -239,7 +239,8 @@ with `drill` set:
 - `contract-drift` adds a request to the contract fixture that the image does not send;
 - `vulnerable-image` has Trivy scan an old Alpine release with known, fixable vulnerabilities.
 
-The issue opens with `DRILL:` in its text. The next run without a drill closes it.
+The issue opens with `DRILL:` in its text. The next run without a drill closes it. Untick
+`soak` for drills: the report waits for every check, and the soak test takes 5 hours.
 
 ### Live PIA canary
 
