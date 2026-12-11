@@ -1,7 +1,8 @@
 # Scheduled checks for what changes outside this repository: new
-# vulnerabilities, PIA's servers, the newest qBittorrent image. Also longer
-# fuzzing than a pull request can afford, and a weekly check that the
-# published binary rebuilds identically from its source.
+# vulnerabilities, PIA's servers, the newest qBittorrent image. Also what a
+# pull request cannot afford: longer fuzzing, a 5-hour soak test of random
+# faults, and a weekly check that the published binary rebuilds identically
+# from its source.
 #
 # Each check runs with read-only permissions and keeps its output when it
 # fails. The report job, the only one that can write issues, then keeps one
@@ -213,6 +214,45 @@ jobs:
           path: ${{ env.FINDING }}
           if-no-files-found: ignore
 
+  soak:
+    name: soak (5 hours of random faults)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 340 # GitHub stops a job at 6 hours
+    permissions:
+      contents: read
+    env:
+      SOAK_METRICS: ${{ github.workspace }}/soak-metrics.tsv
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tcpdump, and netem for the network faults
+        run: |
+          command -v tcpdump || { sudo apt-get update -q && sudo apt-get install -yq tcpdump; }
+          sudo modprobe sch_netem || sudo apt-get install -yq "linux-modules-extra-$(uname -r)" || true
+      - name: Build the test image
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module
+        run: sudo modprobe wireguard
+      - name: Soak
+        run: test/soak/run.sh arch-piavpn:test-fakepia 5h 2>&1 | tee "$FINDING"
+      - name: Keep each fault's recovery time and resource use
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-metrics
+          path: ${{ env.SOAK_METRICS }}
+          if-no-files-found: ignore
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-soak
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
   reproducible:
     name: published binary rebuilds identically (weekly)
     if: github.event.schedule == '41 5 * * 0' || github.event_name == 'workflow_dispatch'
@@ -239,7 +279,7 @@ jobs:
 
   report:
     name: open or close an issue per check
-    needs: [fuzz-targets, fuzz, vuln, published-image, live, upstream, reproducible]
+    needs: [fuzz-targets, fuzz, vuln, published-image, live, upstream, soak, reproducible]
     if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -287,4 +327,5 @@ jobs:
           report published-image "Nightly: the published image failed its checks"
           report live "Nightly: PIA's servers no longer pass the live checks"
           report upstream "Nightly: the newest qBittorrent image changed or broke"
+          report soak "Nightly: the soak test found a leak, a stuck state or growing memory"
           report reproducible "Weekly: the published binary does not rebuild identically"

@@ -89,6 +89,7 @@ Run `make help` for the full list. The most used ones:
 | `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
 | `make live` | checks against PIA's real servers, without credentials: the server list's signature and the pinned CA |
+| `make soak SOAK_DURATION=1h` | faults at random, one after another, for the given time (default 30m; nightly, 5h): every recovery must finish within 5 minutes, with no leak, forbidden actions still refused, and piavpn's goroutines, heap, open files and memory bounded. Each fault's recovery time and resource use go to `soak-metrics.tsv` (needs tcpdump, and netem for the network faults) |
 | `make secrets` | creates the PIA secret files, owned by root with mode 0400, and copies the optional control API password from `.env` |
 
 ## The test stack and the fake PIA
@@ -228,6 +229,7 @@ run; the output is in the issue.
 | Nightly: the published image failed its checks | `latest` has a fixable HIGH or CRITICAL vulnerability, or its signature or attestations do not verify. | A vulnerability: merge Renovate's pending Arch base update (Renovate's Dependency Dashboard issue lists it; ticking it creates it at once), or bump `BASE_IMAGE`; the release follows. A signature failure: treat it as a possible compromise, and compare the digest with the release run's summary. |
 | Nightly: PIA's servers no longer pass the live checks | PIA changed its server list, signing key or certificates. | Run `make live` to see it; update `assets/` (the pinned key or CA) only after checking the change is genuine (`docs/security.md`, T15). |
 | Nightly: the newest qBittorrent image changed or broke | Its scripts ask something new of the control API (the issue shows the difference), or the end-to-end test failed with it. | Read what changed in the image's scripts; make piavpn serve it; rewrite the fixture with `scripts/qbt-contract.sh binhex/arch-qbittorrent:latest --write internal/api/testdata/qbittorrent-contract.txt`. Until then, Compose's pinned image keeps working. |
+| Nightly: the soak test found a leak, a stuck state or growing memory | Five hours of random faults found traffic outside the tunnel, a fault piavpn did not recover from within 5 minutes, or resources growing. | The issue names the fault and what failed. Reproduce with `make soak SOAK_DURATION=1h`; the run's `soak-metrics` artifact shows each fault's recovery time and resource use, for a trend. |
 | Weekly: the published binary does not rebuild identically | `piavpn` in `latest` differs from what its commit builds. | `scripts/check-reproducible.sh ghcr.io/justafreud/arch-piavpn:latest` locally. Different build information points at the toolchain or flags; identical information means the code differs, which may mean tampering. |
 
 ## Security changes and the threat model

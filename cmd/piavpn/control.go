@@ -69,8 +69,13 @@ func runRegions(stdout, stderr io.Writer) int {
 // callCore makes one request to the core's command socket and decodes its
 // JSON answer into out.
 func callCore(method, path string, out any) error {
+	return callCoreWithin(commandTimeout, method, path, out)
+}
+
+// callCoreWithin is callCore with its own time limit.
+func callCoreWithin(timeout time.Duration, method, path string, out any) error {
 	client := &http.Client{
-		Timeout: commandTimeout,
+		Timeout: timeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)

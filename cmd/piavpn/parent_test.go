@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/api"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/portforward"
@@ -122,10 +123,34 @@ func TestParentKeepsTryingToStartTheCore(t *testing.T) {
 // useStatusReaders replaces the readers of wg0 and the firewall that
 // "piavpn status" uses.
 func useStatusReaders(t *testing.T, wg netcfg.Status, wgErr error, b firewall.Blocked, bErr error) {
-	oldWG, oldBlocked := tunnelStatus, blockedEgress
-	t.Cleanup(func() { tunnelStatus, blockedEgress = oldWG, oldBlocked })
+	oldWG, oldBlocked, oldRuntime := tunnelStatus, blockedEgress, coreRuntime
+	t.Cleanup(func() { tunnelStatus, blockedEgress, coreRuntime = oldWG, oldBlocked, oldRuntime })
 	tunnelStatus = func() (netcfg.Status, error) { return wg, wgErr }
 	blockedEgress = func(context.Context) (firewall.Blocked, error) { return b, bErr }
+	coreRuntime = func() (api.Runtime, error) { return api.Runtime{}, errors.New("no core") }
+}
+
+func TestStatusShowsRuntime(t *testing.T) {
+	old := statusFile
+	t.Cleanup(func() { statusFile = old })
+	statusFile = filepath.Join(t.TempDir(), "status.json")
+	if err := writeStatus(statusFile, supervisor.Status{State: supervisor.Connected, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	useStatusReaders(t, netcfg.Status{}, errors.New("no wg0"), firewall.Blocked{}, errors.New("no table"))
+	var out bytes.Buffer
+	run([]string{"status"}, &out, &out)
+	if strings.Contains(out.String(), "runtime:") {
+		t.Errorf("a runtime line without the core:\n%s", out.String())
+	}
+	coreRuntime = func() (api.Runtime, error) {
+		return api.Runtime{Goroutines: 34, HeapBytes: 6_500_000, OpenFiles: 18}, nil
+	}
+	out.Reset()
+	run([]string{"status"}, &out, &out)
+	if want := "runtime:    34 goroutines, 6.2 MiB heap, 18 open files"; !strings.Contains(out.String(), want) {
+		t.Errorf("missing %q in:\n%s", want, out.String())
+	}
 }
 
 func TestStatusCommand(t *testing.T) {

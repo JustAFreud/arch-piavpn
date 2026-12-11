@@ -69,6 +69,7 @@ func (s *Server) Commands() http.Handler {
 	mux.HandleFunc("POST /start", s.start)
 	mux.HandleFunc("POST /reconnect", s.reconnect)
 	mux.HandleFunc("GET /regions", s.regions)
+	mux.HandleFunc("GET /runtime", s.runtimeStats)
 	return limitBody(mux)
 }
 
