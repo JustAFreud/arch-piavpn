@@ -26,7 +26,7 @@ func TestAgainstFakePIA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usable, _ := list.Usable([]string{fakepia.Region})
+	usable, _ := list.Usable([]string{fakepia.Region}, true)
 	r := usable[0]
 	s := r.Servers.WireGuard[0]
 	store := &state.Store{Path: filepath.Join(t.TempDir(), "state.json")}

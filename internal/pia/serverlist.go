@@ -108,10 +108,10 @@ func parseServerList(body []byte) (*ServerList, error) {
 	return &list, nil
 }
 
-// Usable returns the wanted regions, in the order given, that support port
-// forwarding (piavpn only uses those), are online and have WireGuard and API
-// servers. Unknown IDs are reported, so a typo does not go unnoticed.
-func (l *ServerList) Usable(ids []string) (usable []Region, unknown []string) {
+// Usable returns the wanted regions, in the order given, that are online,
+// have WireGuard and API servers and, if portForward, support port
+// forwarding. Unknown IDs are reported, so a typo does not go unnoticed.
+func (l *ServerList) Usable(ids []string, portForward bool) (usable []Region, unknown []string) {
 	for _, id := range ids {
 		i := slices.IndexFunc(l.Regions, func(r Region) bool { return r.ID == id })
 		if i < 0 {
@@ -119,7 +119,7 @@ func (l *ServerList) Usable(ids []string) (usable []Region, unknown []string) {
 			continue
 		}
 		r := l.Regions[i]
-		if r.PortForward && !r.Offline && len(r.Servers.WireGuard) > 0 && len(r.Servers.Meta) > 0 {
+		if (r.PortForward || !portForward) && !r.Offline && len(r.Servers.WireGuard) > 0 && len(r.Servers.Meta) > 0 {
 			usable = append(usable, r)
 		}
 	}

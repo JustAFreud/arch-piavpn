@@ -25,7 +25,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | Variable | Default | Meaning |
 |---|---|---|
 | `PIA_REGIONS` | *(required)* | PIA region ids in order of preference, comma-separated, e.g. `de-frankfurt,nl_amsterdam`. The next region is used when one fails. |
-| `PORT_FORWARDING` | `true` | Obtain and keep a forwarded port. |
+| `PORT_FORWARDING` | `true` | Obtain and keep a forwarded port. Only regions with port forwarding are used; with `false`, the others (such as most US regions) are too. |
 | `WEBUI_PORT` | `8080` | qBittorrent's WebUI port, reachable from the LAN. Must match qBittorrent's own setting. |
 | `INBOUND_PORTS` | *(none)* | Extra TCP ports reachable from the LAN, comma-separated. |
 | `WEBUI_ALLOWED_CIDRS` | *(any)* | IPv4 networks allowed to reach the WebUI, e.g. `192.168.1.0/24`. |

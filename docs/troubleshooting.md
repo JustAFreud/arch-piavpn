@@ -112,8 +112,9 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
   - `getting the server list`: PIA's list server or the DoH servers are unreachable from the
     host. Check the host's internet connection and that outbound HTTPS (443) is allowed.
   - `none of PIA_REGIONS is online with port forwarding`: a typo in a region id, or regions
-    without port forwarding. The warning "PIA_REGIONS lists regions PIA does not have" names
-    unknown ids.
+    without port forwarding (most US regions). The warning "PIA_REGIONS lists regions PIA
+    does not have" names unknown ids. With `PORT_FORWARDING=false` the message is `none of
+    PIA_REGIONS is online`, and regions without port forwarding are used too.
   - `addKey` with a 5xx status: the server is busy or down; the next region is tried at once.
   - `no WireGuard handshake within 20s (is UDP to the server blocked?)`: the server registered
     the key, but WireGuard's UDP packets do not get through. Check that the host's firewall

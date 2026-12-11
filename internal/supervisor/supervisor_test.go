@@ -39,6 +39,7 @@ type world struct {
 	created     int  // times wg0 was created
 	// PIA
 	tokenErr    error
+	tokenCalls  []time.Time      // when Token was called (fake clock)
 	addKeyErr   map[string]error // by region
 	listErr     error
 	invalidated int
@@ -121,12 +122,15 @@ func (w *world) ServerList(context.Context) (*pia.ServerList, bool, error) {
 	for i := 2; i <= w.ukServers; i++ {
 		uk.Servers.WireGuard = append(uk.Servers.WireGuard, pia.Server{IP: netip.AddrFrom4([4]byte{203, 0, 113, byte(10 + i)}), CN: fmt.Sprintf("uk-%d", i)})
 	}
-	return &pia.ServerList{Regions: []pia.Region{uk, region("nl", "203.0.113.2"), region("de", "203.0.113.3")}}, false, nil
+	us := region("us", "203.0.113.4") // like PIA's US regions: no port forwarding
+	us.PortForward = false
+	return &pia.ServerList{Regions: []pia.Region{uk, region("nl", "203.0.113.2"), region("de", "203.0.113.3"), us}}, false, nil
 }
 
 func (w *world) Token(context.Context) (config.Secret, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.tokenCalls = append(w.tokenCalls, w.now)
 	return config.NewSecret("token"), w.tokenErr
 }
 

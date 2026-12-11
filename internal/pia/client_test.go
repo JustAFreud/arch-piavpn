@@ -96,7 +96,7 @@ func region(t *testing.T, p *fakepia.Server) Region {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usable, _ := list.Usable([]string{fakepia.Region})
+	usable, _ := list.Usable([]string{fakepia.Region}, true)
 	if len(usable) != 1 {
 		t.Fatal("fake region not usable")
 	}

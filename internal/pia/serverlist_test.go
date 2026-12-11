@@ -61,7 +61,7 @@ func TestRealListVerifiesWithThePinnedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usable, unknown := list.Usable([]string{"uk", "nosuchregion", "uk_manchester"})
+	usable, unknown := list.Usable([]string{"uk", "nosuchregion", "uk_manchester"}, true)
 	if len(usable) != 2 || usable[0].ID != "uk" || usable[1].ID != "uk_manchester" {
 		t.Errorf("usable = %v, want uk then uk_manchester", ids(usable))
 	}
@@ -141,9 +141,14 @@ func TestUsableSkipsRegionsWithoutPortForwardingOrServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usable, unknown := list.Usable([]string{"nopf", "down", "nowg", "good"})
+	usable, unknown := list.Usable([]string{"nopf", "down", "nowg", "good"}, true)
 	if got := ids(usable); len(got) != 1 || got[0] != "good" || len(unknown) != 0 {
 		t.Errorf("usable = %v, unknown = %v; want [good], []", got, unknown)
+	}
+	// Without port forwarding, a region without it is fine.
+	usable, _ = list.Usable([]string{"nopf", "down", "nowg", "good"}, false)
+	if got := ids(usable); len(got) != 2 || got[0] != "nopf" || got[1] != "good" {
+		t.Errorf("without port forwarding, usable = %v; want [nopf good]", got)
 	}
 }
 
