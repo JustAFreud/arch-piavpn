@@ -23,4 +23,10 @@ When the tunnel is down it answers SERVFAIL immediately and never falls back to 
 ## Consequences
 - One binary knows tunnel state and DNS state together.
 - No local DNSSEC validation; it relies on a validating upstream over an authenticated channel.
+  With `plain` or `pia`, the channel is the tunnel to PIA's server only; past it, answers are as
+  trustworthy as plain DNS.
+- Queries are rebuilt, not passed on, so client EDNS options (such as a client subnet) never
+  leave. The DNSSEC flags are kept.
+- Several upstream addresses are tried with overlap (the next after a second of silence), so one
+  address blocked on the way does not stop DNS.
 - The forwarder is security-sensitive code: fuzzed, and covered by the leak tests.

@@ -174,12 +174,16 @@ A forwarder on `127.0.0.1:53` (UDP and TCP) answers every DNS query in the names
   The firewall's `dns_redirect` sends any other port-53 query there too, whatever server it
   was addressed to (a hardcoded `8.8.8.8`, an edited resolv.conf).
 - **Upstream (`DNS_MODE`):**
-  - `doh` (default): DNS-over-HTTPS to the provider's fixed addresses (`DNS_PROVIDER`), in
-    order. HTTP/2 connections are kept and reused, and checked with pings.
+  - `doh` (default): DNS-over-HTTPS to the provider's fixed addresses (`DNS_PROVIDER`). HTTP/2
+    connections are kept and reused, and checked with pings.
   - `plain`: plain DNS to the provider's addresses, over UDP, and TCP when an answer is too
     large.
   - `pia`: plain DNS to PIA's resolvers, which come with each connection (addKey's
     `dns_servers`) and are reachable only through the tunnel.
+
+  Each query goes first to the address that answered last. If it fails, the next is asked at
+  once; if it is silent for a second (dropped packets give no error), the next is asked too, and
+  the first answer wins. One unreachable address thus costs a second, not every query.
 
   The forwarder's sockets carry the DNS mark (`0x5153`): exempt from the redirect, and routed
   into the tunnel like everything else. The firewall gives the mark no way out of `eth0`.
