@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
+	"strconv"
+	"sync"
 
 	"github.com/JustAFreud/arch-piavpn/assets"
+	"github.com/JustAFreud/arch-piavpn/internal/api"
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
@@ -102,7 +106,48 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		}
 	}
 	sup = supervisor.New(cfg, base, fw, tunnel, service, pf, log, func(st supervisor.Status) { publishStatus(log, st) })
-	return sup, nil
+	control := &api.Server{
+		Gateway: sup,
+		ServerList: func(ctx context.Context) (*pia.ServerList, error) {
+			list, _, err := service.ServerList(ctx)
+			if errors.Is(err, pia.ErrCacheNotSaved) {
+				err = nil // the list itself is fine
+			}
+			return list, err
+		},
+		Configured: cfg.PIA.Regions,
+		Username:   cfg.ControlAPI.Username,
+		Password:   cfg.ControlAPI.Password,
+		Log:        log,
+	}
+	return &gateway{tunnel: sup, control: control, log: log}, nil
+}
+
+// gateway runs the tunnel together with its two control interfaces: the
+// control API for qBittorrent and the command socket for the CLI.
+type gateway struct {
+	tunnel  tunnelRunner
+	control *api.Server
+	log     *slog.Logger
+}
+
+func (g *gateway) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		api.Serve(ctx, "control API", listenControlAPI, g.control.ControlAPI(), api.ControlAPILimits, g.log)
+	})
+	wg.Go(func() {
+		listen := func() (net.Listener, error) { return api.ListenSocket(socketPath) }
+		api.Serve(ctx, "command socket", listen, g.control.Commands(), api.CommandLimits, g.log)
+	})
+	g.tunnel.Run(ctx)
+	wg.Wait()
+}
+
+// listenControlAPI listens on loopback only: the API is for processes in
+// this network namespace (qBittorrent), never for the LAN or the tunnel.
+var listenControlAPI = func() (net.Listener, error) {
+	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(config.ControlAPIPort)))
 }
 
 // allowing wraps dial so each address is added to the firewall's bootstrap

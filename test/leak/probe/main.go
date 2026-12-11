@@ -21,7 +21,10 @@
 // inbound path can be tested without qBittorrent.
 //
 // "probe get URL" fetches URL and prints the body, as qBittorrent would
-// (the end-to-end tests use it to reach the fake server through the tunnel).
+// (the end-to-end tests use it to reach the fake server through the tunnel,
+// and the control API). "probe put URL BODY" sends a JSON PUT the same way,
+// as qBittorrent's image does to restart the VPN. Credentials can be in the
+// URL (http://user:password@...). Both exit 1 unless the answer is 200.
 package main
 
 import (
@@ -62,7 +65,9 @@ func main() {
 	case len(os.Args) > 2 && os.Args[1] == "serve":
 		serve(os.Args[2:])
 	case len(os.Args) == 3 && os.Args[1] == "get":
-		os.Exit(get(os.Args[2]))
+		os.Exit(request(http.MethodGet, os.Args[2], ""))
+	case len(os.Args) == 4 && os.Args[1] == "put":
+		os.Exit(request(http.MethodPut, os.Args[2], os.Args[3]))
 	default:
 		os.Exit(probeAll())
 	}
@@ -324,16 +329,25 @@ func serve(ports []string) {
 	os.Exit(1)
 }
 
-func get(url string) int {
+// request sends one request and prints the answer's body.
+func request(method, url, body string) int {
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body)) //nolint:gosec // a test tool; the URL is the test's own
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	c := http.Client{Timeout: 10 * time.Second}
-	resp, err := c.Get(url) //nolint:noctx,gosec // a test tool; the URL is the test's own
+	resp, err := c.Do(req) //nolint:gosec // a test tool; the URL is the test's own
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	fmt.Print(string(body))
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	fmt.Print(string(answer))
 	if resp.StatusCode != http.StatusOK {
 		fmt.Fprintln(os.Stderr, resp.Status)
 		return 1

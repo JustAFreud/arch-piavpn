@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -159,10 +160,11 @@ type Supervisor struct {
 	// avoid is a server not to pick next: the one the last attempt failed
 	// on, or the one a requested reconnect left.
 	avoid       string
-	requestedAt time.Time // when the last requested connection may start
-	authRetryAt time.Time // after refused credentials, no attempt before this
-	authErr     error     // the refusal, shown again while waiting
-	status      Status
+	requestedAt time.Time              // when the last requested connection may start
+	authRetryAt time.Time              // after refused credentials, no attempt before this
+	authErr     error                  // the refusal, shown again while waiting
+	status      Status                 // owned by Run
+	published   atomic.Pointer[Status] // the last status published, for Status()
 	specMu      sync.Mutex
 	spec        firewall.Spec
 }
@@ -208,6 +210,21 @@ func (s *Supervisor) Reconnect() {
 			s.req.reconnect = true
 		}
 	})
+}
+
+// Status returns the last status Run published; safe from any goroutine.
+func (s *Supervisor) Status() Status {
+	if st := s.published.Load(); st != nil {
+		return *st
+	}
+	return Status{State: Init, PortForwarding: s.pf != nil}
+}
+
+// publish makes the status visible: to Status() and to onStatus.
+func (s *Supervisor) publish() {
+	st := s.status
+	s.published.Store(&st)
+	s.onStatus(st)
 }
 
 // Running reports the wanted state: false from Stop until Start.
@@ -387,7 +404,7 @@ func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, error) {
 	}
 	usable, unknown := list.Usable(s.cfg.PIA.Regions, s.pf != nil)
 	if len(unknown) > 0 {
-		s.log.Warn("PIA_REGIONS lists regions PIA does not have", "regions", unknown)
+		s.log.Warn("PIA_REGIONS lists regions PIA does not have; 'piavpn regions' lists them", "regions", unknown)
 	}
 	res.regions = len(usable)
 	if len(usable) == 0 {
@@ -395,7 +412,7 @@ func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, error) {
 		if s.pf != nil {
 			what = "online with port forwarding"
 		}
-		return res, fmt.Errorf("none of PIA_REGIONS is %s; check the region ids", what)
+		return res, fmt.Errorf("none of PIA_REGIONS is %s; 'piavpn regions' lists the ids", what)
 	}
 	res.region = usable[s.next%len(usable)]
 	if server, ok := s.lastServer(res.region); ok {
@@ -541,7 +558,7 @@ func (s *Supervisor) forwardPort(ctx context.Context) {
 	}
 	if s.status.Port == nil || *s.status.Port != st {
 		s.status.Port = &st
-		s.onStatus(s.status)
+		s.publish()
 	}
 }
 
@@ -661,7 +678,7 @@ func (s *Supervisor) set(st State, err error) {
 	if err != nil {
 		s.status.LastError = err.Error()
 	}
-	s.onStatus(s.status)
+	s.publish()
 }
 
 func (s *Supervisor) dohAddrs() []netip.Addr {
