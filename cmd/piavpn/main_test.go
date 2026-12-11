@@ -16,6 +16,8 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "no args shows usage", args: nil, wantCode: 2, wantStderr: "Usage:"},
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: "dev"},
+		{name: "the name repeated, as docker compose run passes it", args: []string{"piavpn", "version"}, wantCode: 0, wantStdout: "dev"},
+		{name: "only the name", args: []string{"piavpn"}, wantCode: 2, wantStderr: "Usage:"},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage:"},
 		{name: "unknown command", args: []string{"bogus"}, wantCode: 2, wantStderr: `unknown command "bogus"`},
 	}

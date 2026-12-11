@@ -12,8 +12,40 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 - **Hardened:** read-only filesystem, a single Linux capability (`NET_ADMIN`), credentials as
   Docker secrets.
 
-> **Status: under development.** It is not usable yet. Progress is tracked by milestone; see
-> `docs/` for the design and `docs/decisions/` for the reasoning behind it.
+## Requirements
+
+- A Linux host (x86-64) with the WireGuard kernel module: built into Linux 5.6 and later. Check
+  with `sudo modprobe wireguard && lsmod | grep wireguard`.
+- Docker Engine 25 or later, with the Compose plugin 2.17 or later.
+- `make` and `sudo`, for the secret files.
+- A Private Internet Access subscription: the username (like `p1234567`) and password.
+
+## Quick start
+
+```sh
+git clone https://github.com/JustAFreud/arch-piavpn.git && cd arch-piavpn
+cp .env.example .env              # then edit: PIA_REGIONS, PUID/PGID, QBT_CONFIG_DIR, DOWNLOADS_DIR
+make image                        # builds arch-piavpn:dev (Docker only; no Go needed)
+echo VPN_IMAGE=arch-piavpn:dev >> .env
+make secrets                      # asks for the PIA username and password
+docker compose run --rm vpn piavpn check
+docker compose up -d
+docker compose exec vpn piavpn status
+```
+
+- `make image` builds the image locally. Published images come with the first release.
+- `docker compose run --rm vpn piavpn check` reports every configuration problem at once, with
+  its fix.
+- `docker compose up -d` starts the vpn container. qBittorrent starts once it is healthy: the
+  tunnel is up and DNS answers through it, usually within 30 seconds.
+- `piavpn status` should show `CONNECTED` and, after a few seconds, a `port`.
+- qBittorrent's WebUI is on `http://HOST:8080` (`WEBUI_PORT`). The user is `admin`. qBittorrent's
+  image makes up a password on first start and keeps it in a file only `PUID` can read:
+  `cat qbittorrent/qBittorrent/config/.webui_auto_password` (under `QBT_CONFIG_DIR`). Change it
+  under Options, WebUI if you like; the image keeps your change.
+- Within a minute, qBittorrent's listening port is the forwarded port, bound to `wg0`.
+- `docker compose exec vpn piavpn regions` lists the region ids for `PIA_REGIONS`, and which of
+  them forward ports.
 
 ## Configuration
 
@@ -47,8 +79,8 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `/run/secrets/control_api_password` | `CONTROL_API_PASSWORD_FILE` | with `CONTROL_API_USERNAME`; 12-128 letters and digits. `make secrets` copies it from `.env` |
 | `/run/secrets/qbt_api_key` | `QBT_API_KEY_FILE` | with `QBT_PUSH=true`. `make qbt-api-key` saves it |
 
-Secret files hold one line, and must be owned by root with mode `0400` on the host
-(`make secrets` sets this up). The ports 53 and 8000 are used inside the container and cannot be
+Secret files hold one line, and must be owned by root with mode `0400` on the host.
+`make secrets` sets this up, in `./secrets`, or in `SECRETS_DIR` if `.env` sets it. The ports 53 and 8000 are used inside the container and cannot be
 chosen for the WebUI or inbound ports.
 
 qBittorrent's image learns the forwarded port from piavpn's control API on `127.0.0.1:8000`
@@ -60,7 +92,7 @@ the image restarts the VPN every few minutes looking for one.
 control API, piavpn can set the port itself through qBittorrent's WebUI API (qBittorrent 5.2 or
 later), with an API key: create one in the WebUI (Options, WebUI, API key), add
 `COMPOSE_FILE=compose.yaml:compose.qbt-push.yaml` to `.env`, run `make qbt-api-key` and paste
-the key, then `docker compose up -d --force-recreate vpn`. piavpn sets the listening port, turns
+the key, then `docker compose up -d --force-recreate`. piavpn sets the listening port, turns
 UPnP and random ports off and binds qBittorrent to the tunnel. It checks every minute, and
 logs "qBittorrent: listening on the forwarded port" when it changes something. The WebUI must
 use HTTP (the request never leaves the container's loopback).
@@ -69,7 +101,7 @@ use HTTP (the request never leaves the container's loopback).
 open the network), and only containers sharing the vpn container's network reach it. If you
 add containers there besides qBittorrent, keep them out of it with three lines in `.env`, then
 `chmod 600 .env`, `make secrets` (it copies the password into the secret file piavpn reads; run
-it again after changing the password) and `docker compose up -d`:
+it again after changing the password) and `docker compose up -d --force-recreate`:
 
 ```sh
 COMPOSE_FILE=compose.yaml:compose.control-api-auth.yaml
@@ -95,6 +127,36 @@ docker compose exec vpn piavpn regions     # PIA's regions: which forward ports,
 Requested reconnects are at most once a minute. A stop lasts until `start`, or until the
 container restarts. A restart, by contrast, returns to the same server and forwarded port.
 
+piavpn looks after itself: a lost tunnel is reconnected, a server whose port forwarding or DNS
+keeps failing is left for another one, and a changed firewall or routing table is put back.
+Docker's health status (`docker compose ps`) shows when something is wrong; the container never
+exits because of it, so qBittorrent never loses the kill switch.
+
+## Upgrading and rolling back
+
+Note the image in use first, to roll back to: `docker compose images vpn`.
+
+```sh
+git pull                          # the compose file and documentation
+make image                        # a new arch-piavpn:dev (for published images: docker compose pull)
+docker compose up -d              # recreates what changed, qBittorrent with the vpn container
+```
+
+- piavpn returns to the same server and forwarded port after an upgrade: they are kept in the
+  `state` volume.
+- qBittorrent's network belongs to the vpn container, so it must restart whenever that
+  container does. `docker compose up -d` (the whole project) and `docker compose restart vpn`
+  see to it. Restarting or recreating the vpn container alone does not: `docker restart`,
+  `docker compose up -d --force-recreate vpn`, or Watchtower, which updates one container at a
+  time. Both services carry the label that tells Watchtower to skip them. If it happens, see
+  `docs/troubleshooting.md` ("qBittorrent has no network").
+- To keep a known-good image before building a new one: `docker tag arch-piavpn:dev
+  arch-piavpn:previous`.
+
+**Rolling back:** set `VPN_IMAGE` in `.env` to the earlier image (a tag, or `name@sha256:...`),
+then `docker compose up -d`. An older piavpn ignores a state file it does not understand and
+fetches everything in it again. The forwarded port may change once.
+
 ## Documentation
 
 | Document | Contents |
@@ -105,8 +167,6 @@ container restarts. A restart, by contrast, returns to the same server and forwa
 | `docs/development.md` | Development environment, everyday commands, the test stack and fake PIA, adding a setting |
 | `docs/decisions/` | Architecture decision records |
 | `SECURITY.md` | How to report a vulnerability |
-
-The quick start is added once the container can connect.
 
 ## License
 

@@ -41,3 +41,7 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
   the Docker gateway, so it never leaves the Docker network, and the firewall drops it.
 - Rules that are not ours or the kernel's are removed by the watchdog, wherever they are.
 - The qBittorrent container must not have `NET_RAW` or `NET_ADMIN`, so it cannot forge marks.
+- The kernel records where blocked TCP and UDP packets were going (`blocked_dst`, at most 64
+  entries for an hour), for `piavpn status`. It is filled by its own rule before the drop, so a
+  full set changes nothing (`TestLiveFullBlockedSetStillDrops`). The drift check ignores only
+  that set's contents.

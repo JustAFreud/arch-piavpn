@@ -1,8 +1,9 @@
 # Optional: basic auth on piavpn's control API (127.0.0.1:8000).
 #
 # Turn it on with three lines in .env, keep .env at mode 0600 (it now holds a
-# password), and run "make secrets", which copies the password into the
-# secret file piavpn reads (again after changing it):
+# password), run "make secrets", which copies the password into the secret
+# file piavpn reads, then "docker compose up -d --force-recreate". Both again
+# after changing the password: piavpn reads it when it starts.
 #
 #   COMPOSE_FILE=compose.yaml:compose.control-api-auth.yaml
 #   CONTROL_API_USERNAME=qbit
