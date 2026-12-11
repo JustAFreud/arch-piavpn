@@ -2,8 +2,9 @@
 # End-to-end with the real qBittorrent image (the one pinned in
 # compose.yaml), against the fake PIA. Its port script must read the
 # forwarded port from piavpn's control API and set it in qBittorrent, bound
-# to wg0, so peers reach it through the tunnel; and follow the port when it
-# changes. Then the same with basic auth on the control API
+# to wg0, so peers reach it through the tunnel; follow the port when it
+# changes; and be back on it after the vpn container is recreated or
+# restarted. Then the same with basic auth on the control API
 # (compose.control-api-auth.yaml), and with piavpn setting the port itself
 # through qBittorrent's API key (compose.qbt-push.yaml).
 #
@@ -114,6 +115,54 @@ if wait_new_tunnel "$tunnel_ip" 120 && wait_port "$old" 90 >/dev/null; then
 else
   fail "piavpn reconnect did not give a new port (from $old)"
 fi
+
+echo "==> qBittorrent follows a new or restarted vpn container"
+# qBittorrent joins the vpn container's network namespace. A new vpn
+# container, or a restarted one, has a new namespace: qBittorrent must be
+# restarted into it, or it is left in the old one, with no way out.
+same_namespace() {
+  local a b
+  a="$(docker inspect -f '{{.State.Pid}}' "$(vpn)")"
+  b="$(docker inspect -f '{{.State.Pid}}' "$(qbt)")"
+  [[ "$(sudo readlink "/proc/$a/ns/net")" == "$(sudo readlink "/proc/$b/ns/net")" ]]
+}
+# after_change NAME: qBittorrent is in the vpn container's namespace, and
+# has the same forwarded port again (piavpn keeps it in /state).
+after_change() {
+  if ! wait_status CONNECTED 120 || ! wait_port "" 60 >/dev/null; then
+    fail "$1: the tunnel did not come back"
+    stack_logs
+    return
+  fi
+  if same_namespace; then
+    pass "$1: qBittorrent is in the vpn container's network namespace"
+  else
+    fail "$1: qBittorrent was left in the old network namespace"
+  fi
+  expect "$1: the same forwarded port" "$(port)" "$old"
+  check_port "$1"
+}
+old="$(port)"
+
+# A changed setting, applied as the README says: compose recreates the vpn
+# container, and qBittorrent with it.
+echo "LOG_LEVEL=debug" >>"$STACK_WORK/.env"
+compose up -d --wait --wait-timeout 300 >/dev/null 2>&1
+after_change "changed setting, up -d"
+
+# compose restart vpn restarts qBittorrent too (depends_on: restart: true).
+compose restart vpn >/dev/null 2>&1
+after_change "compose restart vpn"
+
+# Docker restarting the vpn container by itself (its restart policy) does
+# not: qBittorrent keeps the old namespace, which has lost eth0. The
+# documented fix (docs/troubleshooting.md) brings it back.
+docker restart "$(vpn)" >/dev/null
+wait_status CONNECTED 120 >/dev/null || true
+expect "docker restart vpn: qBittorrent's old namespace has no eth0" \
+  "$(docker exec "$(qbt)" sh -c 'ls /sys/class/net' 2>/dev/null | grep -cx eth0)" 0
+compose up -d --force-recreate --wait --wait-timeout 300 qbittorrent >/dev/null 2>&1
+after_change "docker restart vpn, then the fix"
 stack_cleanup
 
 echo "==> with basic auth on the control API"

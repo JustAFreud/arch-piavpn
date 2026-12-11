@@ -247,6 +247,41 @@ The `/state` volume survives restarts and upgrades. It holds:
 It never holds the PIA username or password, or the WireGuard private key. A file from another
 schema version, or a damaged one, is ignored and replaced: everything in it can be fetched again.
 
+## How packets flow
+
+Out, from any process in the namespace (qBittorrent, or piavpn itself):
+
+```
+ a process in the namespace
+   │
+   ├─ DNS, to any server ──► nft dns_redirect ──► piavpn's forwarder, 127.0.0.1:53
+   │                                                │ asks its upstream, socket mark 0x5153
+   │                                                ▼
+   └─ any other packet ─────────────────────────► routing: no mark 0xca6c, so table 51820
+                                                    │
+                       default dev wg0 ◄────────────┘  (without the tunnel: unreachable, so an error)
+                             │
+                             ▼
+                       nft output: out wg0, accept   (any other way out: counted, dropped)
+                             │
+                       WireGuard encrypts it: UDP to the endpoint, socket mark 0xca6c
+                             │ mark 0xca6c, so the main table
+                             ▼
+                       nft output: marked, to the endpoint, accept
+                             │
+                             ▼
+                       eth0 ──► Docker host ──► internet ──► PIA server ──► the destination
+```
+
+In:
+- **A peer, to the forwarded port:** PIA server, through the tunnel, `wg0`. nft input accepts
+  the forwarded port on `wg0` only, and qBittorrent answers through the tunnel.
+- **The LAN, to the WebUI:** host port, `eth0`. nft input accepts `WEBUI_PORT` (and
+  `INBOUND_PORTS`) on `eth0`, optionally from `WEBUI_ALLOWED_CIDRS` only, and gives the
+  connection mark `0x1`. Its replies carry the mark, so routing rule 110 sends them back by the
+  main table through `eth0`, and nft output accepts them. Nothing else from the namespace can
+  reach the LAN.
+
 ## The kill switch: two independent layers
 
 Either layer alone keeps traffic off the internet. The leak matrix (`make leak`) removes each
@@ -338,6 +373,7 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `internal/state` | what piavpn remembers across restarts (`/state/state.json`) |
 | `internal/api` | the control API and the command socket |
 | `internal/dns` | the DNS forwarder on 127.0.0.1:53 and its health canary |
+| `internal/qbit` | setting qBittorrent's port through its WebUI API (`QBT_PUSH`) |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
 | `test/hardening` | checks the running stack's isolation |
 | `test/leak` | the leak matrix and its probe |

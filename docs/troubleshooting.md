@@ -66,6 +66,32 @@ and last error.
 - The `vpn` service was started with `network_mode: host` or without a network. Use the provided
   `compose.yaml`; the firewall and routes must live in the container's own namespace.
 
+## WebUI
+
+### The WebUI does not load
+- **Confirm:** `docker compose ps`. qBittorrent starts only once the vpn container is healthy;
+  if it is not, start with `piavpn status` and the sections below.
+- The WebUI is published by the **vpn** service: qBittorrent has the vpn container's network,
+  so its own service cannot publish ports. Compose refuses with "conflicting options: port
+  publishing and the container type network mode".
+- `WEBUI_PORT` must equal qBittorrent's own WebUI port (Options, WebUI). If you changed it in
+  qBittorrent, set `WEBUI_PORT` to match and run `docker compose up -d`.
+- `WEBUI_BIND` is the host address it is published on: `127.0.0.1` makes it reachable from
+  the host only.
+- With `WEBUI_ALLOWED_CIDRS`, the browser's address must be in one of the networks.
+  Connections from the Docker host itself may arrive from the vpn network's gateway (the first
+  address of `VPN_SUBNET`).
+- If the vpn container was restarted or recreated on its own, see "qBittorrent has no network"
+  under Updates and restarts.
+
+### "Unauthorized" (HTTP 401) in the browser
+- qBittorrent checks each request's `Host` header against its own port and the names it knows.
+  It answers 401 when reached on another port (published as `9090:8080`, say) or under a name it
+  does not know (through a reverse proxy).
+- **Fix:** publish the same port on both sides, as `compose.yaml` does. Or add the name under
+  qBittorrent's Options, WebUI, "Server domains", or turn off "Enable Host header validation"
+  there. A reverse proxy should pass the original `Host` header.
+
 ## Kill switch
 
 ### `piavpn status` shows "blocked: N outgoing packets dropped"
@@ -137,6 +163,21 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
   is harmless unless it persists for days: after 7 days without a fresh list piavpn cannot
   connect. Check the host's access to `serverlist.piaservers.net`.
 
+### "server list signature is invalid", "certificate signed by unknown authority", or `tls: public CA (region name)`
+- piavpn checks PIA's server list against PIA's signing key, and each server's certificate
+  against PIA's CA. Both are pinned in the image (`assets/`).
+- `tls: public CA (region name)` in `piavpn status`: the server's certificate did not verify
+  against the pinned CA. piavpn checked it instead under the region's public `pvt.site` name
+  with public CAs, which PIA's servers also present. The connection is verified either way. If
+  it shows on every server, PIA has probably changed its CA; a newer image follows.
+- `server list signature is invalid: not signed by PIA's key`: piavpn ignores the list and uses
+  its last verified copy (see above). Either PIA changed its key, which affects every user and
+  needs a newer image, or something on the way altered the list.
+- `x509: certificate signed by unknown authority` when requesting a token or a DNS lookup: a
+  proxy or firewall on the host's network intercepts TLS. piavpn never accepts that; exempt the
+  host from TLS inspection.
+- `make live` (on a development machine) checks the pinned key and CA against PIA's servers.
+
 ### "no WireGuard handshake for too long; reconnecting" or "the tunnel lost its peer; reconnecting"
 - The connection to the server died (server restart, network change on the host). piavpn
   reconnects on its own, to the same region first. Occasional reconnects are normal; constant
@@ -149,6 +190,16 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
 - It happens at most every 30 minutes. If it repeats every half hour, the fault is not one
   server's: see "no forwarded port yet" and "Names do not resolve" below for the causes
   (PIA's port service, the DNS provider, `DNS_UPSTREAMS`).
+
+### Slow speeds
+- **A forwarded port first:** `piavpn status` should show a `port`, and qBittorrent's listening
+  port should match it. Without one, peers cannot connect to you, only you to them.
+- **The region:** a region close to you, with port forwarding, is usually fastest.
+  `piavpn reconnect` moves to another server of the same region.
+- **Stalls on large transfers,** or uploads far slower than downloads: lower `WG_MTU` (1380,
+  then 1280) and `docker compose up -d`.
+- WireGuard runs in the host's kernel and costs little CPU; `docker stats` shows whether the
+  host is the limit. DNS settings do not affect transfer speed.
 
 ### "the core exited" and "restarting the core"
 - piavpn's worker process stopped unexpectedly and the parent restarted it; the firewall stayed
@@ -248,7 +299,7 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 ### "qBittorrent: cannot set its listening port; retrying" (`QBT_PUSH`)
 - **"refused the API key":** the key in the secret file is not qBittorrent's current one (it was
   rotated or deleted, or copied with a mistake). Create one in the WebUI (Options, WebUI, API
-  key), `make qbt-api-key`, then `docker compose up -d --force-recreate vpn`.
+  key), `make qbt-api-key`, then `docker compose up -d --force-recreate`.
 - **"does not answer":** qBittorrent is not running, or its WebUI is not on `WEBUI_PORT` over
   HTTP. `WEBUI_PORT` must match qBittorrent's own WebUI port, and HTTPS in qBittorrent's WebUI
   settings must be off.
@@ -284,3 +335,29 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 ### "waiting before the requested connection; they are at least a minute apart"
 - Normal after two reconnects (or a stop and a start) within a minute: the second waits, so a
   client looping stop/start cannot churn through PIA's servers.
+
+## Updates and restarts
+
+### qBittorrent has no network after the vpn container restarted or was recreated
+- **Symptom:** the WebUI does not load and qBittorrent has no connections, while
+  `piavpn status` says `CONNECTED`.
+- **Confirm:** `docker compose exec qbittorrent ls /sys/class/net` shows no `eth0`.
+- **Why:** qBittorrent joins the vpn container's network when it starts. The vpn container can
+  get a new network without qBittorrent being restarted:
+  - Docker restarts it by itself (its restart policy, or `docker restart`);
+  - it is recreated on its own (`docker compose up -d --force-recreate vpn`, Watchtower).
+
+  qBittorrent then stays in the old network, which has kept its firewall. Nothing leaks, but
+  nothing gets through either.
+- **Fix:** `docker compose up -d --force-recreate qbittorrent`.
+- **To avoid it:** apply changes with `docker compose up -d` for the whole project, and restart
+  with `docker compose restart vpn`. Both restart qBittorrent too. A host reboot is fine: Docker
+  starts the vpn container first.
+
+### Rolling back an upgrade
+- Set `VPN_IMAGE` in `.env` to the image that worked (`docker compose images` lists the current
+  one; `docker image ls` the others), then `docker compose up -d`.
+- qBittorrent's image is pinned by digest in `compose.yaml`. To roll it back too, check out the
+  earlier `compose.yaml` (`git log -- compose.yaml`).
+- An older piavpn ignores a state file it does not understand. It gets a new token, and the
+  forwarded port may change once.

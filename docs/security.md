@@ -66,7 +66,7 @@ STRIDE category: **S**poofing, **T**ampering, **R**epudiation, **I**nformation d
 | T19 | E | The operator runs the gateway privileged or without no-new-privileges. | Startup warns about extra capabilities and missing no-new-privileges. | `go:internal/preflight.TestProblems` |
 | T20 | T, D | Something in the namespace abuses the control API: stops the tunnel, loops stop/start to churn through PIA's servers or lock the account, floods it with large, slow or many requests, or reaches it from a browser by DNS rebinding. | Listens on 127.0.0.1 only, closed to the LAN and the tunnel. Requests must name `127.0.0.1` or `localhost`. Optional basic auth (`compose.control-api-auth.yaml`), compared in constant time; the password is a secret file in the vpn container (qBittorrent's image takes it only from its environment); refusals are logged at most once a minute, without the credentials. Exact routes; bodies up to 1 KiB, headers up to 4 KiB, 5 s to send them, 16 connections. A stop keeps the network closed (nothing leaks; only qBittorrent's connectivity is lost, which a compromised qBittorrent could cause anyway). Requested connections are at least a minute apart, and never cut short the wait after refused credentials. | `go:internal/api.TestControlAPIRoutes`, `go:internal/api.TestPutVPNStatusRejectsBadBodies`, `go:internal/api.TestBasicAuth`, `go:internal/api.TestOnlyLocalHostNames`, `go:internal/api.TestSlowHeadersAreCutOff`, `go:internal/api.TestOversizedHeadersAreRefused`, `go:internal/api.TestOversizedBodyIsRefused`, `go:internal/api.TestConnectionLimit`, `go:internal/api.FuzzControlAPI`, `go:internal/supervisor.TestRequestedConnectionsAreSpaced`, `go:internal/supervisor.TestRequestsDoNotShortenTheAuthWait`, `e2e:control API and CLI`, `e2e:with basic auth on the control API`, `leak:stopped` |
 | T21 | T | The firewall or routing is changed or removed at runtime. | A watchdog compares the live ruleset with the expected one every 30 s and restores it; the live ruleset is also checked against the kill-switch invariants. | `go:internal/firewall.TestLiveTamperIsRepaired`, `go:internal/firewall.TestRepairRestoresATamperedTable`, `go:internal/firewall.TestVerifyCatchesWeakenedRulesets`, `go:internal/netcfg.TestLiveTamperIsRepaired`, `go:internal/netcfg.TestEnsureReplacesWrongRules`, `go:internal/netcfg.TestForeignRulesAreRemoved`, `leak:firewall table deleted`, `leak:catch-all routing rule deleted`, `leak:unreachable route deleted` |
-| T22 | D | The gateway exits or stalls on an error, leaving qBittorrent without a network. | piavpn never exits on errors: a broken setup is reported and checked again; a parent process restarts the worker if it dies; a lost tunnel (no peer, stale handshake, `wg0` deleted) is reconnected; a server whose port forwarding or DNS keeps failing is left for another, at most every 30 minutes; failed regions back off; PIA's addresses are remembered for when DoH is unreachable; port-forwarding failures are retried without touching the tunnel. | `go:cmd/piavpn.TestDaemonBadSetupStaysUpAndRechecks`, `go:cmd/piavpn.TestParentRestartsTheCore`, `go:cmd/piavpn.TestParentKeepsTryingToStartTheCore`, `go:internal/supervisor.TestBacksOffWhenEveryRegionFails`, `go:internal/supervisor.TestBadCredentialsWaitLong`, `go:internal/supervisor.TestStaleHandshakeReconnects`, `go:internal/supervisor.TestDeletedInterfaceIsRecreated`, `go:internal/supervisor.TestNoPortMeansAnotherServer`, `go:internal/supervisor.TestStaleBindMeansAnotherServer`, `go:internal/supervisor.TestFailingDNSMeansAnotherServer`, `go:internal/dns.TestFailingFor`, `go:internal/pia.TestCachedResolver`, `e2e:wg0 deleted`, `e2e:core killed`, `e2e:failover: the first region's server refuses new keys`, `e2e:port forwarding: getSignature rejects the token (401)`, `e2e:port forwarding: PIA refuses the lease`, `go:internal/pia.TestBootstrapHTTP`, `go:internal/pia.TestDoHMakesANewConnectionPerLookup`, `e2e:PIA's token API fails, then recovers` |
+| T22 | D | The gateway exits or stalls on an error, leaving qBittorrent without a network. | piavpn never exits on errors: a broken setup is reported and checked again; a parent process restarts the worker if it dies; a lost tunnel (no peer, stale handshake, `wg0` deleted) is reconnected; a server whose port forwarding or DNS keeps failing is left for another, at most every 30 minutes; Compose restarts qBittorrent into a new or restarted vpn container's network (`up -d`, `restart vpn`), and the troubleshooting guide covers a vpn container restarted alone; failed regions back off; PIA's addresses are remembered for when DoH is unreachable; port-forwarding failures are retried without touching the tunnel. | `go:cmd/piavpn.TestDaemonBadSetupStaysUpAndRechecks`, `go:cmd/piavpn.TestParentRestartsTheCore`, `go:cmd/piavpn.TestParentKeepsTryingToStartTheCore`, `go:internal/supervisor.TestBacksOffWhenEveryRegionFails`, `go:internal/supervisor.TestBadCredentialsWaitLong`, `go:internal/supervisor.TestStaleHandshakeReconnects`, `go:internal/supervisor.TestDeletedInterfaceIsRecreated`, `go:internal/supervisor.TestNoPortMeansAnotherServer`, `go:internal/supervisor.TestStaleBindMeansAnotherServer`, `go:internal/supervisor.TestFailingDNSMeansAnotherServer`, `go:internal/dns.TestFailingFor`, `go:internal/pia.TestCachedResolver`, `e2e:wg0 deleted`, `e2e:core killed`, `e2e:qBittorrent follows a new or restarted vpn container`, `e2e:failover: the first region's server refuses new keys`, `e2e:port forwarding: getSignature rejects the token (401)`, `e2e:port forwarding: PIA refuses the lease`, `go:internal/pia.TestBootstrapHTTP`, `go:internal/pia.TestDoHMakesANewConnectionPerLookup`, `e2e:PIA's token API fails, then recovers` |
 | T23 | S | A test build, which trusts the fake PIA's keys, is published: whoever has those keys could pose as PIA. | The fake's keys are loaded only by code behind the `fakepia` build tag, never in the default build; the test build says so in its version and log. CI checks the image it builds with `scripts/check-release-image.sh` (build tags, version, no fake server); the release workflow runs the same check before pushing. | `ci:image`, `planned:M9` |
 | T24 | I | The PIA token or the port-forward payload is read from the `/state` volume. | Only what can be fetched again is stored: never the credentials or the WireGuard key. The file is mode 0600, inside a volume only root in the container uses; in memory these values never print. A token is reused only for the account it was issued to. | `go:internal/state.TestFileIsPrivate`, `go:internal/state.TestSecretsNeverPrint`, `go:internal/pia.TestTokenSurvivesARestart` |
 | T25 | E, I | PIA hands out a forwarded port that a service in the namespace listens on (the WebUI, the control API, an inbound port), so opening it on the tunnel exposes that service to the internet. | Those ports are reserved: a lease with one is never bound or opened, and is replaced. The forwarded port is accepted on `wg0` only, and closes before each new connection. | `go:internal/portforward.TestReservedPortIsReplaced`, `go:cmd/piavpn.TestReservedPorts`, `go:internal/supervisor.TestForwardsThePortWhileConnected`, `e2e:port forwarding: a port in use inside the gateway is never forwarded`, `e2e:port forwarding`, `leak:connected` |
@@ -89,6 +89,41 @@ privileges, so these limits are tested, not assumed:
 
 Removing a layer needs `NET_ADMIN` in the vpn container, which qBittorrent does not have (T07).
 Why routing alone allows the Docker network: `docs/decisions/0004-kill-switch.md`.
+
+## Checking it yourself
+
+**On a running gateway:**
+- `docker compose exec vpn piavpn status` shows the kill switch at work. `blocked:` counts the
+  packets it kept from leaving since the firewall was last loaded, and lists where the most of
+  them were going (see `docs/troubleshooting.md`).
+- `docker compose exec qbittorrent curl -s https://ifconfig.me` must print a PIA address, never
+  your own.
+- `docker compose exec vpn piavpn health` runs the same check as Docker's health check: the setup,
+  the live firewall and routing against their invariants, the tunnel, the port and DNS.
+- `docker compose exec vpn piavpn stop` takes the tunnel down. The same `curl` must then fail,
+  and `piavpn status` count what it tried. `piavpn start` reconnects.
+
+**The leak matrix** (`make leak`, on a development machine; see `docs/development.md`) starts
+the stack against the fake PIA. It puts the gateway through every state: no configuration,
+connecting, bad credentials, connected, `wg0` deleted, peer removed, core killed, stopped,
+reconnecting, and each kill-switch layer removed in turn. In each state, a probe with
+qBittorrent's privileges tries every way out:
+- TCP, UDP and ICMP to the internet, the LAN and the VPN server directly;
+- DNS to outside servers, and through a rewritten `resolv.conf`;
+- IPv6;
+- the Docker host;
+- sockets bound to `eth0`;
+- the socket marks the firewall trusts, and raw packets.
+
+Meanwhile `tcpdump` on the host captures everything that leaves the vpn container outside the
+tunnel. It needs `sudo` and `tcpdump`, takes about 15 minutes, and prints `ok` or `FAIL` for
+every check. CI runs it on every pull request.
+
+## Reporting a problem
+
+Report vulnerabilities privately, through GitHub: **Security → Report a vulnerability** on the
+repository, not as a public issue. `SECURITY.md` says what to include and how quickly fixes
+follow.
 
 ## Design decisions behind these mitigations
 

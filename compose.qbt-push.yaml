@@ -13,7 +13,8 @@
 #   2. Add to .env:  COMPOSE_FILE=compose.yaml:compose.qbt-push.yaml
 #      (with the auth override too, list both after compose.yaml).
 #   3. Run "make qbt-api-key" and paste the key; it is saved as a secret file.
-#   4. docker compose up -d --force-recreate vpn
+#   4. docker compose up -d --force-recreate
+#      (both services: qBittorrent must restart with the vpn container)
 # After rotating the key in qBittorrent, repeat steps 3 and 4.
 services:
   vpn:

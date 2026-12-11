@@ -61,7 +61,7 @@ services:
     depends_on:
       vpn:
         condition: service_healthy
-        restart: true               # restart qBittorrent when the vpn container is recreated
+        restart: true               # "compose restart vpn" restarts qBittorrent too (its network is vpn's)
     # NET_RAW would let it craft packets; it has no NET_ADMIN, so it cannot
     # change the firewall, routes or socket marks.
     cap_drop: [NET_RAW]

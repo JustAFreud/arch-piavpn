@@ -9,8 +9,9 @@
 # the host should be able to read your PIA password.
 #
 # Usage: make secrets, or scripts/make-secrets.sh from any directory.
-# SECRETS_DIR defaults to secrets/ next to compose.yaml, where Compose looks;
-# ENV_FILE to the .env there.
+# ENV_FILE defaults to the .env next to compose.yaml. SECRETS_DIR, from the
+# environment or else from that .env (where Compose reads it), defaults to
+# secrets/ next to compose.yaml.
 #
 # "make qbt-api-key" (scripts/make-secrets.sh qbt-api-key) asks for
 # qBittorrent's API key instead and replaces the qbt_api_key file (see
@@ -18,7 +19,12 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dir="${SECRETS_DIR:-$root/secrets}"
+env_file="${ENV_FILE:-$root/.env}"
+# env_value NAME: NAME's last value in the .env file, or nothing.
+env_value() { sed -n "s/^$1=//p" "$env_file" 2>/dev/null | tail -1; }
+dir="${SECRETS_DIR:-$(env_value SECRETS_DIR)}"
+dir="${dir:-$root/secrets}"
+[[ "$dir" == /* ]] || dir="$root/$dir" # relative, as Compose reads it: from compose.yaml's directory
 SUDO=sudo
 [[ "$EUID" -eq 0 ]] && SUDO=""
 
@@ -69,7 +75,7 @@ if [[ "${1:-}" == qbt-api-key ]]; then
   $SUDO chown root:root "$dir/qbt_api_key"
   $SUDO chmod 0400 "$dir/qbt_api_key"
   echo "Saved $dir/qbt_api_key (owned by root, mode 0400). Apply it with:"
-  echo "  docker compose up -d --force-recreate vpn"
+  echo "  docker compose up -d --force-recreate"
   exit 0
 fi
 
@@ -78,8 +84,7 @@ write_secret pia_password "PIA password" yes
 
 # The control API's password lives in .env, because qBittorrent's image takes
 # it only from its environment; piavpn reads this copy of it.
-env_file="${ENV_FILE:-$root/.env}"
-password="$(sed -n 's/^CONTROL_API_PASSWORD=//p' "$env_file" 2>/dev/null | tail -1)"
+password="$(env_value CONTROL_API_PASSWORD)"
 password="${password%\"}" password="${password#\"}" # Compose allows quotes
 if [[ -n "$password" ]]; then
   if [[ ! "$password" =~ ^[A-Za-z0-9]{12,128}$ ]]; then

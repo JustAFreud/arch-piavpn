@@ -1,7 +1,8 @@
 # Development guide
 
-This guide is for engineers working on arch-piavpn. It grows with the project.
-The code tour, test layers and conventions sections are added as those parts are built.
+This guide is for engineers working on arch-piavpn: the development machine, the commands and
+test layers, a tour of the code, and the conventions. How the gateway works is in
+`docs/architecture.md`, and why it works that way is in `docs/decisions/`.
 
 ## Development environment
 
@@ -83,7 +84,7 @@ Run `make help` for the full list. The most used ones:
 | `make build` / `make image` | the binary in `bin/`, or the container image |
 | `make test-image` | the test image: piavpn built with `-tags fakepia`, which trusts the fake PIA's keys, plus the fake PIA server. Never publish it (`scripts/check-release-image.sh` rejects it) |
 | `make e2e` | end-to-end tests against the fake PIA over a real WireGuard tunnel: connect, traffic, failover, a deleted `wg0`, a killed core, bad credentials |
-| `make e2e-qbittorrent` | end-to-end with the real qBittorrent image: it takes the forwarded port, binds to `wg0`, is reachable through the tunnel, and follows a new port; then with basic auth on the control API |
+| `make e2e-qbittorrent` | end-to-end with the real qBittorrent image: it takes the forwarded port, binds to `wg0`, is reachable through the tunnel, follows a new port, and is back on it after the vpn container is recreated or restarted; then with basic auth on the control API, and with `QBT_PUSH` |
 | `make hardening` | starts the stack (on the fake PIA) and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
 | `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
@@ -115,6 +116,74 @@ Run `make help` for the full list. The most used ones:
   changes the failing regions (`""` for none), to break PIA after the tunnel is up.
 
 The same fake runs in-process in unit tests (`fakepia.New(t)`), with more failure switches.
+
+## A tour of the code
+
+Every package is listed in `docs/architecture.md` (Code layout). To follow the gateway from
+start to steady state, read in this order:
+
+1. `cmd/piavpn/main.go`: the commands. `run` is the container's main process.
+2. `cmd/piavpn/parent.go`: `run` closes the network, then starts `piavpn core` and restarts it
+   whenever it exits. It never exits on errors itself.
+3. `cmd/piavpn/daemon.go` (`runCore`): closes the network again and starts the watchdog
+   (`killswitch.go`). Then it checks the setup (`check.go`: `internal/config` and
+   `internal/preflight`) until it passes, and opens the inbound ports. It also holds the health
+   check, `healthProblem`.
+4. `cmd/piavpn/wiring.go`: builds the parts from the configuration and runs them together:
+   - the supervisor;
+   - the DNS forwarder;
+   - the control API (`internal/api`);
+   - the optional qBittorrent pusher (`internal/qbit`).
+5. `internal/supervisor/supervisor.go`: the tunnel's state machine. Start at `Run`, then:
+   - `connect`: `pickServer`, `register` (PIA's addKey), `bringUp` (`wg0` and the firewall),
+     then `awaitHandshake`;
+   - `monitor`, every 15 s while connected: the handshake, the forwarded port (`forwardPort`),
+     and `recover`.
+6. `internal/firewall/piavpn.nft.tmpl`: the whole kill switch, with a comment on every rule.
+   `firewall.go` renders and applies it; `verify.go` checks the live table independently of the
+   template.
+7. `internal/portforward`: the port's lease (getSignature, then bindPort every 15 minutes).
+8. `internal/dns`: the forwarder that answers on 127.0.0.1:53, and its upstreams.
+
+Packages talk through small interfaces declared where they are used (`supervisor.Firewall`,
+`supervisor.Tunnel`, `supervisor.PIA`). The tests swap in fakes there, and nothing
+needs a mocking library.
+
+## Conventions
+
+- **Comments say why**, or what a reader cannot see from the code: a protocol detail, a
+  failure the code guards against, a number's origin. They are short, in plain sentences.
+- **Errors say what failed and what to do**, in the user's terms: "PIA refused the username or
+  password; fix the secret files". Wrap with `%w`; never `%v` an error you return.
+- **Secrets never print.** Credentials, tokens, payloads and API keys are `config.Secret`, which
+  formats as `[redacted]`. A test that handles one checks it is absent from the logs.
+- **Never exit on errors.** The gateway retries, reports and keeps the network closed. A
+  container exit would leave qBittorrent without a network.
+- **Test what can break.** Each failure mode in `docs/troubleshooting.md` has a test, at the
+  lowest layer that can show it. Each protection in `docs/security.md` links its tests.
+- **Test keys are made at runtime** (`crypto/rand`). Literal key-shaped strings trip the secret
+  scan.
+- `gofmt` and `golangci-lint` (`make lint`) must be clean; pre-commit runs both.
+
+## Changing the state file
+
+`/state/state.json` (`internal/state`) has a schema version, `state.Version`. A file with any
+other version is ignored and replaced at the next save. That is safe because everything in it
+can be fetched again:
+- the token: from PIA again;
+- the cached addresses: from DNS again;
+- the port lease: a new port.
+
+It is also what makes a rollback safe: an older piavpn ignores a newer file.
+
+- **Adding an optional field** (absent means "unknown"): no version change. Older versions
+  ignore the field, and newer ones read old files without it.
+- **Renaming, removing or changing a field's meaning:** raise `Version`. Upgrading then costs
+  one new token, and possibly a new port. That is acceptable, and simpler than migration code
+  that runs once per user. If a change ever holds something that cannot be fetched again,
+  write a migration from the previous version in `Load` and test it with a saved file of that
+  version.
+- Never store the PIA username or password, or the WireGuard private key.
 
 ## Adding a setting
 
