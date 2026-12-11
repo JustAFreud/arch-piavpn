@@ -159,7 +159,8 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   - `getSignature ... HTTP 401` or `403`: the token was rejected; piavpn gets a new one and
     retries. If it repeats, check that the account still has an active subscription.
   - `getSignature ... HTTP 5xx` or a timeout: PIA's port-forwarding service on that server is
-    down. `piavpn` keeps retrying; a reconnect (another server in the region) often helps.
+    down. `piavpn` keeps retrying; `piavpn reconnect` (another server in the region) often
+    helps, and qBittorrent's image does the same by itself after a few minutes without a port.
   - `PIA gave an unusable port: port N is used inside the gateway`: PIA handed out a port that
     is your `WEBUI_PORT`, 8000, or one of `INBOUND_PORTS`. It is never opened; piavpn asks
     for another one by itself.
@@ -168,11 +169,56 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - Binding has failed for over 20 minutes, so PIA has probably dropped the port.
 - `PIA refused to bind the port: ...` (for example an expired payload): the lease is dropped and
   a new port is requested on the next try. Nothing needs doing.
-- A timeout: the tunnel may be passing handshakes but not traffic. If it repeats, reconnect.
+- A timeout: the tunnel may be passing handshakes but not traffic. If it repeats,
+  `piavpn reconnect`.
 
 ### The port changed
 - Expected after reconnecting to another server (PIA ports belong to a server), about a week
   before a lease expires (every ~2 months), or after PIA refused the old lease.
 - A restart reconnects to the same server when it can, and keeps the port.
-- To start over with a new port, stop the gateway and delete `/state/state.json`; it is
-  rebuilt.
+- To start over with a new port, `piavpn reconnect` (another server, so a new port).
+
+## Control API and commands
+
+### qBittorrent never gets the port
+- **Confirm:** `piavpn status` shows a port. From qBittorrent's container,
+  `docker compose exec qbittorrent curl -s http://127.0.0.1:8000/v1/portforward` shows the
+  same one, and qBittorrent's log has lines from its port script ("Retrieved forwarded port").
+- `{"port":0}`: no port yet; see "no forwarded port yet" above.
+- `Unauthorized`: piavpn's control API has a username (`CONTROL_API_USERNAME`) and qBittorrent's
+  service does not send the same one (`GLUETUN_CONTROL_SERVER_USERNAME` and `_PASSWORD`). The
+  vpn log says "control API: refused requests with wrong or missing credentials".
+- Nothing answers: `GLUETUN_INCOMING_PORT` must be `yes` in qBittorrent's service, and it must
+  share the vpn container's network (`network_mode: service:vpn`). The vpn log shows "control
+  API listening" at start.
+- qBittorrent's image gives up after about 10 minutes without a port and starts unconfigured.
+  The vpn container's health check waits for the port, so this happens only if port forwarding
+  keeps failing; restart qBittorrent once the port is there.
+
+### The tunnel is `STOPPED` and nobody ran `piavpn stop`
+- **Confirm:** the vpn log says who asked: "control API: stop requested" (qBittorrent's image,
+  through the API) or "command: stop" (the CLI).
+- qBittorrent's image restarts the VPN when it gets no usable port: `stopped`, then 5 s later
+  `running`. If it stopped in between (a container restart, say), it starts the VPN again when
+  it next starts.
+- **Fix:** `docker compose exec vpn piavpn start`. Restarting the vpn container also starts it.
+
+### "control API: stop requested" every few minutes
+- qBittorrent's image restarts the VPN, about every 5 minutes, because it gets no usable port.
+- With `PORT_FORWARDING=false` there is never a port: set `GLUETUN_INCOMING_PORT=no` in `.env`
+  (qBittorrent's service), then `docker compose up -d`.
+- Otherwise port forwarding is failing: see "Port forwarding" above.
+
+### `piavpn reconnect`, `stop`, `start` or `regions`: "cannot reach the gateway"
+- These talk to the running gateway, so they work only inside the vpn container, while it runs:
+  `docker compose exec vpn piavpn ...`.
+- While the setup checks fail (`CONFIG_ERROR`) the gateway does not run them; fix the setup
+  first (`piavpn check`).
+
+### "control API: cannot listen; retrying"
+- Something else in the shared network namespace uses port 8000, such as a qBittorrent WebUI
+  set to 8000. Move it to another port (`WEBUI_PORT` must match qBittorrent's own setting).
+
+### "waiting before the requested connection; they are at least a minute apart"
+- Normal after two reconnects (or a stop and a start) within a minute: the second waits, so a
+  client looping stop/start cannot churn through PIA's servers.

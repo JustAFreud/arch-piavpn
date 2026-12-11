@@ -57,9 +57,10 @@ type Options struct {
 	ServerIP           string   // every fake server's address
 	WebIP              string   // what the web API's names resolve to; default ServerIP
 	Regions            []string // region ids, each with one server named fake-<id>-1
-	// RotateServers gives each region a second server, fake-<id>-2 (the
-	// same machine), and makes each server-list fetch name only one of the
-	// two, alternately: PIA's list names a rotating subset of its servers.
+	// RotateServers gives each region four servers, fake-<id>-1 to -4 (all
+	// the same machine), and makes server-list fetches name two of them,
+	// alternately 1 and 2, then 3 and 4: PIA's list names a rotating subset
+	// of each region's servers (two or three of them).
 	RotateServers bool
 	// AddPeer is called by addKey with the client's public key. It returns
 	// the client's tunnel address and the server's public key. The default
@@ -361,21 +362,26 @@ func (p *PIA) token(w http.ResponseWriter, r *http.Request) {
 // buildLists makes the regions' servers, their certificates and the signed
 // server list (two lists in turn, with RotateServers).
 func (p *PIA) buildLists(o Options, ca *x509.Certificate, key *ecdsa.PrivateKey) error {
-	servers := 1
+	nLists, perList := 1, 1
 	if o.RotateServers {
-		servers = 2
+		nLists, perList = 2, 2
 	}
-	lists := make([][]string, servers) // regions as listed in each list
+	lists := make([][]string, nLists) // regions as listed in each list
 	for _, id := range o.Regions {
-		for n := 1; n <= servers; n++ {
-			cn := fmt.Sprintf("fake-%s-%d", id, n)
-			leaf, err := newLeaf(ca, key, cn)
-			if err != nil {
-				return err
+		for l := range nLists {
+			var wg []string
+			for i := range perList {
+				cn := fmt.Sprintf("fake-%s-%d", id, l*perList+i+1)
+				leaf, err := newLeaf(ca, key, cn)
+				if err != nil {
+					return err
+				}
+				p.leafs[cn] = leaf
+				wg = append(wg, fmt.Sprintf(`{"ip":%q,"cn":%q}`, o.ServerIP, cn))
 			}
-			p.leafs[cn] = leaf
-			lists[n-1] = append(lists[n-1], fmt.Sprintf(`{"id":%q,"name":"Fake %s","dns":"%s.pvt.site","port_forward":true,"offline":false,`+
-				`"servers":{"wg":[{"ip":%q,"cn":%q}],"meta":[{"ip":%q,"cn":%q}]}}`, id, id, id, o.ServerIP, cn, o.ServerIP, cn))
+			servers := strings.Join(wg, ",")
+			lists[l] = append(lists[l], fmt.Sprintf(`{"id":%q,"name":"Fake %s","dns":"%s.pvt.site","port_forward":true,"offline":false,`+
+				`"servers":{"wg":[%s],"meta":[%s]}}`, id, id, id, servers, servers))
 		}
 	}
 	for _, regions := range lists {

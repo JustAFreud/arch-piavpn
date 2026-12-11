@@ -131,6 +131,40 @@ bound within the last 20 minutes.
 **Status:** every change is written to `/run/piavpn/status.json`, which `piavpn status` prints
 and `piavpn health` reads.
 
+## Control interfaces (`internal/api`)
+
+The core serves two, next to the tunnel:
+
+**The control API** on `127.0.0.1:8000`, compatible with gluetun's: qBittorrent's image reads
+the forwarded port from it (`GLUETUN_INCOMING_PORT=yes`). See
+`docs/decisions/0003-port-sync-api.md`.
+
+| Request | Answer |
+|---|---|
+| `GET /v1/portforward` (and the older `/v1/openvpn/portforwarded`) | `{"port":N}`; 0 until the port is bound and open, and while not connected |
+| `GET /v1/vpn/status` | `{"status":"running"}` or `"stopped"`: the wanted state |
+| `PUT /v1/vpn/status` with `{"status":"stopped"}` or `"running"` | a Stop or a Start request (see "Requests" above) |
+| `GET /v1/publicip/ip` | the connected region; `public_ip` is empty (finding it would need an outside service) |
+
+When qBittorrent's image gets no usable port for a while, it restarts the VPN: `stopped`, then
+5 s later `running`. That is a reconnect to another server, which usually fixes a server whose
+port forwarding is failing.
+
+Only processes in the gateway's network namespace can reach it: it listens on loopback, and the
+firewall never opens 8000 to the LAN or the tunnel. Requests must name `127.0.0.1` or
+`localhost` (so a page in a browser cannot reach it by DNS rebinding). Basic auth is optional
+(`CONTROL_API_USERNAME`); qBittorrent's image passes the credentials unquoted, so they are
+letters and digits only. Exact routes; bodies up to 1 KiB, headers up to 4 KiB, 5 s to send
+them, 16 connections at once.
+
+**The command socket** `/run/piavpn/ctl.sock`, used by the CLI (`piavpn reconnect`, `stop`,
+`start`, `regions`). It is in the vpn container's own `/run`, which qBittorrent's container does
+not share, and only root can open it, so it needs no password. `regions` lists PIA's server
+list as piavpn has it (fetching it if it is older than 6 hours).
+
+Both log who asked for a change ("control API: stop requested", "command: stop"). If a port is
+taken, they keep trying to listen, every 30 s; the tunnel is not affected.
+
 ## What piavpn remembers (`/state`)
 
 The `/state` volume survives restarts and upgrades. It holds:
@@ -221,7 +255,7 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 
 | Path | Contents |
 |---|---|
-| `cmd/piavpn` | the binary: `run` (parent), `core`, `status`, `health`, `check`, `version` |
+| `cmd/piavpn` | the binary: `run` (parent), `core`, and the commands (`status`, `reconnect`, `stop`, `start`, `regions`, `health`, `check`, `version`) |
 | `assets` | PIA's pinned CA and server-list key, with checksums |
 | `internal/config` | settings from the environment and secret files, with validation |
 | `internal/preflight` | container checks: capabilities, sysctls, WireGuard, subnet |
@@ -229,6 +263,9 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `internal/netcfg` | policy routing and the `wg0` interface, over netlink and wgctrl |
 | `internal/pia` | PIA's API: signed server list, token, addKey, bootstrap DoH |
 | `internal/supervisor` | the tunnel's state machine |
+| `internal/portforward` | keeping a forwarded port |
+| `internal/state` | what piavpn remembers across restarts (`/state/state.json`) |
+| `internal/api` | the control API and the command socket |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
 | `test/hardening` | checks the running stack's isolation |
 | `test/leak` | the leak matrix and its probe |

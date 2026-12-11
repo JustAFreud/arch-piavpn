@@ -42,6 +42,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(stdout, stderr)
 	case "health":
 		return runHealth(context.Background(), stderr)
+	case "stop", "start", "reconnect":
+		return runControl(args[0], stdout, stderr)
+	case "regions":
+		return runRegions(stdout, stderr)
 	case "check":
 		return runCheck(stdout)
 	case "version":
@@ -64,6 +68,10 @@ Commands:
   run       Run the VPN gateway (the container's main process)
   core      The gateway's work, started and restarted by "run"; not run directly
   status    Show the tunnel's state
+  reconnect Reconnect now, to another server of the region (the forwarded port changes)
+  stop      Take the tunnel down; the network stays closed until "start"
+  start     Connect again after "stop" (to another server)
+  regions   List PIA's regions, which support port forwarding, and which are in PIA_REGIONS
   health    Exit 0 if healthy (used by the container health check)
   check     Check the configuration and container setup, and explain any problem
   version   Print the version

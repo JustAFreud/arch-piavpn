@@ -1,7 +1,7 @@
 // Command fakepia runs a fake PIA in a container, for end-to-end tests: the
 // web API and DoH on :443, addKey on :1337, and a real WireGuard server on
-// UDP 1337. It is listed as two servers per region, and each server-list
-// fetch names only one, as PIA's rotating list does. Port forwarding is on
+// UDP 1337. It is listed as four servers per region, and each server-list
+// fetch names two, as PIA's rotating list does. Port forwarding is on
 // :19999 of the server's address and answers only callers inside the tunnel
 // (10.13.0.0/16). The tunnel address (10.13.128.1) answers on :80 with the
 // caller's address: proof that a request came through the tunnel.

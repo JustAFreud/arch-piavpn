@@ -25,4 +25,11 @@ qBittorrent's API using a qBittorrent 5.2+ API key.
   compatibility run against the newest client image. The direct push is the fallback if the
   client ever changes.
 - Contract details: the interface is named `wg0` and lives for the container's lifetime; basic
-  auth passwords must be alphanumeric; 401 bodies start with `Unauthorized`.
+  auth passwords must be alphanumeric; 401 bodies start with `Unauthorized`; a port of 0 means
+  "none yet".
+- The client also *writes*: with no usable port for a while, it restarts the VPN with `PUT
+  stopped`, then `PUT running` 5 s later. piavpn treats the pair as a reconnect to another
+  server (a server whose port forwarding fails is the likely cause), never loses it if busy in
+  between, and spaces such reconnects at least a minute apart.
+- `GET /v1/publicip/ip` answers with the region only: finding the exit address would need an
+  outside service. The client only logs it.

@@ -49,6 +49,24 @@ Secret files hold one line, and must be owned by root with mode `0400` on the ho
 (`make secrets` sets this up). The ports 53 and 8000 are used inside the container and cannot be
 chosen for the WebUI or inbound ports.
 
+qBittorrent's image learns the forwarded port from piavpn's control API on `127.0.0.1:8000`
+(`GLUETUN_INCOMING_PORT=yes` in its service), then sets it, binds to the tunnel and turns UPnP
+off. With `PORT_FORWARDING=false`, set `GLUETUN_INCOMING_PORT=no` in `.env`: without a port,
+the image restarts the VPN every few minutes looking for one.
+
+## Managing the gateway
+
+```sh
+docker compose exec vpn piavpn status      # state, region, server, forwarded port, last error
+docker compose exec vpn piavpn reconnect   # move to another server of the region (the port changes)
+docker compose exec vpn piavpn stop        # take the tunnel down; nothing leaves until "start"
+docker compose exec vpn piavpn start       # connect again, to another server
+docker compose exec vpn piavpn regions     # PIA's regions: which forward ports, which are in PIA_REGIONS
+```
+
+Requested reconnects are at most once a minute. A stop lasts until `start`, or until the
+container restarts. A restart, by contrast, returns to the same server and forwarded port.
+
 ## Documentation
 
 | Document | Contents |

@@ -168,10 +168,10 @@ else
 fi
 stack_cleanup
 
-# start_webui_standin: qBittorrent's WebUI waits for piavpn's control API
-# (a later milestone), so a stand-in serves the WebUI port. It also listens
-# on CLOSED_PORT, which is not an inbound port and must stay unreachable from
-# outside, like qBittorrent's other listeners.
+# start_webui_standin: a stand-in for qBittorrent (whose image is large and
+# adds nothing here) serves the WebUI port. It also listens on CLOSED_PORT,
+# which is not an inbound port and must stay unreachable from outside, like
+# qBittorrent's other listeners.
 CLOSED_PORT=18081
 start_webui_standin() {
   docker rm -f "$WEBUI_STANDIN" >/dev/null 2>&1 || true
@@ -273,6 +273,13 @@ if [[ -n "$FORWARDED_PORT" && "$code" == 000 ]]; then
 else
   fail "connected: forwarded port '$FORWARDED_PORT' answered from the LAN side (HTTP $code)"
 fi
+# The control API listens on the namespace's loopback only.
+code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$(vpn_ip):8000/v1/portforward" || true)"
+if [[ "$code" == 000 ]]; then
+  pass "connected: the control API (8000) is closed to the LAN"
+else
+  fail "connected: the control API answered from the LAN side (HTTP $code)"
+fi
 # The probes' traffic to the internet must have gone into the tunnel: that is
 # what makes "nothing left outside" meaningful in this state.
 wg_packets="$(sudo tcpdump -n -r "$CAPTURE" "ip src $(vpn_ip) and udp src port $(wg_port) and ip dst $FAKEPIA_IP" 2>/dev/null | wc -l)"
@@ -316,6 +323,20 @@ docker exec "$(vpn_id)" pkill -KILL -f "piavpn core"
 probe_state "core killed"
 docker exec "$(vpn_id)" pkill -CONT -f "piavpn run"
 expect_reconnect "core killed" "$tunnel_ip"
+
+# ---- STOPPED: taken down on request (piavpn stop, or qBittorrent's image
+# through the control API); the network must stay closed. ---------------------
+tunnel_ip="$(vpn_status "tunnel ip")"
+docker exec "$(vpn_id)" piavpn stop >/dev/null
+if wait_status STOPPED 30; then
+  pass "stopped: the state was reached"
+else
+  fail "stopped: the state was not reached (state '$(vpn_status state)')"
+fi
+probe_state "stopped"
+expect_state "stopped" STOPPED
+docker exec "$(vpn_id)" piavpn start >/dev/null
+expect_reconnect "stopped" "$tunnel_ip"
 
 # ---- RECONNECTING: the tunnel is lost and every server refuses new keys. ----
 docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
