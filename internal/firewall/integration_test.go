@@ -323,3 +323,22 @@ func TestLiveBlockedEgressIsRecorded(t *testing.T) {
 		t.Errorf("recorded destinations reported as a problem: %v", p)
 	}
 }
+
+// A full blocked_dst set must not let anything through: the drop is a rule
+// of its own, after the one that records the destination.
+func TestLiveFullBlockedSetStillDrops(t *testing.T) {
+	setup(t)
+	const sent = 80 // more destinations than the set holds (64)
+	for port := 1000; port < 1000+sent; port++ {
+		if err := sendUDP(t, 0, fmt.Sprintf("%s:%d", otherHost, port)); !errors.Is(err, syscall.EPERM) {
+			t.Fatalf("UDP to port %d: %v, want EPERM (dropped)", port, err)
+		}
+	}
+	b, err := BlockedEgress(context.Background(), ExecRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Packets < sent || len(b.To) > 64 {
+		t.Errorf("%d packets counted, %d destinations recorded; want at least %d and at most 64", b.Packets, len(b.To), sent)
+	}
+}
