@@ -8,6 +8,9 @@ ARG BASE_IMAGE=ghcr.io/archlinux/archlinux:base-20261210.0.638011@sha256:8d1267e
 # ---- arch: the base, with pacman pinned to the archive snapshot of the base
 # image's own date. Builds are then repeatable, and packages always match the
 # base (Arch does not support mixing package dates).
+#
+# The archive sometimes times out for a few minutes, so each pacman download
+# below is tried three times, 30 s and then 90 s apart, before the build fails.
 FROM ${BASE_IMAGE} AS arch
 ARG BASE_IMAGE
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -17,11 +20,17 @@ RUN set -eu; \
     snapshot="$(printf '%s' "$BASE_IMAGE" | sed -nE 's#.*:base-([0-9]{4})([0-9]{2})([0-9]{2})\..*#\1/\2/\3#p')"; \
     test -n "$snapshot" || { echo "BASE_IMAGE tag must look like base-YYYYMMDD.N.N" >&2; exit 1; }; \
     printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' "$snapshot" > /etc/pacman.d/mirrorlist; \
-    pacman -Syu --noconfirm
+    for wait in 30 90 0; do \
+      pacman -Syu --noconfirm && break; \
+      [ "$wait" != 0 ] || exit 1; echo "pacman failed; retrying in ${wait}s" >&2; sleep "$wait"; \
+    done
 
 # ---- build: a static Go binary, built with Arch's Go toolchain.
 FROM arch AS build
-RUN pacman -S --noconfirm --needed go
+RUN for wait in 30 90 0; do \
+      pacman -S --noconfirm --needed go && break; \
+      [ "$wait" != 0 ] || exit 1; echo "pacman failed; retrying in ${wait}s" >&2; sleep "$wait"; \
+    done
 WORKDIR /src
 # GOTOOLCHAIN=local: never download a different Go; fail if Arch's is too old.
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
@@ -43,7 +52,10 @@ FROM arch
 # captree (from libcap) is a Go diagnostic tool Arch builds with whatever Go
 # was current at the time; it is unused here, and removing it keeps its
 # stale Go runtime out of the image's vulnerability surface.
-RUN pacman -S --noconfirm --needed nftables wireguard-tools \
+RUN for wait in 30 90 0; do \
+      pacman -S --noconfirm --needed nftables wireguard-tools && break; \
+      [ "$wait" != 0 ] || exit 1; echo "pacman failed; retrying in ${wait}s" >&2; sleep "$wait"; \
+    done \
  && pacman -Scc --noconfirm \
  && rm -rf /var/lib/pacman/sync/* /var/cache/pacman/pkg/* /usr/bin/captree
 COPY --from=build /out/ /usr/local/bin/
