@@ -24,6 +24,12 @@ func main() {
 // run dispatches a subcommand and returns the process exit code.
 // It takes its output streams as arguments so it can be tested.
 func run(args []string, stdout, stderr io.Writer) int {
+	// The image's entrypoint is piavpn, so "docker compose run vpn piavpn
+	// check", written like "docker compose exec vpn piavpn status", passes
+	// the name once more.
+	if len(args) > 0 && args[0] == "piavpn" {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		usage(stderr)
 		return 2

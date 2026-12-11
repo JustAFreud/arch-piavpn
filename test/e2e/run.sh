@@ -118,6 +118,12 @@ expect "addKey verified with the pinned PIA CA" "$(vpn_status tls)" "pinned PIA 
 tunnel_ip="$(vpn_status "tunnel ip")"
 expect "traffic goes through the tunnel" "$(through_tunnel)" "$tunnel_ip"
 expect "health" "$(healthy)" healthy
+# The README's check, word for word: a one-off container of the vpn service.
+if compose run --rm --no-deps vpn piavpn check 2>&1 | grep -q "^Configuration:"; then
+  pass "docker compose run --rm vpn piavpn check runs the check"
+else
+  fail "docker compose run --rm vpn piavpn check does not run the check"
+fi
 
 echo "==> wg0 deleted"
 docker exec "$(vpn)" ip link del wg0
