@@ -9,7 +9,8 @@ them without breaking what they run, and an old image must stay available to rol
 
 ## Decision
 - **One release workflow** (`.github/workflows/release.yml`), on `main` only. It runs on every
-  change to what goes into the image, and by hand. Renovate's weekly base image update is such a
+  change to what goes into the image (not on changes to tests only, which never reach it), and
+  by hand. Renovate's weekly base image update is such a
   change, so security updates ship weekly. There is no scheduled rebuild: the base image and the
   package snapshot are pinned, so rebuilding a commit gives the same image.
 - **Order of the steps:**

@@ -45,7 +45,6 @@ env:
   # The vulnerable-image drill scans this instead: an old Alpine release with
   # fixable HIGH and CRITICAL vulnerabilities, pinned so the drill never stops failing.
   DRILL_IMAGE: docker.io/library/alpine:3.10.0@sha256:ca1c944a4f8486a153024d9965aafbe24f5723c1d5c02f4964c045a16d19dc54
-  FINDING: ${{ github.workspace }}/finding.txt # one per job: its output, kept on failure
 
 jobs:
   fuzz-targets:
@@ -84,6 +83,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    env:
+      FINDING: ${{ github.workspace }}/finding-fuzz-${{ matrix.target }}.txt # its output, kept on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,6 +125,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-vuln.txt # its output, kept on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,6 +148,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-published-image.txt # its output, kept on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -185,6 +190,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-live.txt # its output, kept on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -207,6 +214,7 @@ jobs:
     permissions:
       contents: read
     env:
+      FINDING: ${{ github.workspace }}/finding-upstream.txt # its output, kept on failure
       QBT_IMAGE: binhex/arch-qbittorrent:latest # compose.yaml's pin, replaced
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,7 +224,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Pull the newest image
-        run: docker pull -q "$QBT_IMAGE"
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$QBT_IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
       - name: It asks nothing new of the control API
         run: |
           if [[ "$DRILL" == contract-drift ]]; then
@@ -248,6 +262,7 @@ jobs:
     permissions:
       contents: read
     env:
+      FINDING: ${{ github.workspace }}/finding-soak.txt # its output, kept on failure
       SOAK_METRICS: ${{ github.workspace }}/soak-metrics.tsv
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -292,13 +307,22 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-canary.txt # its output, kept on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Load the WireGuard module
         run: sudo modprobe wireguard
-      - run: docker pull -q "$IMAGE"
+      - name: Pull the published image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
       - name: The published image connects through PIA
         env:
           PIA_CANARY_USERNAME: ${{ secrets.PIA_CANARY_USERNAME }}
@@ -319,6 +343,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-reproducible.txt # its output, kept on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -327,7 +353,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: docker pull -q "$IMAGE"
+      - name: Pull the published image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
       - run: scripts/check-reproducible.sh "$IMAGE" 2>&1 | tee "$FINDING"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -349,10 +382,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Flat, whatever matched: each check's output is finding-<check>*.txt.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: finding-*
           path: ${{ runner.temp }}/findings
+          merge-multiple: true
       - name: Report each check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -375,7 +410,7 @@ jobs:
               success) scripts/nightly-issue.sh close "$title" ;;
               failure)
                 file="$RUNNER_TEMP/$check.txt"
-                find "$RUNNER_TEMP/findings" -path "*/finding-$check*" -name finding.txt -exec cat {} + >"$file" 2>/dev/null || true
+                find "$RUNNER_TEMP/findings" -name "finding-$check*.txt" -exec cat {} + >"$file" 2>/dev/null || true
                 [[ -s "$file" ]] || echo "The check failed before it recorded any output; see the run." >"$file"
                 scripts/nightly-issue.sh open "$title" "$file" "$advice" ;;
               *) echo "$check: not run, nothing to report" ;;

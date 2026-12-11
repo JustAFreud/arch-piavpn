@@ -89,7 +89,7 @@ Run `make help` for the full list. The most used ones:
 | `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
 | `make live` | checks against PIA's real servers, without credentials: the server list's signature and the pinned CA |
-| `make upgrade` | upgrade and rollback as the README describes them: the published release's code (built as a test build), then this code, then the release again, on one state volume. The server and forwarded port must carry over. CI runs it with the end-to-end tests |
+| `make upgrade` | upgrade and rollback as the README describes them: the published release's code (built as a test build), then this code, then the release again, on one state volume. The server and forwarded port must carry over. CI runs it with the end-to-end tests. The release's code runs with today's test setup, so keep test-only settings backwards compatible (`docs/decisions/0011-upgrade-gate.md`) |
 | `make soak SOAK_DURATION=1h` | faults at random, one after another, for the given time (default 30m; nightly, 5h): every recovery must finish within 5 minutes, with no leak, forbidden actions still refused, and piavpn's goroutines, heap, open files and memory bounded. Each fault's recovery time and resource use go to `soak-metrics.tsv` (needs tcpdump, and netem for the network faults) |
 | `make secrets` | creates the PIA secret files, owned by root with mode 0400, and copies the optional control API password from `.env` |
 
@@ -185,6 +185,10 @@ It is also what makes a rollback safe: an older piavpn ignores a newer file.
   that runs once per user. If a change ever holds something that cannot be fetched again,
   write a migration from the previous version in `Load` and test it with a saved file of that
   version.
+- **Each version has a fixture,** `internal/state/testdata/state-v<N>.json`, and a test that
+  reads it (`TestReadsVersion1Files`). With a new `Version`, add a file and a test for it; the
+  old test then checks the old file loads as empty. Changing a field without raising `Version`
+  fails the test.
 - Never store the PIA username or password, or the WireGuard private key.
 
 ## Adding a setting

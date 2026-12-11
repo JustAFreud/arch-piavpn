@@ -179,6 +179,9 @@ cosign verify ghcr.io/justafreud/arch-piavpn:latest \
 docker buildx imagetools inspect ghcr.io/justafreud/arch-piavpn:latest --format '{{json .SBOM}}'
 ```
 
+`cosign verify` prints the digest it checked. To run exactly that image, even if the tag moves
+later, set `VPN_IMAGE=ghcr.io/justafreud/arch-piavpn@sha256:...` in `.env`.
+
 **Building it yourself** instead: `make image` builds `arch-piavpn:dev` (Docker only, no Go
 needed); add `VPN_IMAGE=arch-piavpn:dev` to `.env`. To keep a known-good build before making a
 new one: `docker tag arch-piavpn:dev arch-piavpn:previous`.
