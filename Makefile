@@ -59,8 +59,12 @@ leak: test-image ## Leak matrix: probe every state of the gateway and capture wh
 e2e: test-image ## End-to-end: connect, fail over and recover against the fake PIA (needs sudo)
 	test/e2e/run.sh $(TEST_IMAGE)
 
+.PHONY: e2e-qbittorrent
+e2e-qbittorrent: test-image ## End-to-end with the real qBittorrent image: it takes and follows the forwarded port (needs sudo)
+	test/e2e/qbittorrent.sh $(TEST_IMAGE)
+
 .PHONY: secrets
-secrets: ## Create the PIA secret files (root-owned, mode 0400) for compose.yaml
+secrets: ## Create the PIA secret files (root-owned, mode 0400), and copy the control API password from .env
 	scripts/make-secrets.sh
 
 ## ---- Quality and security gates (same checks as CI) -----------------------

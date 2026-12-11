@@ -180,6 +180,9 @@ jobs:
         run: sudo modprobe wireguard
       - name: Hardening check on the running stack
         run: test/hardening/run.sh arch-piavpn:test-fakepia
+      # Here because the hardening check has pulled qBittorrent's image (2 GB).
+      - name: qBittorrent's image takes the forwarded port (end to end)
+        run: test/e2e/qbittorrent.sh arch-piavpn:test-fakepia
 
   integration:
     name: integration (kernel ${{ matrix.os }})

@@ -25,6 +25,10 @@
 // and the control API). "probe put URL BODY" sends a JSON PUT the same way,
 // as qBittorrent's image does to restart the VPN. Credentials can be in the
 // URL (http://user:password@...). Both exit 1 unless the answer is 200.
+//
+// "probe dial HOST:PORT" only opens a TCP connection, as a peer would to
+// qBittorrent's listening port, which does not speak HTTP. Exit 0 if it
+// connected.
 package main
 
 import (
@@ -68,6 +72,8 @@ func main() {
 		os.Exit(request(http.MethodGet, os.Args[2], ""))
 	case len(os.Args) == 4 && os.Args[1] == "put":
 		os.Exit(request(http.MethodPut, os.Args[2], os.Args[3]))
+	case len(os.Args) == 3 && os.Args[1] == "dial":
+		os.Exit(dial(os.Args[2]))
 	default:
 		os.Exit(probeAll())
 	}
@@ -327,6 +333,19 @@ func serve(ports []string) {
 	}
 	fmt.Println(<-errs)
 	os.Exit(1)
+}
+
+// dial opens a TCP connection to addr and closes it.
+func dial(addr string) int {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := d.DialContext(context.Background(), "tcp4", addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_ = conn.Close()
+	fmt.Println("connected")
+	return 0
 }
 
 // request sends one request and prints the answer's body.
