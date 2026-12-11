@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Creates the secret files Compose passes to the vpn container, owned by root
 # with mode 0400. Existing files are kept; only their owner and mode are fixed.
+# The optional control API password is the exception: it is copied from
+# CONTROL_API_PASSWORD in .env each time (see compose.control-api-auth.yaml).
 #
 # Why root:root 0400: the container drops every capability except NET_ADMIN,
 # so its root user can read a file only if root owns it, and nobody else on
 # the host should be able to read your PIA password.
 #
 # Usage: make secrets, or scripts/make-secrets.sh from any directory.
-# SECRETS_DIR defaults to secrets/ next to compose.yaml, where Compose looks.
+# SECRETS_DIR defaults to secrets/ next to compose.yaml, where Compose looks;
+# ENV_FILE to the .env there.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,4 +50,20 @@ write_secret() {
 
 write_secret pia_username "PIA username (like p1234567)" no
 write_secret pia_password "PIA password" yes
+
+# The control API's password lives in .env, because qBittorrent's image takes
+# it only from its environment; piavpn reads this copy of it.
+env_file="${ENV_FILE:-$root/.env}"
+password="$(sed -n 's/^CONTROL_API_PASSWORD=//p' "$env_file" 2>/dev/null | tail -1)"
+password="${password%\"}" password="${password#\"}" # Compose allows quotes
+if [[ -n "$password" ]]; then
+  if [[ ! "$password" =~ ^[A-Za-z0-9]{12,128}$ ]]; then
+    echo "ERROR: CONTROL_API_PASSWORD in $env_file must be 12-128 letters and digits" >&2
+    exit 1
+  fi
+  printf '%s\n' "$password" | $SUDO tee "$dir/control_api_password" >/dev/null
+  $SUDO chown root:root "$dir/control_api_password"
+  $SUDO chmod 0400 "$dir/control_api_password"
+  echo "control_api_password copied from CONTROL_API_PASSWORD in $env_file"
+fi
 echo "Secrets ready in $dir (owned by root, mode 0400)."

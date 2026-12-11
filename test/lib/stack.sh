@@ -4,6 +4,7 @@
 # docker and sudo.
 #
 #   stack_init IMAGE PROJECT [KEY=VALUE ...]   extra .env lines override the defaults
+#   STACK_OVERRIDES=(FILE ...)                 extra compose files, from the repository root
 #   stack_up ARGS...                           start the fake PIA and its route, then "compose up ARGS"
 #   compose ARGS...                            docker compose for this stack
 #   stack_cleanup                              stop everything and delete the work dir
@@ -45,9 +46,11 @@ stack_init() {
   } >"$STACK_WORK/.env"
 }
 
+STACK_OVERRIDES=()
 compose() {
-  docker compose -p "$STACK_PROJECT" -f "$STACK_ROOT/compose.yaml" -f "$STACK_ROOT/test/lib/fakepia.yaml" \
-    --env-file "$STACK_WORK/.env" "$@"
+  local files=(-f "$STACK_ROOT/compose.yaml" -f "$STACK_ROOT/test/lib/fakepia.yaml") f
+  for f in "${STACK_OVERRIDES[@]}"; do files+=(-f "$STACK_ROOT/$f"); done
+  docker compose -p "$STACK_PROJECT" "${files[@]}" --env-file "$STACK_WORK/.env" "$@"
 }
 
 # stack_up ARGS...: start the fake PIA, route its public address through it
@@ -81,6 +84,24 @@ FAKEPIA_LINK_IP=203.0.113.10
 # vpn_status FIELD: one field of "piavpn status" in the vpn container.
 vpn_status() {
   docker exec "$(compose ps -q vpn)" piavpn status 2>/dev/null | sed -n "s/^$1: *//p"
+}
+
+# port: the forwarded port in "piavpn status", or nothing.
+port() { vpn_status port | sed -n 's/^\([0-9][0-9]*\) .*/\1/p'; }
+
+# wait_port OLD [TIMEOUT]: wait for a forwarded port other than OLD ("" for
+# any), and print it.
+wait_port() {
+  local deadline=$((SECONDS + ${2:-60})) p
+  while :; do
+    p="$(port)"
+    if [[ -n "$p" && "$p" != "$1" ]]; then echo "$p"; return 0; fi
+    if (( SECONDS >= deadline )); then
+      echo "no new forwarded port within ${2:-60} s (port '$p', error '$(vpn_status "port error")')" >&2
+      return 1
+    fi
+    sleep 1
+  done
 }
 
 # wait_status STATE [TIMEOUT]: wait until the tunnel is in STATE.

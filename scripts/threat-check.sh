@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 DOC="${THREAT_DOC:-docs/security.md}"  # overridable for testing the checker
 HARDENING="test/hardening/run.sh"
 LEAK="test/leak/run.sh"
-E2E="test/e2e/run.sh"
+E2E=(test/e2e/run.sh test/e2e/qbittorrent.sh)
 WORKFLOW=".github/workflows/ci.yml"
 failed=0
 planned=()
@@ -38,8 +38,8 @@ check_link() {
         fail "$id: $link: no such state in $LEAK"
       fi ;;
     e2e)
-      if ! grep -qF "echo \"==> $target\"" "$E2E"; then
-        fail "$id: $link: no such section in $E2E"
+      if ! grep -qF "echo \"==> $target\"" "${E2E[@]}"; then
+        fail "$id: $link: no such section in ${E2E[*]}"
       fi ;;
     ci)
       if ! grep -qE "^  ${target}:$" "$WORKFLOW"; then

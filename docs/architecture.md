@@ -153,8 +153,8 @@ port forwarding is failing.
 Only processes in the gateway's network namespace can reach it: it listens on loopback, and the
 firewall never opens 8000 to the LAN or the tunnel. Requests must name `127.0.0.1` or
 `localhost` (so a page in a browser cannot reach it by DNS rebinding). Basic auth is optional
-(`CONTROL_API_USERNAME`); qBittorrent's image passes the credentials unquoted, so they are
-letters and digits only. Exact routes; bodies up to 1 KiB, headers up to 4 KiB, 5 s to send
+(`compose.control-api-auth.yaml`); qBittorrent's image passes the credentials unquoted, so they
+are letters and digits only. Exact routes; bodies up to 1 KiB, headers up to 4 KiB, 5 s to send
 them, 16 connections at once.
 
 **The command socket** `/run/piavpn/ctl.sock`, used by the CLI (`piavpn reconnect`, `stop`,

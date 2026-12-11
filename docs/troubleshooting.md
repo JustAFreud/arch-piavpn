@@ -185,9 +185,11 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   `docker compose exec qbittorrent curl -s http://127.0.0.1:8000/v1/portforward` shows the
   same one, and qBittorrent's log has lines from its port script ("Retrieved forwarded port").
 - `{"port":0}`: no port yet; see "no forwarded port yet" above.
-- `Unauthorized`: piavpn's control API has a username (`CONTROL_API_USERNAME`) and qBittorrent's
-  service does not send the same one (`GLUETUN_CONTROL_SERVER_USERNAME` and `_PASSWORD`). The
-  vpn log says "control API: refused requests with wrong or missing credentials".
+- `Unauthorized`: basic auth is on, and qBittorrent's service does not send the same credentials
+  (`GLUETUN_CONTROL_SERVER_USERNAME` and `_PASSWORD`). The vpn log says "control API: refused
+  requests with wrong or missing credentials". With `compose.control-api-auth.yaml`, both come
+  from `.env`: run `make secrets` after changing `CONTROL_API_PASSWORD` (it copies it into the
+  file piavpn reads), then `docker compose up -d`.
 - Nothing answers: `GLUETUN_INCOMING_PORT` must be `yes` in qBittorrent's service, and it must
   share the vpn container's network (`network_mode: service:vpn`). The vpn log shows "control
   API listening" at start.

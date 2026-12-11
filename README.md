@@ -16,8 +16,9 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 
 ## Configuration
 
-Settings are environment variables on the `vpn` service. Credentials are never environment
-variables: they are files passed as Compose secrets, so `docker inspect` cannot reveal them.
+Settings are environment variables on the `vpn` service. piavpn's credentials are never
+environment variables: they are files passed as Compose secrets, so `docker inspect` cannot
+reveal them.
 Every setting is checked at startup, and every problem is reported at once with its fix. Run
 the check by hand with `docker compose run --rm vpn piavpn check`. Once the gateway runs,
 `docker compose exec vpn piavpn status` shows the tunnel's state, region and last error.
@@ -33,7 +34,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `DNS_MODE` | `doh` | `doh` (DNS-over-HTTPS), `plain` (plain DNS through the tunnel) or `pia` (PIA's resolver). |
 | `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
 | `DNS_UPSTREAMS` | *(none)* | With `custom` only. DoH: `https://IP/path#tls-name`, e.g. `https://9.9.9.9/dns-query#dns.quad9.net`. Plain: IP addresses. At most 4. |
-| `CONTROL_API_USERNAME` | *(off)* | Turns on basic auth for the local control API. Letters and digits. |
+| `CONTROL_API_USERNAME` | *(off)* | Turns on basic auth for the local control API (see below). Letters and digits. |
 | `QBT_PUSH` | `false` | Also push the port straight to qBittorrent 5.2+ with an API key. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `text` | `text` or `json`. |
@@ -42,7 +43,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 |---|---|---|
 | `/run/secrets/pia_username` | `PIA_USERNAME_FILE` | always |
 | `/run/secrets/pia_password` | `PIA_PASSWORD_FILE` | always |
-| `/run/secrets/control_api_password` | `CONTROL_API_PASSWORD_FILE` | with `CONTROL_API_USERNAME`; 12-128 letters and digits |
+| `/run/secrets/control_api_password` | `CONTROL_API_PASSWORD_FILE` | with `CONTROL_API_USERNAME`; 12-128 letters and digits. `make secrets` copies it from `.env` |
 | `/run/secrets/qbt_api_key` | `QBT_API_KEY_FILE` | with `QBT_PUSH=true` |
 
 Secret files hold one line, and must be owned by root with mode `0400` on the host
@@ -53,6 +54,23 @@ qBittorrent's image learns the forwarded port from piavpn's control API on `127.
 (`GLUETUN_INCOMING_PORT=yes` in its service), then sets it, binds to the tunnel and turns UPnP
 off. With `PORT_FORWARDING=false`, set `GLUETUN_INCOMING_PORT=no` in `.env`: without a port,
 the image restarts the VPN every few minutes looking for one.
+
+**Basic auth on the control API (optional).** The API can stop and restart the tunnel (never
+open the network), and only containers sharing the vpn container's network reach it. If you
+add containers there besides qBittorrent, keep them out of it with three lines in `.env`, then
+`chmod 600 .env`, `make secrets` (it copies the password into the secret file piavpn reads; run
+it again after changing the password) and `docker compose up -d`:
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.control-api-auth.yaml
+CONTROL_API_USERNAME=qbit
+CONTROL_API_PASSWORD=...        # 12-128 letters and digits
+```
+
+piavpn reads the password from that file. qBittorrent's image takes it only as an environment
+variable, so `docker inspect` shows it there, and a compromised qBittorrent knows it. Note that
+containers sharing the vpn container's network also reach qBittorrent's WebUI without its
+password: qBittorrent's image turns on "bypass authentication for clients on localhost".
 
 ## Managing the gateway
 

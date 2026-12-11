@@ -53,24 +53,6 @@ fakepia_id() { compose ps -q fakepia; }
 pf() { docker exec "$(fakepia_id)" fakepia pf "$@" >/dev/null; } # change the fake's port forwarding
 fakepia_logs() { compose logs fakepia 2>&1; }
 
-# port: the forwarded port in "piavpn status", or nothing.
-port() { vpn_status port | sed -n 's/^\([0-9][0-9]*\) .*/\1/p'; }
-
-# wait_port OLD [TIMEOUT]: wait for a forwarded port other than OLD ("" for
-# any), and print it.
-wait_port() {
-  local deadline=$((SECONDS + ${2:-60})) p
-  while :; do
-    p="$(port)"
-    if [[ -n "$p" && "$p" != "$1" ]]; then echo "$p"; return 0; fi
-    if (( SECONDS >= deadline )); then
-      echo "no new forwarded port within ${2:-60} s (port '$p', error '$(vpn_status "port error")')" >&2
-      return 1
-    fi
-    sleep 1
-  done
-}
-
 # wait_port_error TEXT: wait until "piavpn status" shows a port error with TEXT.
 wait_port_error() {
   local deadline=$((SECONDS + 60))

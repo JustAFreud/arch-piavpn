@@ -83,16 +83,18 @@ Run `make help` for the full list. The most used ones:
 | `make build` / `make image` | the binary in `bin/`, or the container image |
 | `make test-image` | the test image: piavpn built with `-tags fakepia`, which trusts the fake PIA's keys, plus the fake PIA server. Never publish it (`scripts/check-release-image.sh` rejects it) |
 | `make e2e` | end-to-end tests against the fake PIA over a real WireGuard tunnel: connect, traffic, failover, a deleted `wg0`, a killed core, bad credentials |
+| `make e2e-qbittorrent` | end-to-end with the real qBittorrent image: it takes the forwarded port, binds to `wg0`, is reachable through the tunnel, and follows a new port; then with basic auth on the control API |
 | `make hardening` | starts the stack (on the fake PIA) and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
 | `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
 | `make live` | checks against PIA's real servers, without credentials: the server list's signature and the pinned CA |
-| `make secrets` | creates the PIA secret files, owned by root with mode 0400 |
+| `make secrets` | creates the PIA secret files, owned by root with mode 0400, and copies the optional control API password from `.env` |
 
 ## The test stack and the fake PIA
 
-`make e2e`, `make leak` and `make hardening` start the real `compose.yaml` with
-`test/lib/fakepia.yaml` on top (`test/lib/stack.sh`):
+`make e2e`, `make e2e-qbittorrent`, `make leak` and `make hardening` start the real
+`compose.yaml` with `test/lib/fakepia.yaml` on top (`test/lib/stack.sh`). `make e2e` and
+`make leak` use a stand-in for qBittorrent; the other two run its real image (2 GB):
 
 - **fakepia** (`test/fakepia/cmd/fakepia`) serves the token, the signed server list and DoH on
   443, addKey on 1337, and runs a real WireGuard server. Behind its tunnel address
