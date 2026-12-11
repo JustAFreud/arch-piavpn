@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/dns"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
@@ -143,8 +144,8 @@ func newLogger(w io.Writer, format string, level slog.Level) *slog.Logger {
 
 // runHealth is the container health check ("piavpn health"): exit 0 when
 // healthy. It re-runs the setup checks and verifies the live firewall and
-// routing; tunnel, port and DNS checks join it as those parts are built.
-// Docker reads only the exit code; the message is for "docker inspect".
+// routing, the tunnel, the forwarded port and DNS. Docker reads only the
+// exit code; the message is for "docker inspect".
 func runHealth(ctx context.Context, stderr io.Writer) int {
 	if problem := healthProblem(ctx); problem != "" {
 		_, _ = io.WriteString(stderr, "unhealthy: "+problem+"\n")
@@ -164,8 +165,9 @@ const healthyBind = 20 * time.Minute
 
 // healthProblem returns what is wrong, or "" when the gateway is healthy:
 // the setup is right, the kill switch is intact, the supervisor reports a
-// connection, and wg0 itself has a peer with a recent handshake (the status
-// file alone could be left over from a core that died).
+// connection, wg0 itself has a peer with a recent handshake (the status
+// file alone could be left over from a core that died), the port is bound,
+// and DNS answers through the tunnel.
 func healthProblem(ctx context.Context) string {
 	if !checkSetup().ok() {
 		return "setup checks fail; run 'piavpn check'"
@@ -193,7 +195,21 @@ func healthProblem(ctx context.Context) string {
 	case time.Since(wg.LastHandshake) > healthyHandshake:
 		return "no WireGuard handshake since " + wg.LastHandshake.Format(time.RFC3339)
 	}
-	return portProblem(&st)
+	if p := portProblem(&st); p != "" {
+		return p
+	}
+	return dnsProblem(ctx)
+}
+
+// dnsProblem: the namespace's resolver answers through the tunnel (a name
+// no cache has, see dns.Canary). Tests replace it.
+var dnsProblem = func(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if err := dns.Canary(ctx, dnsAddr); err != nil {
+		return "DNS: " + err.Error()
+	}
+	return ""
 }
 
 // portProblem: with port forwarding on, a port must be open and bound

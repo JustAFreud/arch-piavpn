@@ -178,6 +178,32 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - A restart reconnects to the same server when it can, and keeps the port.
 - To start over with a new port, `piavpn reconnect` (another server, so a new port).
 
+## DNS
+
+### Names do not resolve, or "DNS: ... SERVFAIL" (health)
+- **Confirm:** `docker compose exec vpn piavpn status` shows `CONNECTED`. The health message
+  ("DNS answers SERVFAIL: the DNS upstream cannot be reached through the tunnel") or the log
+  line "DNS: the upstream did not answer; queries get SERVFAIL" (at most once a minute, with a
+  count) shows the forwarder is up but its upstream does not answer.
+- While the tunnel is not `CONNECTED`, every query gets SERVFAIL on purpose: there is no
+  fallback outside the tunnel. Fix the tunnel first.
+- With `DNS_MODE=doh` (default): the provider may be unreachable from this PIA server. Try
+  `piavpn reconnect` (another server), or another `DNS_PROVIDER` (`cloudflare`, `mullvad`).
+- With `DNS_MODE=pia`: PIA's resolvers on this server are failing; `piavpn reconnect`, or use
+  `doh`.
+- With `DNS_PROVIDER=custom`: check the addresses (and, for DoH, the path and TLS name) in
+  `DNS_UPSTREAMS`.
+
+### "DNS forwarder: cannot listen; retrying"
+- Something else in the shared network namespace uses port 53: another container given
+  `network_mode: service:vpn` that runs a DNS server. Remove it or move it; piavpn retries
+  every 30 s and DNS works once the port is free.
+
+### A program in qBittorrent's container uses its own DNS server
+- It still goes through the forwarder: the firewall redirects every port-53 query to it. DNS
+  over HTTPS or TLS to a server of its own choosing is ordinary encrypted traffic, which goes
+  through the tunnel like everything else.
+
 ## Control API and commands
 
 ### qBittorrent never gets the port

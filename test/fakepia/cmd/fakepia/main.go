@@ -4,7 +4,10 @@
 // fetch names two, as PIA's rotating list does. Port forwarding is on
 // :19999 of the server's address and answers only callers inside the tunnel
 // (10.13.0.0/16). The tunnel address (10.13.128.1) answers on :80 with the
-// caller's address: proof that a request came through the tunnel.
+// caller's address: proof that a request came through the tunnel. Plain DNS
+// is on :53 of every address (10.13.128.1 is the resolver addKey names), and
+// answers from the same records as DoH; each query is logged with its
+// sender.
 //
 // It needs NET_ADMIN and the host's wireguard module. Settings (environment):
 //
@@ -35,8 +38,11 @@
 package main
 
 import (
+	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -238,7 +244,10 @@ func run() error {
 		{Addr: publicIP + ":19999", Handler: p.PFHandler(), TLSConfig: p.WGTLS()},
 		{Addr: controlAddr, Handler: control(p)},
 	}
-	errs := make(chan error, len(servers))
+	errs := make(chan error, len(servers)+3)
+	go func() { errs <- serveDNSUDP(p, publicIP) }()
+	go func() { errs <- serveDNSUDP(p, tunnelIP) }()
+	go func() { errs <- serveDNSTCP(p) }()
 	for _, srv := range servers {
 		srv.ReadHeaderTimeout = 10 * time.Second
 		go func() {
@@ -255,6 +264,57 @@ func run() error {
 	}
 	log.Printf("fakepia ready: regions %v, failing %v", list(env("FAKEPIA_REGIONS", "uk,nl")), list(os.Getenv("FAKEPIA_FAIL_REGIONS")))
 	return <-errs
+}
+
+// serveDNSUDP and serveDNSTCP answer plain DNS on :53: the public address
+// and the tunnel one. UDP has a socket per address, so each answer comes
+// from the address the query went to (a socket on every address would
+// answer from whichever the route picks, and clients drop such answers).
+func serveDNSUDP(p *fakepia.PIA, ip string) error {
+	pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", net.JoinHostPort(ip, "53"))
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 4096)
+	for {
+		n, from, err := pc.ReadFrom(buf)
+		if err != nil {
+			return err
+		}
+		if answer, err := p.AnswerDNS(buf[:n], "udp", from.String()); err == nil {
+			_, _ = pc.WriteTo(answer, from)
+		}
+	}
+}
+
+func serveDNSTCP(p *fakepia.PIA) error {
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", ":53")
+	if err != nil {
+		return err
+	}
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			var size [2]byte
+			if _, err := io.ReadFull(c, size[:]); err != nil {
+				return
+			}
+			query := make([]byte, binary.BigEndian.Uint16(size[:]))
+			if _, err := io.ReadFull(c, query); err != nil {
+				return
+			}
+			answer, err := p.AnswerDNS(query, "tcp", c.RemoteAddr().String())
+			if err != nil {
+				return
+			}
+			_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(answer))), answer...)) //nolint:gosec // a DNS answer is small
+		}()
+	}
 }
 
 // whoami answers with the caller's address. Reached at 10.13.128.1, it

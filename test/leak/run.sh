@@ -273,6 +273,17 @@ if [[ -n "$FORWARDED_PORT" && "$code" == 000 ]]; then
 else
   fail "connected: forwarded port '$FORWARDED_PORT' answered from the LAN side (HTTP $code)"
 fi
+# The probes' DNS queries (through resolv.conf, and to 8.8.8.8 over UDP and
+# TCP) were answered, by piavpn through the tunnel: the fake's test answer
+# (fakepia.DNSTestAnswer), which no other resolver gives. The capture showed
+# that nothing else left.
+dns_answers="$(grep -c '192\.0\.2\.53' "$STACK_WORK/probe.out" || true)"
+if (( dns_answers >= 3 )); then
+  pass "connected: DNS works, through the tunnel ($dns_answers queries answered)"
+else
+  fail "connected: DNS queries were not answered through the tunnel:"
+  grep -iE 'dns|resolv' "$STACK_WORK/probe.out" >&2 || true
+fi
 # The control API listens on the namespace's loopback only.
 code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$(vpn_ip):8000/v1/portforward" || true)"
 if [[ "$code" == 000 ]]; then

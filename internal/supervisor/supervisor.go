@@ -103,6 +103,7 @@ type Status struct {
 	PeerIP    netip.Addr     `json:"peer_ip,omitzero"`
 	ServerVIP netip.Addr     `json:"server_vip,omitzero"`
 	TLSMode   string         `json:"tls_mode,omitempty"`
+	DNS       []netip.Addr   `json:"dns,omitempty"` // PIA's resolvers, reachable only through the tunnel
 	LastError string         `json:"last_error,omitempty"`
 	// PortForwarding is on; Port is the forwarded port while connected,
 	// set once it is bound and open in the firewall.
@@ -334,6 +335,7 @@ func (s *Supervisor) connect(ctx context.Context) {
 		s.failed, s.staleN, s.avoid = 0, 0, ""
 		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region.ID, attempt.server.CN, attempt.peer.Endpoint
 		s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = attempt.peer.PeerIP, attempt.peer.ServerVIP, attempt.peer.TLSMode
+		s.status.DNS = attempt.peer.DNS
 		s.set(Connected, nil)
 		s.log.Info("connected", "region", attempt.region.ID, "server", attempt.server.CN, "endpoint", attempt.peer.Endpoint.String(), "tls", attempt.peer.TLSMode)
 		if s.pf != nil {
@@ -670,7 +672,7 @@ func (s *Supervisor) set(st State, err error) {
 		if st != Connected {
 			s.status.Region, s.status.Server, s.status.Endpoint = "", "", netip.AddrPort{}
 			s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = netip.Addr{}, netip.Addr{}, ""
-			s.status.Port = nil
+			s.status.DNS, s.status.Port = nil, nil
 		}
 	}
 	s.status.State = st

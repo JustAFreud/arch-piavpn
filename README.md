@@ -7,7 +7,8 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 - **Kill switch:** traffic leaves only through the tunnel; if the tunnel is down, nothing leaves.
 - **Port forwarding:** obtains a PIA forwarded port, keeps it alive, and tells qBittorrent
   whenever it changes.
-- **Private DNS:** all DNS goes through the tunnel to an encrypted resolver (Quad9 by default).
+- **Private DNS:** all DNS goes through the tunnel to an encrypted resolver (Quad9 by default),
+  even queries addressed to another server. While the tunnel is down, names do not resolve.
 - **Hardened:** read-only filesystem, a single Linux capability (`NET_ADMIN`), credentials as
   Docker secrets.
 

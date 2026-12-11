@@ -1,7 +1,6 @@
 # Architecture
 
-How the gateway works today. Sections are added as each part is built (port forwarding,
-control API, DNS forwarder). The reasons behind each choice are in `docs/decisions/`.
+How the gateway works today. The reasons behind each choice are in `docs/decisions/`.
 
 ## The two containers
 
@@ -37,7 +36,8 @@ On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and rem
    closed and the container stays up, because exiting would leave qBittorrent without a network.
 4. **Open the inbound ports:** the WebUI port and `INBOUND_PORTS`, from `WEBUI_ALLOWED_CIDRS`
    if set.
-5. **Bring the tunnel up** and keep it up (below).
+5. **Bring the tunnel up** and keep it up (below), with the DNS forwarder and the control
+   interfaces beside it.
 
 On shutdown nothing is removed, so the namespace stays closed until the container is gone.
 
@@ -165,6 +165,43 @@ list as piavpn has it (fetching it if it is older than 6 hours).
 Both log who asked for a change ("control API: stop requested", "command: stop"). If a port is
 taken, they keep trying to listen, every 30 s; the tunnel is not affected.
 
+## DNS (`internal/dns`)
+
+A forwarder on `127.0.0.1:53` (UDP and TCP) answers every DNS query in the namespace:
+
+- **Who uses it:** the vpn service sets `dns: [127.0.0.1]`, so Docker's resolver
+  (`127.0.0.11`, which qBittorrent and its libraries use through resolv.conf) forwards to it.
+  The firewall's `dns_redirect` sends any other port-53 query there too, whatever server it
+  was addressed to (a hardcoded `8.8.8.8`, an edited resolv.conf).
+- **Upstream (`DNS_MODE`):**
+  - `doh` (default): DNS-over-HTTPS to the provider's fixed addresses (`DNS_PROVIDER`), in
+    order. HTTP/2 connections are kept and reused, and checked with pings.
+  - `plain`: plain DNS to the provider's addresses, over UDP, and TCP when an answer is too
+    large.
+  - `pia`: plain DNS to PIA's resolvers, which come with each connection (addKey's
+    `dns_servers`) and are reachable only through the tunnel.
+
+  The forwarder's sockets carry the DNS mark (`0x5153`): exempt from the redirect, and routed
+  into the tunnel like everything else. The firewall gives the mark no way out of `eth0`.
+- **Tunnel down:** every query gets SERVFAIL at once. There is no fallback to a resolver
+  outside the tunnel. (piavpn's own lookups of PIA's names, while connecting, are separate:
+  the bootstrap DoH under "The tunnel" above.)
+- **What leaves:** each query is rebuilt, not passed on: only the question and the DNSSEC
+  flags, with a new random ID. Client EDNS options, such as a client subnet, are dropped.
+- **What comes back:** an answer must be an answer, with the query's ID, to the same
+  question; anything else is SERVFAIL. Answers are kept for their TTL (at most an hour; "no
+  such name" at most 5 minutes) in a cache of 4,096 entries. Over UDP, an answer larger than
+  the client takes (512 bytes, or its EDNS size up to 1,232) is sent truncated, and the client
+  asks again over TCP.
+- **Refused locally:** anything but a standard query for one question in class IN (NOTIMP or
+  FORMERR), and zone transfers (REFUSED). Answers are never answered.
+- **Limits:** 256 UDP queries answered at once, 32 TCP connections (10 s idle), 4 s per query.
+- **Failures** are logged at most once a minute, with a count, and never with query names.
+- **Health:** `piavpn health` asks the forwarder for a name that exists nowhere and is new each
+  time, so only the upstream can answer it (NXDOMAIN); SERVFAIL or no answer is unhealthy.
+
+If port 53 is taken, the forwarder logs it and tries again every 30 s.
+
 ## What piavpn remembers (`/state`)
 
 The `/state` volume survives restarts and upgrades. It holds:
@@ -266,6 +303,7 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `internal/portforward` | keeping a forwarded port |
 | `internal/state` | what piavpn remembers across restarts (`/state/state.json`) |
 | `internal/api` | the control API and the command socket |
+| `internal/dns` | the DNS forwarder on 127.0.0.1:53 and its health canary |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
 | `test/hardening` | checks the running stack's isolation |
 | `test/leak` | the leak matrix and its probe |
