@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -162,13 +161,14 @@ func (s *Server) authorized(next http.Handler) http.Handler {
 	if s.Username == "" {
 		return next
 	}
-	// Compared as hashes, in constant time: neither the length nor the
-	// content leaks through timing. Usernames have no colon (config).
-	want := sha256.Sum256([]byte(s.Username + ":" + s.Password.Value()))
+	wantUser, wantPass := []byte(s.Username), []byte(s.Password.Value())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
-		got := sha256.Sum256([]byte(user + ":" + pass))
-		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		// Constant time, and both are always compared, so timing shows at
+		// most the lengths: harmless for a 12-128 character password.
+		match := subtle.ConstantTimeCompare([]byte(user), wantUser) &
+			subtle.ConstantTimeCompare([]byte(pass), wantPass)
+		if !ok || match != 1 {
 			s.logRefusal()
 			w.Header().Set("WWW-Authenticate", `Basic realm="piavpn"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
