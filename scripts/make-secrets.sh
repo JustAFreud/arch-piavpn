@@ -29,8 +29,13 @@ SUDO=sudo
 [[ "$EUID" -eq 0 ]] && SUDO=""
 
 umask 077
-mkdir -p "$dir"
-chmod 0700 "$dir"
+# A new directory is made private; an existing one is never changed (it
+# could be any path in .env), only reported if others can look inside.
+if [[ ! -d "$dir" ]]; then
+  mkdir -p "$dir" && chmod 0700 "$dir" # ours, so ours to set
+elif [[ -n "$(find "$dir" -maxdepth 0 -perm /o=rwx)" ]]; then
+  echo "WARNING: others can open $dir; consider: chmod 700 $dir" >&2
+fi
 echo "Secret files go in $dir"
 
 # write_secret NAME PROMPT SILENT: ask for a value unless the file exists.
