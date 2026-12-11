@@ -59,8 +59,9 @@ STOPPED: on request (control API).    CONFIG_ERROR: set by the core; the supervi
    earlier attempt would be cut by this reset and hang.
 2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
-3. The next region in `PIA_REGIONS` order that is online with port forwarding, and a random
-   WireGuard server in it.
+3. The next region in `PIA_REGIONS` order that is online with port forwarding, and a server in
+   it: the one holding the saved forwarded port (see below), unless the last attempt failed on
+   it; otherwise one of the list at random.
 4. A token (reused for 20 hours, also across restarts, and renewed on a 401), and a new
    WireGuard key, kept in memory only.
 5. The server's address is added to the bootstrap set, and addKey is called (PIA's pinned CA).
@@ -77,6 +78,42 @@ deleted), or a handshake older than 180 s at two checks in a row means reconnect
 re-handshakes at least every two minutes while the 25 s keepalive flows, so a healthy tunnel
 never gets there. A reconnect tries the same region first.
 
+## Port forwarding
+
+With `PORT_FORWARDING=true` (the default), `internal/portforward` keeps a forwarded port on the
+connected server, from the supervisor's loop (right after connecting, then on each 15 s check):
+
+1. **A lease:** the saved one if it belongs to this server (same region, name and address).
+   Otherwise, a new one from `getSignature`. A lease is also replaced 7 days before it expires
+   (PIA's last about two months; a short one, after three quarters of its life), or when its
+   port is one piavpn uses itself:
+   `WEBUI_PORT`, the control API (8000) or `INBOUND_PORTS`. Opening such a port on the tunnel
+   would expose that service to the internet.
+2. **Bind:** `bindPort` with the lease, every 15 minutes, as PIA requires.
+3. **Open:** the firewall's `fwd_port` set gets the port, accepted on `wg0` only. The status
+   (`piavpn status`) shows the port and when it was bound.
+
+Both calls go to `https://<server name>:19999` at the server's WireGuard address, as PIA's own
+scripts do. They use an ordinary socket, so the route takes them through the tunnel. The
+certificate is checked as for addKey.
+
+**Failures never touch the tunnel:**
+- When PIA refuses the lease (expired or unknown, HTTP 401/403/409), the lease is dropped and
+  the next try asks for a new port.
+- Any other failure retries the same lease.
+- Retries back off from 30 s to 5 min, well inside the 15 minutes before PIA drops an unbound
+  port.
+
+**Why the port survives a restart:** the lease is saved in `/state` with its server's name and
+address, and the supervisor reconnects to that server first. It does so even when the current
+server list does not name it: PIA's list names a different subset of each region's servers on
+each fetch. addKey still checks the server's name against PIA's pinned CA, and if the server is
+gone, the next attempt uses one from the list. A reconnect to another server gets a new port;
+the firewall closes the old one before each new connection.
+
+**Health:** with port forwarding on, `piavpn health` also needs a port that is open and was
+bound within the last 20 minutes.
+
 **Status:** every change is written to `/run/piavpn/status.json`, which `piavpn status` prints
 and `piavpn health` reads.
 
@@ -90,7 +127,8 @@ The `/state` volume survives restarts and upgrades. It holds:
     reuses it;
   - the addresses PIA's API names resolved to. When the DoH servers cannot be reached, these
     are used for up to 30 days; TLS still checks the names, so an old address can only fail;
-  - the forwarded port's lease (added with port forwarding).
+  - the forwarded port's lease: region, server name and address, port, expiry, and PIA's payload
+    and signature (which contain the token).
 
 It never holds the PIA username or password, or the WireGuard private key. A file from another
 schema version, or a damaged one, is ignored and replaced: everything in it can be fetched again.

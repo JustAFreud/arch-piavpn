@@ -39,6 +39,10 @@ services:
     depends_on:
       fakepia:
         condition: service_healthy
+    environment:
+      # Port forwarding binds every 10 s and retries within 2-10 s (test
+      # builds only), so the tests see it fail and recover quickly.
+      PIAVPN_TEST_FAST_PF: "1"
     volumes:
       - fakepia:/fakepia:ro
 

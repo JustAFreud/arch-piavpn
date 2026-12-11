@@ -2,7 +2,9 @@
 # End-to-end: the gateway against the fake PIA (test/fakepia), over a real
 # WireGuard tunnel. It connects, carries traffic, fails over to the next
 # region, recovers from a deleted interface, a killed core and a failing PIA
-# API, and stops trying for a while when the credentials are wrong.
+# API, and stops trying for a while when the credentials are wrong. Port
+# forwarding: a port is forwarded through the tunnel, kept across a restart,
+# and replaced when PIA refuses it, expires or collides with a port in use.
 #
 # Usage: test/e2e/run.sh [IMAGE]   (default arch-piavpn:test-fakepia, a test
 # build from "make test-image"; needs docker, sudo and go)
@@ -20,7 +22,7 @@ expect() { # expect DESCRIPTION ACTUAL WANTED
 }
 
 PROBE_DIR="$(mktemp -d)"
-cleanup() { stack_cleanup; rm -rf "$PROBE_DIR"; }
+cleanup() { docker rm -f "$LISTENER" >/dev/null 2>&1 || true; stack_cleanup; rm -rf "$PROBE_DIR"; }
 trap cleanup EXIT
 CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" "$STACK_ROOT/test/leak/probe"
 
@@ -44,6 +46,61 @@ through_tunnel() {
 }
 
 healthy() { docker exec "$(vpn)" piavpn health 2>&1 && echo healthy; }
+
+fakepia_id() { compose ps -q fakepia; }
+pf() { docker exec "$(fakepia_id)" fakepia pf "$@" >/dev/null; } # change the fake's port forwarding
+fakepia_logs() { compose logs fakepia 2>&1; }
+
+# port: the forwarded port in "piavpn status", or nothing.
+port() { vpn_status port | sed -n 's/^\([0-9][0-9]*\) .*/\1/p'; }
+
+# wait_port OLD [TIMEOUT]: wait for a forwarded port other than OLD ("" for
+# any), and print it.
+wait_port() {
+  local deadline=$((SECONDS + ${2:-60})) p
+  while :; do
+    p="$(port)"
+    if [[ -n "$p" && "$p" != "$1" ]]; then echo "$p"; return 0; fi
+    if (( SECONDS >= deadline )); then
+      echo "no new forwarded port within ${2:-60} s (port '$p', error '$(vpn_status "port error")')" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+# wait_port_error TEXT: wait until "piavpn status" shows a port error with TEXT.
+wait_port_error() {
+  local deadline=$((SECONDS + 60))
+  until [[ "$(vpn_status "port error")" == *"$1"* ]]; do
+    (( SECONDS >= deadline )) && return 1
+    sleep 1
+  done
+}
+
+# from_fakepia URL: fetch URL from the fake PIA's network namespace, as a
+# peer on the internet would reach us through PIA.
+from_fakepia() {
+  docker run --rm --network "container:$(fakepia_id)" -v "$PROBE_DIR:/probe:ro" \
+    --entrypoint /probe/probe "$IMAGE" get "$1" 2>/dev/null | tr -d '\n'
+}
+
+# listen PORT...: a stand-in for qBittorrent's listener in the gateway's namespace.
+LISTENER=piavpn-e2e-listener
+listen() {
+  docker rm -f "$LISTENER" >/dev/null 2>&1 || true
+  docker run -d --name "$LISTENER" --network "container:$(vpn)" --cap-drop NET_RAW \
+    --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$@" >/dev/null
+  sleep 1
+}
+
+# new_lease: make the fake refuse the current lease once, so piavpn asks for
+# a new port.
+new_lease() {
+  pf refuse "invalid payload or signature"
+  wait_port_error "invalid payload" || fail "the refusal never showed in the status"
+  pf refuse ""
+}
 
 echo "==> connect"
 start
@@ -77,6 +134,81 @@ fi
 # and with pipefail the writer's SIGPIPE would fail the pipeline.
 logs="$(compose logs vpn 2>&1)"
 if grep -q "restarting the core" <<<"$logs"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
+stack_cleanup
+
+echo "==> port forwarding"
+start
+if forwarded="$(wait_port "")"; then
+  expect "the first port PIA grants" "$forwarded" 40001
+  expect "health with a forwarded port" "$(healthy)" healthy
+  tunnel_ip="$(vpn_status "tunnel ip")"
+  listen "$forwarded" 40999
+  expect "a connection through the tunnel reaches the forwarded port" "$(from_fakepia "http://$tunnel_ip:$forwarded/")" "qbittorrent stand-in"
+  expect "other ports stay closed on the tunnel" "$(from_fakepia "http://$tunnel_ip:40999/")" ""
+  logs="$(fakepia_logs)"
+  if grep -q "bindPort from 10\.13\.[0-9.]*:[0-9]*: port $forwarded bound" <<<"$logs" && ! grep -q "not from inside the tunnel" <<<"$logs"; then
+    pass "getSignature and bindPort travel inside the tunnel"
+  else
+    fail "port forwarding calls did not all come through the tunnel"
+  fi
+fi
+
+echo "==> port forwarding: a restart keeps the port"
+# The fake's server list names one of a region's two servers per fetch, as
+# PIA's names a rotating subset: the list fetched after the restart does not
+# name the server holding the port.
+server="$(vpn_status server)"
+docker rm -f "$LISTENER" >/dev/null 2>&1 || true
+compose restart vpn >/dev/null 2>&1
+sleep 2
+if after="$(wait_port "" 90)"; then
+  expect "the same server after a restart" "$(vpn_status server)" "$server"
+  expect "the same port after a restart" "$after" "$forwarded"
+  expect "no new port was requested" "$(grep -c "getSignature from" <<<"$(fakepia_logs)")" 1
+fi
+
+echo "==> port forwarding: PIA refuses the lease"
+new_lease
+if refused="$(wait_port "$forwarded")"; then
+  pass "a new port after the refusal ($forwarded -> $refused)"
+  expect "health" "$(healthy)" healthy
+fi
+
+echo "==> port forwarding: bindPort busy (409)"
+pf bind-status 409
+if wait_port_error "HTTP 409"; then pass "the status shows the error"; else fail "no 'HTTP 409' in the status"; fi
+pf bind-status 0
+if busy="$(wait_port "$refused")"; then pass "a new port after 409 ($refused -> $busy)"; fi
+
+echo "==> port forwarding: getSignature rejects the token (401)"
+pf signature-status 401
+new_lease
+if wait_port_error "HTTP 401"; then pass "the status shows the error"; else fail "no 'HTTP 401' in the status"; fi
+pf signature-status 0
+if rejected="$(wait_port "$busy")"; then pass "a new port once PIA accepts again ($busy -> $rejected)"; fi
+expect "the tunnel stayed up throughout" "$(vpn_status state)" CONNECTED
+
+echo "==> port forwarding: a lease near its expiry is replaced"
+pf lifetime 40s
+new_lease
+if short="$(wait_port "$rejected")"; then
+  pf lifetime 1440h
+  if renewed="$(wait_port "$short" 60)"; then pass "renewed before it expired ($short -> $renewed)"; else fail "a 40 s lease was not renewed"; fi
+fi
+
+echo "==> port forwarding: a port in use inside the gateway is never forwarded"
+before="$(port)"
+pf next-port "$WEBUI_PORT"
+new_lease
+if collided="$(wait_port "$before")"; then
+  if [[ "$collided" != "$WEBUI_PORT" ]]; then pass "WEBUI_PORT ($WEBUI_PORT) was refused; got $collided"; else fail "WEBUI_PORT was forwarded"; fi
+fi
+if grep -q "PIA gave an unusable port: port $WEBUI_PORT is used inside the gateway" <<<"$(compose logs vpn 2>&1)"; then
+  pass "the collision is logged"
+else
+  fail "no collision in the log"
+fi
+if grep -q "port $WEBUI_PORT bound" <<<"$(fakepia_logs)"; then fail "WEBUI_PORT was bound"; else pass "WEBUI_PORT was never bound"; fi
 stack_cleanup
 
 echo "==> failover: the first region's server refuses new keys"

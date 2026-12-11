@@ -68,5 +68,15 @@ func runStatus(stdout, stderr io.Writer) int {
 	line("tunnel ip", st.PeerIP.String())
 	line("tls", st.TLSMode)
 	line("last error", st.LastError)
+	switch {
+	case st.Port != nil && st.Port.Port != 0:
+		line("port", fmt.Sprintf("%d (bound %s ago, expires %s)", st.Port.Port,
+			time.Since(st.Port.BoundAt).Round(time.Second), st.Port.Expires.Local().Format(time.DateOnly)))
+	case st.PortForwarding && st.State == supervisor.Connected:
+		line("port", "not forwarded yet")
+	}
+	if st.Port != nil {
+		line("port error", st.Port.LastError)
+	}
 	return 0
 }

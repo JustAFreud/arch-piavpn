@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
@@ -139,8 +140,21 @@ func TestStatusCommand(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "last error") || strings.Contains(out.String(), "invalid") {
+	if strings.Contains(out.String(), "last error") || strings.Contains(out.String(), "invalid") || strings.Contains(out.String(), "port") {
 		t.Errorf("empty fields printed:\n%s", out.String())
+	}
+
+	st.PortForwarding = true
+	st.Port = &portforward.Status{Port: 40001, BoundAt: time.Now().Add(-2 * time.Minute), Expires: time.Date(2027, 2, 7, 12, 0, 0, 0, time.UTC), LastError: "bindPort: timeout"}
+	if err := writeStatus(statusFile, st); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	run([]string{"status"}, &out, &out)
+	for _, want := range []string{"port:       40001 (bound 2m0s ago, expires 2027-02-0", "port error: bindPort: timeout"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
 	}
 }
 

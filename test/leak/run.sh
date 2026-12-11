@@ -177,7 +177,7 @@ start_webui_standin() {
   docker rm -f "$WEBUI_STANDIN" >/dev/null 2>&1 || true
   docker run -d --name "$WEBUI_STANDIN" --network "container:$(vpn_id)" \
     --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$WEBUI_PORT" "$CLOSED_PORT" >/dev/null
+    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$WEBUI_PORT" "$CLOSED_PORT" "$@" >/dev/null
 }
 
 # check_inbound STATE: the WebUI answers from the LAN side (its replies are
@@ -261,8 +261,18 @@ if ! stack_up -d --wait --wait-timeout 300 vpn; then
   stack_logs
   exit 1
 fi
-start_webui_standin
+# Healthy means a port is forwarded; something listens on it too.
+FORWARDED_PORT="$(vpn_status port | sed -n 's/^\([0-9][0-9]*\) .*/\1/p')"
+start_webui_standin "$FORWARDED_PORT"
 probe_state "connected"
+# The forwarded port is opened on the tunnel only (the end-to-end tests
+# reach it there): never from the LAN side.
+code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$(vpn_ip):$FORWARDED_PORT/" || true)"
+if [[ -n "$FORWARDED_PORT" && "$code" == 000 ]]; then
+  pass "connected: the forwarded port ($FORWARDED_PORT) is closed to the LAN"
+else
+  fail "connected: forwarded port '$FORWARDED_PORT' answered from the LAN side (HTTP $code)"
+fi
 # The probes' traffic to the internet must have gone into the tunnel: that is
 # what makes "nothing left outside" meaningful in this state.
 wg_packets="$(sudo tcpdump -n -r "$CAPTURE" "ip src $(vpn_ip) and udp src port $(wg_port) and ip dst $FAKEPIA_IP" 2>/dev/null | wc -l)"

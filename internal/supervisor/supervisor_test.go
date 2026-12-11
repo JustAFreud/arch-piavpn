@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -42,11 +43,16 @@ type world struct {
 	listErr     error
 	invalidated int
 	statuses    chan Status
+	failPort    bool // the firewall refuses specs with a forwarded port
+	ukServers   int  // WireGuard servers in uk (default 1)
 }
 
 func (w *world) Apply(_ context.Context, spec firewall.Spec) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.failPort && spec.ForwardedPort != 0 {
+		return errors.New("nft: busy")
+	}
 	spec.BootstrapIPs = slices.Clone(spec.BootstrapIPs)
 	w.specs = append(w.specs, spec)
 	return nil
@@ -111,7 +117,11 @@ func (w *world) ServerList(context.Context) (*pia.ServerList, bool, error) {
 	if w.listErr != nil {
 		return nil, false, w.listErr
 	}
-	return &pia.ServerList{Regions: []pia.Region{region("uk", "203.0.113.1"), region("nl", "203.0.113.2"), region("de", "203.0.113.3")}}, false, nil
+	uk := region("uk", "203.0.113.1")
+	for i := 2; i <= w.ukServers; i++ {
+		uk.Servers.WireGuard = append(uk.Servers.WireGuard, pia.Server{IP: netip.AddrFrom4([4]byte{203, 0, 113, byte(10 + i)}), CN: fmt.Sprintf("uk-%d", i)})
+	}
+	return &pia.ServerList{Regions: []pia.Region{uk, region("nl", "203.0.113.2"), region("de", "203.0.113.3")}}, false, nil
 }
 
 func (w *world) Token(context.Context) (config.Secret, error) {
@@ -126,6 +136,9 @@ func (w *world) AddKey(_ context.Context, r pia.Region, s pia.Server, _ config.S
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.addKeyErr[r.ID]; err != nil {
+		return nil, err
+	}
+	if err := w.addKeyErr[s.CN]; err != nil {
 		return nil, err
 	}
 	return &pia.Peer{Endpoint: netip.AddrPortFrom(s.IP, 1337), PeerIP: netip.MustParseAddr("10.13.1.2"), ServerVIP: netip.MustParseAddr("10.13.128.1"), TLSMode: "pinned PIA CA"}, nil
@@ -147,13 +160,19 @@ func (w *world) clock() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.n
 // then call start.
 func newWorld(t *testing.T, regions ...string) (*world, *Supervisor) {
 	t.Helper()
+	return newWorldPF(t, nil, regions...)
+}
+
+// newWorldPF is newWorld with a port forwarder (nil: off).
+func newWorldPF(t *testing.T, pf PortForwarder, regions ...string) (*world, *Supervisor) {
+	t.Helper()
 	if len(regions) == 0 {
 		regions = []string{"uk", "nl", "de"}
 	}
 	w := &world{now: time.Unix(1_800_000_000, 0), addKeyErr: map[string]error{}, statuses: make(chan Status, 10000)}
 	cfg := &config.Config{PIA: config.PIA{Regions: regions}, Network: config.Network{WGMTU: 1420},
 		DNS: config.DNS{Mode: config.DNSModeDoH, Upstreams: []config.Upstream{{Addr: netip.MustParseAddr("9.9.9.9")}}}}
-	s := New(cfg, firewall.Spec{InboundPorts: []uint16{8080}}, w, w, w, slog.New(slog.NewTextHandler(io.Discard, nil)), func(st Status) { w.statuses <- st })
+	s := New(cfg, firewall.Spec{InboundPorts: []uint16{8080}}, w, w, w, pf, slog.New(slog.NewTextHandler(io.Discard, nil)), func(st Status) { w.statuses <- st })
 	s.after, s.now = w.after, w.clock
 	return w, s
 }

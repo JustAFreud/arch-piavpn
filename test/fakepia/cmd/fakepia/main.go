@@ -1,9 +1,10 @@
 // Command fakepia runs a fake PIA in a container, for end-to-end tests: the
 // web API and DoH on :443, addKey on :1337, and a real WireGuard server on
-// UDP 1337. Port forwarding is on :19999 of the server's address, and
-// answers only callers inside the tunnel (10.13.0.0/16). The tunnel address
-// (10.13.128.1) answers on :80 with the caller's address: proof that a
-// request came through the tunnel.
+// UDP 1337. It is listed as two servers per region, and each server-list
+// fetch names only one, as PIA's rotating list does. Port forwarding is on
+// :19999 of the server's address and answers only callers inside the tunnel
+// (10.13.0.0/16). The tunnel address (10.13.128.1) answers on :80 with the
+// caller's address: proof that a request came through the tunnel.
 //
 // It needs NET_ADMIN and the host's wireguard module. Settings (environment):
 //
@@ -21,8 +22,16 @@
 //
 // "fakepia fail REGIONS" changes the failing regions of the running fake
 // ("" for none), for tests that break PIA after the tunnel is up;
-// "fakepia token-status N" the token API's answer (0: normally). It talks to
-// a control port on the container's loopback only.
+// "fakepia token-status N" the token API's answer (0: normally).
+// "fakepia pf SETTING VALUE" breaks port forwarding the same way:
+//
+//	signature-status N   getSignature answers HTTP N (0: normally)
+//	bind-status N        bindPort answers HTTP N (0: normally)
+//	refuse MESSAGE       bindPort refuses with MESSAGE ("": normally)
+//	lifetime DURATION    lifetime of new ports (default 1440h)
+//	next-port N          the next new port is N
+//
+// They talk to a control port on the container's loopback only.
 package main
 
 import (
@@ -66,12 +75,18 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 4 && os.Args[1] == "pf" {
+		if err := postControl("/pf", url.Values{"setting": {os.Args[2]}, "value": {os.Args[3]}}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// setFailing asks the running fake to fail addKey for regions.
+// postControl sends one request to the running fake's control port.
 func postControl(path string, form url.Values) error {
 	resp, err := http.PostForm("http://"+controlAddr+path, form) //nolint:noctx // a one-shot test command
 	if err != nil {
@@ -128,7 +143,46 @@ func control(p *fakepia.PIA) http.Handler {
 		log.Printf("the token API now answers %d (0: normally)", status) //nolint:gosec // a number, checked by httpStatus
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /pf", func(w http.ResponseWriter, r *http.Request) {
+		setting, value := r.FormValue("setting"), r.FormValue("value")
+		p.Lock()
+		err := setPF(p, setting, value)
+		p.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		log.Printf("port forwarding: %q = %q", setting, value) //nolint:gosec // both quoted, and setting is a known name
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return mux
+}
+
+// setPF changes one port-forwarding setting; p must be locked.
+func setPF(p *fakepia.PIA, setting, value string) error {
+	var err error
+	switch setting {
+	case "signature-status":
+		p.SignatureStatus, err = httpStatus(value)
+	case "bind-status":
+		p.BindStatus, err = httpStatus(value)
+	case "refuse":
+		if len(value) > 100 || strings.ContainsFunc(value, func(r rune) bool { return r < ' ' || r > '~' }) {
+			return errors.New("refuse needs a short printable message")
+		}
+		p.BindRefusal = value
+	case "lifetime":
+		p.PFLifetime, err = time.ParseDuration(value)
+	case "next-port":
+		n, perr := strconv.ParseUint(value, 10, 16) // parsed to 16 bits: no narrowing conversion
+		if perr != nil {
+			return errors.New("next-port needs a number from 0 to 65535")
+		}
+		p.NextPort = uint16(n)
+	default:
+		return fmt.Errorf("unknown setting %q", setting)
+	}
+	return err
 }
 
 func run() error {
@@ -163,7 +217,7 @@ func run() error {
 
 	p, err := fakepia.Build(fakepia.Options{
 		Username: env("FAKEPIA_USER", "p0000000"), Password: env("FAKEPIA_PASS", "not-a-real-password"),
-		ServerIP: publicIP, WebIP: webIP, Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer,
+		ServerIP: publicIP, WebIP: webIP, Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer, RotateServers: true,
 	})
 	if err != nil {
 		return err
@@ -175,6 +229,7 @@ func run() error {
 		return fmt.Errorf("FAKEPIA_TOKEN_STATUS: %w", err)
 	}
 	p.PFFrom = netip.MustParsePrefix(tunnelIP + "/16").Masked()
+	p.Logf = log.Printf
 
 	servers := []*http.Server{
 		{Addr: ":443", Handler: p.WebHandler(), TLSConfig: p.WebTLS()},

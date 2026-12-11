@@ -145,3 +145,33 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
   holds only what can be fetched again, so piavpn carries on: it logs in to PIA again and, with
   port forwarding, gets a new port. Nothing needs doing unless it repeats, in which case check
   free space on the Docker host.
+
+## Port forwarding
+
+`piavpn status` shows the port, when it was last bound and when it expires, plus a `port error`
+line while it fails. Port-forwarding failures never take the tunnel down; they are retried every
+30 s to 5 min.
+
+### "no forwarded port yet" (health)
+- Right after connecting this is normal for a few seconds.
+- If it stays, read `port error` in `piavpn status`:
+  - `getSignature ... HTTP 401` or `403`: the token was rejected; piavpn gets a new one and
+    retries. If it repeats, check that the account still has an active subscription.
+  - `getSignature ... HTTP 5xx` or a timeout: PIA's port-forwarding service on that server is
+    down. `piavpn` keeps retrying; a reconnect (another server in the region) often helps.
+  - `PIA gave an unusable port: port N is used inside the gateway`: PIA handed out a port that
+    is your `WEBUI_PORT`, 8000, or one of `INBOUND_PORTS`. It is never opened; piavpn asks
+    for another one by itself.
+
+### "port N was last bound at ..." (health)
+- Binding has failed for over 20 minutes, so PIA has probably dropped the port.
+- `PIA refused to bind the port: ...` (for example an expired payload): the lease is dropped and
+  a new port is requested on the next try. Nothing needs doing.
+- A timeout: the tunnel may be passing handshakes but not traffic. If it repeats, reconnect.
+
+### The port changed
+- Expected after reconnecting to another server (PIA ports belong to a server), about a week
+  before a lease expires (every ~2 months), or after PIA refused the old lease.
+- A restart reconnects to the same server when it can, and keeps the port.
+- To start over with a new port, stop the gateway and delete `/state/state.json`; it is
+  rebuilt.

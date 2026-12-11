@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 
 	"github.com/JustAFreud/arch-piavpn/assets"
@@ -13,6 +14,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
+	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 	"github.com/JustAFreud/arch-piavpn/internal/state"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
@@ -70,12 +72,12 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		log.Warn("ignoring the state file; it is rebuilt as piavpn runs", "err", err)
 	}
 	dial := pia.MarkedDialer(firewall.MarkBootstrap)
-	resolver := &pia.CachedResolver{
-		Resolver: &pia.DoHResolver{Upstreams: cfg.DNS.BootstrapUpstreams(), Dial: dial, Roots: target.publicRoots},
-		State:    store,
-	}
 	var sup *supervisor.Supervisor // set below, before anything calls allow
 	allow := func(ips []netip.Addr) error { return sup.AllowBootstrap(ips) }
+	resolver := &pia.CachedResolver{
+		Resolver: &pia.DoHResolver{Upstreams: cfg.DNS.BootstrapUpstreams(), Dial: allowing(dial, allow), Roots: target.publicRoots},
+		State:    store,
+	}
 	hc := pia.BootstrapHTTP(resolver, dial, target.publicRoots, allow)
 
 	service := &pia.Service{
@@ -87,6 +89,40 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca, PublicRoots: target.publicRoots},
 	}
 	tunnel := &netcfg.Tunnel{Links: netcfg.SystemLinks{}, WG: wg}
-	sup = supervisor.New(cfg, base, fw, tunnel, service, log, func(st supervisor.Status) { publishStatus(log, st) })
+
+	var pf supervisor.PortForwarder // stays nil (off) unless enabled
+	if cfg.PIA.PortForwarding {
+		pf = &portforward.Manager{
+			// Unmarked: these calls go to the server through the tunnel.
+			API:      &pia.PortForwardClient{Dial: (&net.Dialer{}).DialContext, CA: target.ca, PublicRoots: target.publicRoots},
+			Tokens:   service,
+			State:    store,
+			Reserved: reservedPorts(cfg),
+			Log:      log,
+		}
+	}
+	sup = supervisor.New(cfg, base, fw, tunnel, service, pf, log, func(st supervisor.Status) { publishStatus(log, st) })
 	return sup, nil
+}
+
+// allowing wraps dial so each address is added to the firewall's bootstrap
+// set first. The DoH servers are in that set only while connecting, but a
+// lookup can also come later (a token renewed for port forwarding).
+func allowing(dial pia.DialFunc, allow func([]netip.Addr) error) pia.DialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ap, err := netip.ParseAddrPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := allow([]netip.Addr{ap.Addr()}); err != nil {
+			return nil, err
+		}
+		return dial(ctx, network, addr)
+	}
+}
+
+// reservedPorts are in use inside the namespace, so never forwarded: the
+// WebUI, the control API and the inbound ports.
+func reservedPorts(cfg *config.Config) []uint16 {
+	return append([]uint16{cfg.Network.WebUIPort, config.ControlAPIPort}, cfg.Network.InboundPorts...)
 }

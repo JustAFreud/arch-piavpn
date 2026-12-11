@@ -1,6 +1,7 @@
 // Package supervisor keeps the tunnel up: it connects to the first working
 // region, watches the handshake, reconnects and fails over, and backs off
-// when PIA is unreachable. All of it is one state machine (Run).
+// when PIA is unreachable. While connected it also keeps the forwarded
+// port. All of it is one state machine (Run).
 //
 // It never opens the network by itself: the firewall lets the tunnel out to
 // one endpoint only, and bootstrap traffic only to the addresses it needs.
@@ -24,6 +25,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
+	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 )
 
 // State is where the supervisor is. The values appear in logs and the status.
@@ -51,6 +53,9 @@ var (
 	backoffMax     = 15 * time.Minute
 	authRetryMin   = 30 * time.Minute // slow, so a wrong password cannot lock the account
 	authRetryMax   = 60 * time.Minute
+	// portTimeout bounds one round of port forwarding, during which the
+	// state machine does nothing else.
+	portTimeout = time.Minute
 )
 
 // Firewall applies a firewall spec atomically.
@@ -74,6 +79,16 @@ type PIA interface {
 	AddKey(ctx context.Context, r pia.Region, s pia.Server, token config.Secret, pub pia.Key) (*pia.Peer, error)
 }
 
+// PortForwarder keeps a forwarded port on the connected server
+// (portforward.Manager).
+type PortForwarder interface {
+	Connected(r pia.Region, s pia.Server)
+	Disconnected()
+	Tick(ctx context.Context)
+	Status() portforward.Status
+	LastServer() (region string, server pia.Server)
+}
+
 // Status is a snapshot for logs, the health check and the API.
 type Status struct {
 	State     State          `json:"state"`
@@ -85,6 +100,10 @@ type Status struct {
 	ServerVIP netip.Addr     `json:"server_vip,omitzero"`
 	TLSMode   string         `json:"tls_mode,omitempty"`
 	LastError string         `json:"last_error,omitempty"`
+	// PortForwarding is on; Port is the forwarded port while connected,
+	// set once it is bound and open in the firewall.
+	PortForwarding bool                `json:"port_forwarding,omitempty"`
+	Port           *portforward.Status `json:"forwarded_port,omitempty"`
 }
 
 type command int
@@ -101,32 +120,35 @@ type Supervisor struct {
 	firewall Firewall
 	tunnel   Tunnel
 	pia      PIA
+	pf       PortForwarder // nil: port forwarding is off
 	log      *slog.Logger
 	onStatus func(Status)
 	after    func(time.Duration) <-chan time.Time
 	now      func() time.Time
 
-	cmds   chan command
-	failed int // consecutive rounds in which every region failed
-	next   int // index into the usable regions for the next attempt
-	staleN int // consecutive stale handshake checks
-	status Status
-	specMu sync.Mutex
-	spec   firewall.Spec
+	cmds       chan command
+	failed     int    // consecutive rounds in which every region failed
+	next       int    // index into the usable regions for the next attempt
+	staleN     int    // consecutive stale handshake checks
+	lastFailed string // the server of the last failed attempt, not preferred again
+	status     Status
+	specMu     sync.Mutex
+	spec       firewall.Spec
 }
 
 // New returns a supervisor; base is the firewall spec from the
-// configuration (inbound ports), which every applied spec builds on.
-func New(cfg *config.Config, base firewall.Spec, fw Firewall, tun Tunnel, p PIA, log *slog.Logger, onStatus func(Status)) *Supervisor {
+// configuration (inbound ports), which every applied spec builds on. pf is
+// nil when port forwarding is off.
+func New(cfg *config.Config, base firewall.Spec, fw Firewall, tun Tunnel, p PIA, pf PortForwarder, log *slog.Logger, onStatus func(Status)) *Supervisor {
 	if onStatus == nil {
 		onStatus = func(Status) {}
 	}
 	return &Supervisor{
-		cfg: cfg, firewall: fw, tunnel: tun, pia: p, log: log, onStatus: onStatus,
+		cfg: cfg, firewall: fw, tunnel: tun, pia: p, pf: pf, log: log, onStatus: onStatus,
 		after: time.After, now: time.Now,
 		cmds:   make(chan command, 1),
 		spec:   base,
-		status: Status{State: Init},
+		status: Status{State: Init, PortForwarding: pf != nil},
 	}
 }
 
@@ -170,12 +192,29 @@ func (s *Supervisor) AllowBootstrap(ips []netip.Addr) error {
 	return s.firewall.Apply(context.Background(), s.spec)
 }
 
-// setSpec changes the tunnel-related parts of the firewall spec.
+// setSpec changes the tunnel-related parts of the firewall spec. The
+// forwarded port closes: it belongs to a connection, and the next one
+// opens its own (setForwardedPort).
 func (s *Supervisor) setSpec(ctx context.Context, endpoint netip.AddrPort, bootstrap []netip.Addr) error {
 	s.specMu.Lock()
 	defer s.specMu.Unlock()
-	s.spec.WGEndpoint, s.spec.BootstrapIPs = endpoint, bootstrap
+	s.spec.WGEndpoint, s.spec.BootstrapIPs, s.spec.ForwardedPort = endpoint, bootstrap, 0
 	return s.firewall.Apply(ctx, s.spec)
+}
+
+// setForwardedPort opens port on wg0 (0 closes it).
+func (s *Supervisor) setForwardedPort(ctx context.Context, port uint16) error {
+	s.specMu.Lock()
+	defer s.specMu.Unlock()
+	if s.spec.ForwardedPort == port {
+		return nil
+	}
+	s.spec.ForwardedPort = port
+	err := s.firewall.Apply(ctx, s.spec)
+	if err != nil {
+		s.spec.ForwardedPort = 0 // the apply was atomic: nothing changed, so retry next time
+	}
+	return err
 }
 
 // Run drives the state machine until ctx ends. It never returns early on
@@ -221,17 +260,22 @@ func (s *Supervisor) connect(ctx context.Context) {
 	attempt, err := s.attempt(ctx)
 	switch {
 	case err == nil:
-		s.failed, s.staleN = 0, 0
-		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region, attempt.server, attempt.peer.Endpoint
+		s.failed, s.staleN, s.lastFailed = 0, 0, ""
+		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region.ID, attempt.server.CN, attempt.peer.Endpoint
 		s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = attempt.peer.PeerIP, attempt.peer.ServerVIP, attempt.peer.TLSMode
 		s.set(Connected, nil)
-		s.log.Info("connected", "region", attempt.region, "server", attempt.server, "endpoint", attempt.peer.Endpoint.String(), "tls", attempt.peer.TLSMode)
+		s.log.Info("connected", "region", attempt.region.ID, "server", attempt.server.CN, "endpoint", attempt.peer.Endpoint.String(), "tls", attempt.peer.TLSMode)
+		if s.pf != nil {
+			s.pf.Connected(attempt.region, attempt.server)
+			s.forwardPort(ctx)
+		}
 	case errors.Is(err, pia.ErrBadCredentials):
 		s.log.Error("PIA refused the username or password; check the secret files. Retrying in 30-60 minutes")
 		s.set(AuthFailed, err)
 	case ctx.Err() != nil:
 	default:
-		s.log.Warn("connection attempt failed", "region", attempt.region, "err", err)
+		s.log.Warn("connection attempt failed", "region", attempt.region.ID, "err", err)
+		s.lastFailed = attempt.server.CN
 		s.set(Connecting, err)
 		s.afterFailure(ctx, attempt.regions)
 	}
@@ -252,18 +296,19 @@ func (s *Supervisor) afterFailure(ctx context.Context, regions int) {
 }
 
 type attemptResult struct {
-	region, server string
-	regions        int // usable regions, for failover
-	peer           *pia.Peer
+	region  pia.Region
+	server  pia.Server
+	regions int // usable regions, for failover
+	peer    *pia.Peer
 }
 
 // attempt connects to a server of the next usable region.
 func (s *Supervisor) attempt(ctx context.Context) (attemptResult, error) {
-	res, region, server, err := s.pickServer(ctx)
+	res, err := s.pickServer(ctx)
 	if err != nil {
 		return res, err
 	}
-	key, peer, err := s.register(ctx, region, server)
+	key, peer, err := s.register(ctx, res.region, res.server)
 	if err != nil {
 		return res, err
 	}
@@ -271,14 +316,16 @@ func (s *Supervisor) attempt(ctx context.Context) (attemptResult, error) {
 	return res, s.bringUp(ctx, key, peer)
 }
 
-// pickServer chooses a random WireGuard server of the next usable region.
-func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, pia.Region, pia.Server, error) {
+// pickServer chooses a WireGuard server of the next usable region: the
+// one holding the saved forwarded port (so the port stays the same), or one
+// of the list at random.
+func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, error) {
 	var res attemptResult
 	list, fromCache, err := s.pia.ServerList(ctx)
 	if errors.Is(err, pia.ErrCacheNotSaved) {
 		s.log.Warn("could not save the server list to /state", "err", err)
 	} else if err != nil {
-		return res, pia.Region{}, pia.Server{}, fmt.Errorf("getting the server list: %w", err)
+		return res, fmt.Errorf("getting the server list: %w", err)
 	}
 	if fromCache {
 		s.log.Warn("using the cached server list; PIA's list server is unreachable")
@@ -289,12 +336,33 @@ func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, pia.Region,
 	}
 	res.regions = len(usable)
 	if len(usable) == 0 {
-		return res, pia.Region{}, pia.Server{}, errors.New("none of PIA_REGIONS is online with port forwarding; check the region ids")
+		return res, errors.New("none of PIA_REGIONS is online with port forwarding; check the region ids")
 	}
-	region := usable[s.next%len(usable)]
-	server := region.Servers.WireGuard[randomIndex(len(region.Servers.WireGuard))]
-	res.region, res.server = region.ID, server.CN
-	return res, region, server, nil
+	res.region = usable[s.next%len(usable)]
+	if server, ok := s.lastServer(res.region); ok {
+		res.server = server
+	} else {
+		res.server = res.region.Servers.WireGuard[randomIndex(len(res.region.Servers.WireGuard))]
+	}
+	return res, nil
+}
+
+// lastServer is the server of the saved forwarded port, if it belongs to
+// region r and the last attempt did not fail on it.
+//
+// It need not be in the current list: PIA's list names a rotating subset of
+// each region's servers, so it usually is not. It came from a verified list,
+// and addKey checks its name against PIA's pinned CA; if it is gone, that
+// attempt fails and the next one picks from the list.
+func (s *Supervisor) lastServer(r pia.Region) (pia.Server, bool) {
+	if s.pf == nil {
+		return pia.Server{}, false
+	}
+	region, server := s.pf.LastServer()
+	if region != r.ID || server.CN == "" || !server.IP.IsValid() || server.CN == s.lastFailed {
+		return pia.Server{}, false
+	}
+	return server, true
 }
 
 // register creates a new key pair (in memory only, new for every
@@ -382,11 +450,36 @@ func (s *Supervisor) monitor(ctx context.Context) {
 	default:
 		s.staleN = 0
 	}
+	if s.status.State == Connected {
+		s.forwardPort(ctx)
+	}
+}
+
+// forwardPort lets the port forwarder do what is due, then opens its port
+// in the firewall (on wg0 only) and publishes it. A failure here never
+// affects the tunnel.
+func (s *Supervisor) forwardPort(ctx context.Context) {
+	if s.pf == nil {
+		return
+	}
+	tctx, cancel := context.WithTimeout(ctx, portTimeout)
+	s.pf.Tick(tctx)
+	cancel()
+	st := s.pf.Status()
+	if err := s.setForwardedPort(ctx, st.Port); err != nil {
+		s.log.Error("opening the forwarded port in the firewall failed", "port", st.Port, "err", err)
+		st.Port, st.LastError = 0, "opening the port in the firewall: "+err.Error()
+	}
+	if s.status.Port == nil || *s.status.Port != st {
+		s.status.Port = &st
+		s.onStatus(s.status)
+	}
 }
 
 // reconnect drops the peer and connects again: to the same region first
 // (another server is picked at random), and on failure to the next ones.
 func (s *Supervisor) reconnect() {
+	s.disconnected()
 	if err := s.tunnel.Deconfigure(); err != nil {
 		s.log.Error("removing the old peer failed", "err", err)
 	}
@@ -394,12 +487,21 @@ func (s *Supervisor) reconnect() {
 }
 
 func (s *Supervisor) stopped(ctx context.Context) {
+	s.disconnected()
 	if err := s.tunnel.Deconfigure(); err != nil {
 		s.log.Error("removing the peer failed", "err", err)
 	}
 	_ = s.setSpec(ctx, netip.AddrPort{}, nil)
 	for s.status.State == Stopped && ctx.Err() == nil {
 		s.wait(ctx, time.Hour)
+	}
+}
+
+// disconnected tells the port forwarder the connection is gone; the
+// firewall closes the port with the next setSpec.
+func (s *Supervisor) disconnected() {
+	if s.pf != nil {
+		s.pf.Disconnected()
 	}
 }
 
@@ -445,6 +547,7 @@ func (s *Supervisor) set(st State, err error) {
 		if st != Connected {
 			s.status.Region, s.status.Server, s.status.Endpoint = "", "", netip.AddrPort{}
 			s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = netip.Addr{}, netip.Addr{}, ""
+			s.status.Port = nil
 		}
 	}
 	s.status.State = st

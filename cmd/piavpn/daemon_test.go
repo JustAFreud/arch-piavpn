@@ -14,6 +14,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
+	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
@@ -216,6 +217,9 @@ func TestHealth(t *testing.T) {
 	good := map[string]string{"PIA_REGIONS": "uk"}
 	connected := &supervisor.Status{State: supervisor.Connected}
 	fresh := netcfg.Status{HasPeer: true, LastHandshake: time.Now().Add(-time.Minute)}
+	withPort := func(p *portforward.Status) *supervisor.Status {
+		return &supervisor.Status{State: supervisor.Connected, PortForwarding: true, Port: p}
+	}
 	tests := []struct {
 		name     string
 		env      map[string]string
@@ -235,6 +239,10 @@ func TestHealth(t *testing.T) {
 		{"core died, wg0 gone", good, "0000000000001000", nil, connected, netcfg.Status{}, errors.New("reading wg0: file does not exist"), "reading wg0"},
 		{"no peer", good, "0000000000001000", nil, connected, netcfg.Status{}, nil, "wg0 has no peer"},
 		{"stale handshake", good, "0000000000001000", nil, connected, netcfg.Status{HasPeer: true, LastHandshake: time.Now().Add(-10 * time.Minute)}, nil, "no WireGuard handshake"},
+		{"port bound", good, "0000000000001000", nil, withPort(&portforward.Status{Port: 40001, BoundAt: time.Now().Add(-14 * time.Minute)}), fresh, nil, ""},
+		{"no port yet", good, "0000000000001000", nil, withPort(nil), fresh, nil, "no forwarded port yet"},
+		{"port refused", good, "0000000000001000", nil, withPort(&portforward.Status{LastError: "getSignature: HTTP 503"}), fresh, nil, "no forwarded port yet: getSignature: HTTP 503"},
+		{"port not rebound", good, "0000000000001000", nil, withPort(&portforward.Status{Port: 40001, BoundAt: time.Now().Add(-25 * time.Minute), LastError: "bindPort: timeout"}), fresh, nil, "port 40001 was last bound at"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
