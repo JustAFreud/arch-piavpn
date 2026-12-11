@@ -11,6 +11,10 @@
 # Usage: make secrets, or scripts/make-secrets.sh from any directory.
 # SECRETS_DIR defaults to secrets/ next to compose.yaml, where Compose looks;
 # ENV_FILE to the .env there.
+#
+# "make qbt-api-key" (scripts/make-secrets.sh qbt-api-key) asks for
+# qBittorrent's API key instead and replaces the qbt_api_key file (see
+# compose.qbt-push.yaml).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,6 +51,27 @@ write_secret() {
   $SUDO chown root:root "$file"
   $SUDO chmod 0400 "$file"
 }
+
+# qbt-api-key: replace the qBittorrent API key; nothing else.
+if [[ "${1:-}" == qbt-api-key ]]; then
+  if ! IFS= read -r -s -p "qBittorrent API key (from its WebUI: Options, WebUI, API key): " key; then
+    echo >&2
+    echo "ERROR: no input. Run 'make qbt-api-key' in a terminal." >&2
+    exit 1
+  fi
+  echo
+  key="${key//[[:space:]]/}"
+  if [[ ! "$key" =~ ^qbt_[A-Za-z0-9]{8,124}$ ]]; then
+    echo "ERROR: that is not a qBittorrent API key (they start with qbt_, then letters and digits)" >&2
+    exit 1
+  fi
+  printf '%s\n' "$key" | $SUDO tee "$dir/qbt_api_key" >/dev/null
+  $SUDO chown root:root "$dir/qbt_api_key"
+  $SUDO chmod 0400 "$dir/qbt_api_key"
+  echo "Saved $dir/qbt_api_key (owned by root, mode 0400). Apply it with:"
+  echo "  docker compose up -d --force-recreate vpn"
+  exit 0
+fi
 
 write_secret pia_username "PIA username (like p1234567)" no
 write_secret pia_password "PIA password" yes

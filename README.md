@@ -36,7 +36,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
 | `DNS_UPSTREAMS` | *(none)* | With `custom` only. DoH: `https://IP/path#tls-name`, e.g. `https://9.9.9.9/dns-query#dns.quad9.net`. Plain: IP addresses. At most 4. |
 | `CONTROL_API_USERNAME` | *(off)* | Turns on basic auth for the local control API (see below). Letters and digits. |
-| `QBT_PUSH` | `false` | Also push the port straight to qBittorrent 5.2+ with an API key. |
+| `QBT_PUSH` | `false` | Also set the port in qBittorrent 5.2+ directly, with an API key (see below). Needs `PORT_FORWARDING=true`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `text` | `text` or `json`. |
 
@@ -45,7 +45,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `/run/secrets/pia_username` | `PIA_USERNAME_FILE` | always |
 | `/run/secrets/pia_password` | `PIA_PASSWORD_FILE` | always |
 | `/run/secrets/control_api_password` | `CONTROL_API_PASSWORD_FILE` | with `CONTROL_API_USERNAME`; 12-128 letters and digits. `make secrets` copies it from `.env` |
-| `/run/secrets/qbt_api_key` | `QBT_API_KEY_FILE` | with `QBT_PUSH=true` |
+| `/run/secrets/qbt_api_key` | `QBT_API_KEY_FILE` | with `QBT_PUSH=true`. `make qbt-api-key` saves it |
 
 Secret files hold one line, and must be owned by root with mode `0400` on the host
 (`make secrets` sets this up). The ports 53 and 8000 are used inside the container and cannot be
@@ -55,6 +55,15 @@ qBittorrent's image learns the forwarded port from piavpn's control API on `127.
 (`GLUETUN_INCOMING_PORT=yes` in its service), then sets it, binds to the tunnel and turns UPnP
 off. With `PORT_FORWARDING=false`, set `GLUETUN_INCOMING_PORT=no` in `.env`: without a port,
 the image restarts the VPN every few minutes looking for one.
+
+**Setting the port directly (optional).** For a qBittorrent image that does not read the
+control API, piavpn can set the port itself through qBittorrent's WebUI API (qBittorrent 5.2 or
+later), with an API key: create one in the WebUI (Options, WebUI, API key), add
+`COMPOSE_FILE=compose.yaml:compose.qbt-push.yaml` to `.env`, run `make qbt-api-key` and paste
+the key, then `docker compose up -d --force-recreate vpn`. piavpn sets the listening port, turns
+UPnP and random ports off and binds qBittorrent to the tunnel. It checks every minute, and
+logs "qBittorrent: listening on the forwarded port" when it changes something. The WebUI must
+use HTTP (the request never leaves the container's loopback).
 
 **Basic auth on the control API (optional).** The API can stop and restart the tunnel (never
 open the network), and only containers sharing the vpn container's network reach it. If you

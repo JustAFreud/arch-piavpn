@@ -4,7 +4,8 @@
 # forwarded port from piavpn's control API and set it in qBittorrent, bound
 # to wg0, so peers reach it through the tunnel; and follow the port when it
 # changes. Then the same with basic auth on the control API
-# (compose.control-api-auth.yaml).
+# (compose.control-api-auth.yaml), and with piavpn setting the port itself
+# through qBittorrent's API key (compose.qbt-push.yaml).
 #
 # Usage: test/e2e/qbittorrent.sh [IMAGE]   (default arch-piavpn:test-fakepia,
 # a test build from "make test-image"; needs docker, sudo and go)
@@ -39,9 +40,12 @@ up() {
 
 # pref NAME: one of qBittorrent's preferences, from its WebUI API inside its
 # container. No login: the image turns on bypass_local_auth for loopback
-# when it sets the port, so until then this prints nothing.
+# when it sets the port, so until then this prints nothing. With QBT_KEY
+# set, it sends that API key instead.
+QBT_KEY=""
 pref() {
-  docker exec "$(qbt)" sh -c 'curl -s -m 5 "http://127.0.0.1:$1/api/v2/app/preferences" | jq -r --arg k "$2" ".[\$k]"' \
+  docker exec -e "KEY=$QBT_KEY" "$(qbt)" sh -c \
+    'curl -s -m 5 ${KEY:+-H "Authorization: Bearer $KEY"} "http://127.0.0.1:$1/api/v2/app/preferences" | jq -r --arg k "$2" ".[\$k]"' \
     _ "$WEBUI_PORT" "$1" 2>/dev/null || true
 }
 
@@ -145,6 +149,57 @@ else
   pass "auth: the password is not in the vpn container's environment"
 fi
 expect "auth: its secret file is root's, mode 0400" "$(docker exec "$(vpn)" stat -c '%U %a' /run/secrets/control_api_password)" "root 400"
+stack_cleanup
+
+echo "==> piavpn sets the port itself (QBT_PUSH), with the image's own port sync off"
+# qBittorrent starts with its defaults (UPnP on, any interface, a random
+# port) and an API key, as if created in its WebUI: qBittorrent keeps it in
+# its configuration file. The image does not touch that file when its port
+# sync is off, and loopback needs a login, so only the key lets piavpn in.
+QBT_KEY="qbt_$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 28)"
+STACK_OVERRIDES=(compose.qbt-push.yaml)
+stack_init "$IMAGE" piavpn-qbt GLUETUN_INCOMING_PORT=no
+mkdir -p "$STACK_WORK/qbittorrent/qBittorrent/config"
+printf '[WebUI]\nAPIKey=%s\n' "$QBT_KEY" >"$STACK_WORK/qbittorrent/qBittorrent/config/qBittorrent.conf"
+# As a user would: make qbt-api-key saves the key as a secret file.
+printf '%s\n' "$QBT_KEY" | SECRETS_DIR="$STACK_WORK/secrets" "$STACK_ROOT/scripts/make-secrets.sh" qbt-api-key >/dev/null
+up
+check_port "push"
+expect "push: qBittorrent refuses requests without the key" \
+  "$(docker exec "$(qbt)" curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEBUI_PORT/api/v2/app/preferences")" 403
+
+# Someone changes the settings in qBittorrent: piavpn puts them back (and
+# logs it once more), at its next check, within a minute.
+pushes() { compose logs vpn 2>&1 | grep -c "qBittorrent: listening on the forwarded port" || true; }
+before="$(pushes)"
+docker exec -e "KEY=$QBT_KEY" "$(qbt)" sh -c 'curl -s -m 5 -H "Authorization: Bearer $KEY" \
+  --data-urlencode "json={\"listen_port\":7000,\"upnp\":true}" "http://127.0.0.1:$1/api/v2/app/setPreferences"' _ "$WEBUI_PORT"
+if wait_listen_port "$(port)" && [[ "$(pref upnp)" == false ]] && (( $(pushes) > before )); then
+  pass "push: a changed setting is put back"
+else
+  fail "push: a changed setting was not put back (or was never changed)"
+fi
+
+old="$(port)"
+tunnel_ip="$(vpn_status "tunnel ip")"
+docker exec "$(vpn)" piavpn reconnect >/dev/null
+if wait_new_tunnel "$tunnel_ip" 120 && wait_port "$old" 90 >/dev/null; then
+  check_port "push, new port"
+else
+  fail "push: piavpn reconnect did not give a new port (from $old)"
+fi
+logs="$(compose logs vpn 2>&1)"
+if grep -q "qBittorrent: listening on the forwarded port" <<<"$logs"; then
+  pass "push: logged"
+else
+  fail "push: no 'qBittorrent: listening on the forwarded port' in the log"
+fi
+if grep -qF "$QBT_KEY" <<<"$logs" || docker exec "$(vpn)" sh -c 'env' | grep -qF "$QBT_KEY"; then
+  fail "push: the API key is in the vpn container's log or environment"
+else
+  pass "push: the API key is in neither the log nor the environment"
+fi
+expect "push: its secret file is root's, mode 0400" "$(docker exec "$(vpn)" stat -c '%U %a' /run/secrets/qbt_api_key)" "root 400"
 
 if (( failures > 0 )); then
   echo "$failures qBittorrent check(s) failed" >&2

@@ -73,10 +73,10 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadValidSettings(t *testing.T) {
 	files := validFiles()
 	files["run/secrets/control_api_password"] = secretFile("abcDEF123456")
-	files["run/secrets/qbt_api_key"] = secretFile("qbt_abc123")
+	files["run/secrets/qbt_api_key"] = secretFile("qbt_abc12345")
 	env := map[string]string{
 		"PIA_REGIONS":          " DE-Frankfurt, nl_amsterdam ,",
-		"PORT_FORWARDING":      "no",
+		"PORT_FORWARDING":      " On ",
 		"WEBUI_PORT":           "8090",
 		"INBOUND_PORTS":        "6881, 6881,9000",
 		"WEBUI_ALLOWED_CIDRS":  "192.168.1.7/24, 10.0.0.5",
@@ -95,8 +95,8 @@ func TestLoadValidSettings(t *testing.T) {
 	if got := strings.Join(cfg.PIA.Regions, ","); got != "de-frankfurt,nl_amsterdam" {
 		t.Errorf("regions = %q", got)
 	}
-	if cfg.PIA.PortForwarding {
-		t.Error("PORT_FORWARDING=no not honoured")
+	if !cfg.PIA.PortForwarding {
+		t.Error("PORT_FORWARDING=' On ' not honoured")
 	}
 	if len(cfg.Network.InboundPorts) != 2 {
 		t.Errorf("inbound ports = %v, want duplicates removed", cfg.Network.InboundPorts)
@@ -110,7 +110,7 @@ func TestLoadValidSettings(t *testing.T) {
 	if u := cfg.DNS.Upstreams[0]; u.URL() != "https://9.9.9.9/dns-query" || u.TLSName != "dns.quad9.net" {
 		t.Errorf("upstream = %+v", u)
 	}
-	if cfg.ControlAPI.Password.Value() != "abcDEF123456" || cfg.QBit.APIKey.Value() != "qbt_abc123" {
+	if cfg.ControlAPI.Password.Value() != "abcDEF123456" || cfg.QBit.APIKey.Value() != "qbt_abc12345" {
 		t.Error("optional secrets not read")
 	}
 }
@@ -154,6 +154,10 @@ func TestLoadErrors(t *testing.T) {
 		{"api password short", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("short")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
 		{"api password symbols", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abc$DEF123456")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
 		{"push without key", map[string]string{"QBT_PUSH": "yes"}, nil, "QBT_API_KEY_FILE", "not found"},
+		{"bool", map[string]string{"PORT_FORWARDING": "nope"}, nil, "PORT_FORWARDING", "true or false"},
+		{"push without port forwarding", map[string]string{"QBT_PUSH": "yes", "PORT_FORWARDING": "no"}, map[string]*fstest.MapFile{"run/secrets/qbt_api_key": secretFile("qbt_abc12345")}, "QBT_PUSH", "PORT_FORWARDING=true"},
+		{"push key without prefix", map[string]string{"QBT_PUSH": "yes"}, map[string]*fstest.MapFile{"run/secrets/qbt_api_key": secretFile("abc12345abc12345")}, "QBT_API_KEY_FILE", "start with qbt_"},
+		{"push key with quotes", map[string]string{"QBT_PUSH": "yes"}, map[string]*fstest.MapFile{"run/secrets/qbt_api_key": secretFile(`"qbt_abc12345"`)}, "QBT_API_KEY_FILE", "start with qbt_"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

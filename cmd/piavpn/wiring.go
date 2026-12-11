@@ -20,6 +20,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
 	"github.com/JustAFreud/arch-piavpn/internal/portforward"
+	"github.com/JustAFreud/arch-piavpn/internal/qbit"
 	"github.com/JustAFreud/arch-piavpn/internal/state"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
@@ -122,7 +123,26 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		Password:   cfg.ControlAPI.Password,
 		Log:        log,
 	}
-	return &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), log: log}, nil
+	g := &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), log: log}
+	if cfg.QBit.Push {
+		g.pusher = newPusher(cfg, sup, log)
+	}
+	return g, nil
+}
+
+// newPusher sets qBittorrent's listening port to the forwarded port, through
+// its WebUI on the namespace's loopback.
+func newPusher(cfg *config.Config, sup *supervisor.Supervisor, log *slog.Logger) *qbit.Pusher {
+	return &qbit.Pusher{
+		Client: &qbit.Client{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", cfg.Network.WebUIPort), APIKey: cfg.QBit.APIKey},
+		Port: func() uint16 {
+			if st := sup.Status(); st.State == supervisor.Connected && st.Port != nil {
+				return st.Port.Port
+			}
+			return 0
+		},
+		Log: log,
+	}
 }
 
 // bootstrapUpstreams are the DoH servers for piavpn's own lookups while the
@@ -168,6 +188,7 @@ type gateway struct {
 	tunnel   tunnelRunner
 	control  *api.Server
 	resolver *dns.Forwarder
+	pusher   *qbit.Pusher // nil unless QBT_PUSH
 	log      *slog.Logger
 }
 
@@ -178,6 +199,9 @@ const dnsAddr = "127.0.0.1:53"
 func (g *gateway) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { g.resolver.ListenAndServe(ctx, dnsAddr) })
+	if g.pusher != nil {
+		wg.Go(func() { g.pusher.Run(ctx) })
+	}
 	wg.Go(func() {
 		api.Serve(ctx, "control API", listenControlAPI, g.control.ControlAPI(), api.ControlAPILimits, g.log)
 	})
