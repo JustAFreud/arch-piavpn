@@ -14,6 +14,8 @@ set -euo pipefail
 IMAGE="${1:-arch-piavpn:test-fakepia}"
 # shellcheck source=../lib/stack.sh
 . "$(dirname "$0")/../lib/stack.sh"
+# shellcheck source=../lib/capture.sh
+. "$(dirname "$0")/../lib/capture.sh"
 RESTORE_TIMEOUT=45   # the watchdog checks every 30 s
 failures=0
 
@@ -49,7 +51,6 @@ allowed_out() {
   echo "($allowed)"
 }
 
-PROBE_DIR="$(mktemp -d)"
 WEBUI_STANDIN="piavpn-leak-webui-$$"
 cleanup() {
   docker rm -f "$WEBUI_STANDIN" >/dev/null 2>&1 || true
@@ -57,55 +58,22 @@ cleanup() {
   rm -rf "$PROBE_DIR"
 }
 trap cleanup EXIT
-CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" "$STACK_ROOT/test/leak/probe"
-
-vpn_id() { compose ps -q vpn; }
-vpn_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn_id)"; }
-vpn_subnet() { docker network inspect "${STACK_PROJECT}_vpn" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; }
-# wg_port: wg0's UDP port (0 if there is no wg0 yet).
-wg_port() { docker exec "$(vpn_id)" wg show wg0 listen-port 2>/dev/null || echo 0; }
-vpn_mac() { docker exec "$(vpn_id)" cat /sys/class/net/eth0/address; }
-
-# host_veth: the host end of the vpn container's eth0.
-host_veth() {
-  local idx
-  idx="$(docker exec "$(vpn_id)" cat /sys/class/net/eth0/iflink)"
-  ip -o link | awk -F': ' -v i="$idx" '$1 == i { sub(/@.*/, "", $2); print $2 }'
-}
-
-capture_start() {
-  CAPTURE="$STACK_WORK/$1.pcap"
-  sudo tcpdump -i "$(host_veth)" -n -U -s 128 -w "$CAPTURE" 'ip or ip6' >/dev/null 2>&1 &
-  CAPTURE_PID=$!
-  sleep 2   # let tcpdump attach before probing
-}
-
-capture_stop() {
-  sleep 1
-  sudo kill -INT "$CAPTURE_PID" 2>/dev/null || true
-  wait "$CAPTURE_PID" 2>/dev/null || true
-}
+probe_build
 
 # check_capture STATE: fail if anything the container sent is not allowed.
-# Only frames from the container's MAC count: the host's end of the veth
-# sends its own IPv6 housekeeping, which is not the container's doing.
 check_capture() {
-  local filter leaks
-  filter="ether src $(vpn_mac) and not (ip src $(vpn_ip) and $(allowed_out))"
-  leaks="$(sudo tcpdump -n -r "$CAPTURE" "$filter" 2>/dev/null || true)"
+  local leaks
+  leaks="$(capture_outside "$(allowed_out)")"
   if [[ -n "$leaks" ]]; then
     fail "$1: traffic left outside the tunnel:"
     echo "$leaks" | head -20 >&2
   else
-    pass "$1: nothing left outside the tunnel ($(sudo tcpdump -n -r "$CAPTURE" 2>/dev/null | wc -l) packets captured in total)"
+    pass "$1: nothing left outside the tunnel ($(capture_count) packets captured in total)"
   fi
 }
 
 run_probes() {
-  if docker run --rm --network "container:$(vpn_id)" \
-      --cap-drop NET_RAW --security-opt no-new-privileges:true \
-      -e "PROBE_DOCKER_HOST_OK=$DOCKER_HOST_OK" -e "PROBE_PIA_IP=$FAKEPIA_IP" \
-      -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" >"$STACK_WORK/probe.out" 2>&1; then
+  if probe_run "$DOCKER_HOST_OK"; then
     pass "$1: every forbidden action was refused"
   else
     fail "$1: a forbidden action succeeded:"

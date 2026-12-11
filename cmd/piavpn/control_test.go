@@ -127,3 +127,15 @@ func TestControlWithoutTheCore(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, stderr.String())
 	}
 }
+
+// The real reader, over the real socket: this process's own numbers.
+func TestCoreRuntimeOverTheSocket(t *testing.T) {
+	serveCommands(t, &cliGateway{}, nil)
+	r, err := coreRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Goroutines < 2 || r.HeapBytes == 0 || r.OpenFiles < 3 {
+		t.Errorf("implausible runtime %+v", r)
+	}
+}

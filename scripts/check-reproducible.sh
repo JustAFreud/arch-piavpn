@@ -28,6 +28,8 @@ label() { docker image inspect --format "{{index .Config.Labels \"org.opencontai
 revision="$(label revision)"
 version="$(label version)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "$image has no revision label" >&2; exit 1; }
+# The version goes into a shell command in the Dockerfile: only plain characters.
+[[ "$version" =~ ^[0-9A-Za-z._-]{1,64}$ ]] || { echo "$image has an unexpected version label" >&2; exit 1; }
 echo "rebuilding $revision (version $version)"
 
 binary() { # binary IMAGE DEST: copy piavpn out of IMAGE

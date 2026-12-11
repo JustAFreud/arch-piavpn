@@ -20,6 +20,7 @@ GOLICENSES  := github.com/google/go-licenses/v2@$(GOLICENSES_VERSION)
 # Licenses compatible with distributing the binary under GPL-3.0.
 ALLOWED_LICENSES := MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,GPL-3.0
 FUZZTIME    ?= 30s
+SOAK_DURATION ?= 30m
 
 .PHONY: help
 help: ## Show this help
@@ -48,6 +49,14 @@ hardening: test-image ## Start the stack (on fakepia) and check the running cont
 	test/hardening/run.sh $(TEST_IMAGE)
 
 .PHONY: live
+.PHONY: upgrade
+upgrade: test-image ## Upgrade from the published release (its code, as a test build) to this code, and roll back (needs sudo)
+	test/upgrade/run.sh $(TEST_IMAGE)
+
+.PHONY: soak
+soak: test-image ## Random faults for SOAK_DURATION (default 30m): no leak, every recovery, bounded memory (needs sudo, tcpdump, tc)
+	test/soak/run.sh $(TEST_IMAGE) $(SOAK_DURATION)
+
 live: ## Checks against PIA's real servers, without credentials (server list signature, pinned CA)
 	go test -tags live -count=1 -v -run Live ./internal/pia
 

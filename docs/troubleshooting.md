@@ -206,6 +206,12 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
 - WireGuard runs in the host's kernel and costs little CPU; `docker stats` shows whether the
   host is the limit. DNS settings do not affect transfer speed.
 
+### piavpn's memory keeps growing
+- The last line of `piavpn status` shows piavpn's goroutines, heap and open files. They stay
+  roughly level however long it runs (the nightly soak test checks this over 5 hours of
+  faults). If they keep climbing, report it with a few `piavpn status` readings hours apart
+  and the log; restarting the vpn container (`docker compose restart vpn`) clears it meanwhile.
+
 ### "the core exited" and "restarting the core"
 - piavpn's worker process stopped unexpectedly and the parent restarted it; the firewall stayed
   closed meanwhile. A one-off restart recovers by itself. If it repeats, report it with the log

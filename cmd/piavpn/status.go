@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/api"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
@@ -88,6 +90,10 @@ func runStatus(stdout, stderr io.Writer) int {
 		line("handshake", age)
 	}
 	printBlocked(stdout)
+	if r, err := coreRuntime(); err == nil {
+		line("runtime", fmt.Sprintf("%d goroutines, %.1f MiB heap, %d open files",
+			r.Goroutines, float64(r.HeapBytes)/(1<<20), r.OpenFiles))
+	}
 	return 0
 }
 
@@ -98,6 +104,13 @@ var blockedEgress = func(ctx context.Context) (firewall.Blocked, error) {
 
 // statusDestinations is how many blocked destinations status lists.
 const statusDestinations = 5
+
+// coreRuntime asks the core for its resource use. Briefly: "piavpn status"
+// must answer even when the core is busy or gone.
+var coreRuntime = func() (api.Runtime, error) {
+	var r api.Runtime
+	return r, callCoreWithin(2*time.Second, http.MethodGet, "/runtime", &r)
+}
 
 // printBlocked shows how many packets the kill switch kept from leaving,
 // and where the most of them were going: something in the namespace

@@ -10,7 +10,7 @@
 # shared with DoH, it would stay allowed in the firewall at all times.
 services:
   fakepia:
-    image: ${VPN_IMAGE:?}
+    image: ${FAKEPIA_IMAGE:-${VPN_IMAGE:?}} # FAKEPIA_IMAGE: keep the fake while VPN_IMAGE changes
     entrypoint: ["/usr/local/bin/fakepia"]
     # It runs a WireGuard server, so it needs NET_ADMIN, nothing else.
     cap_drop: [ALL]
