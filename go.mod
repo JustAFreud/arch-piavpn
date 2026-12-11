@@ -1,6 +1,6 @@
 module github.com/JustAFreud/arch-piavpn
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/vishvananda/netlink v1.3.1
