@@ -214,6 +214,22 @@ How it works and why: `docs/decisions/0010-release-pipeline.md`.
   (`BUILDKIT_IMAGE`, `SYFT_SCANNER_IMAGE`), and Renovate updates them.
 - **Check a published image** with `scripts/verify-release.sh IMAGE`, as users do.
 
+## Nightly checks
+
+`.github/workflows/nightly.yml` runs every night (and by hand: Actions, nightly, Run workflow).
+Each check keeps one issue, labelled `nightly`, open while it fails. The issue gets a comment
+only when the finding changes, and is closed when the check passes again. The issue links the
+run; the output is in the issue.
+
+| Issue | What it means | What to do |
+|---|---|---|
+| Nightly: fuzzing found a failing input | 15 minutes per fuzz target found an input that crashes a parser or breaks one of its checks. | Download the run's `finding-fuzz-*` artifact, copy the input into the package's `testdata/fuzz/FuzzX/`, and `go test -run FuzzX/<name> ./internal/...` reproduces it. Fix the parser; the input stays as a regression test. |
+| Nightly: govulncheck found a reachable vulnerability | A newly published Go vulnerability affects code piavpn calls. | Update the module (or Go, in `go.mod` and `tools.env`) to the fixed version; `make vuln` confirms it. |
+| Nightly: the published image failed its checks | `latest` has a fixable HIGH or CRITICAL vulnerability, or its signature or attestations do not verify. | A vulnerability: merge Renovate's pending Arch base update (Renovate's Dependency Dashboard issue lists it; ticking it creates it at once), or bump `BASE_IMAGE`; the release follows. A signature failure: treat it as a possible compromise, and compare the digest with the release run's summary. |
+| Nightly: PIA's servers no longer pass the live checks | PIA changed its server list, signing key or certificates. | Run `make live` to see it; update `assets/` (the pinned key or CA) only after checking the change is genuine (`docs/security.md`, T15). |
+| Nightly: the newest qBittorrent image changed or broke | Its scripts ask something new of the control API (the issue shows the difference), or the end-to-end test failed with it. | Read what changed in the image's scripts; make piavpn serve it; rewrite the fixture with `scripts/qbt-contract.sh binhex/arch-qbittorrent:latest --write internal/api/testdata/qbittorrent-contract.txt`. Until then, Compose's pinned image keeps working. |
+| Weekly: the published binary does not rebuild identically | `piavpn` in `latest` differs from what its commit builds. | `scripts/check-reproducible.sh ghcr.io/justafreud/arch-piavpn:latest` locally. Different build information points at the toolchain or flags; identical information means the code differs, which may mean tampering. |
+
 ## Security changes and the threat model
 
 A change that adds a risk, or a protection, updates the table in `docs/security.md` and links
