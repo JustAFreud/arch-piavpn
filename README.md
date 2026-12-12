@@ -12,6 +12,10 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 - **Hardened:** read-only filesystem, a single Linux capability (`NET_ADMIN`), credentials as
   Docker secrets.
 
+**Coming from `binhex/arch-qbittorrentvpn`?** Its images are removed on 1 March 2027. Your
+qBittorrent folder carries over unchanged: see
+[Moving from binhex/arch-qbittorrentvpn](#moving-from-binhexarch-qbittorrentvpn).
+
 ## Requirements
 
 - A Linux host (x86-64) with the WireGuard kernel module: built into Linux 5.6 and later. Check
@@ -24,7 +28,8 @@ network for a [qBittorrent](https://github.com/binhex/arch-qbittorrent) containe
 
 ```sh
 git clone https://github.com/JustAFreud/arch-piavpn.git && cd arch-piavpn
-cp .env.example .env              # then edit: PIA_REGIONS, PUID/PGID, QBT_CONFIG_DIR, DOWNLOADS_DIR
+cp .env.example .env              # then edit: PIA_REGIONS, QBITTORRENT_WEBUI_PASSWORD, PUID/PGID, QBT_CONFIG_DIR, DOWNLOADS_DIR
+chmod 600 .env                    # it holds the WebUI password
 make secrets                      # asks for the PIA username and password
 docker compose run --rm vpn piavpn check
 docker compose up -d
@@ -38,10 +43,10 @@ docker compose exec vpn piavpn status
 - `docker compose up -d` starts the vpn container. qBittorrent starts once it is healthy: the
   tunnel is up and DNS answers through it, usually within 30 seconds.
 - `piavpn status` should show `CONNECTED` and, after a few seconds, a `port`.
-- qBittorrent's WebUI is on `http://HOST:8080` (`WEBUI_PORT`). The user is `admin`. qBittorrent's
-  image makes up a password on first start and keeps it in a file only `PUID` can read:
-  `cat qbittorrent/qBittorrent/config/.webui_auto_password` (under `QBT_CONFIG_DIR`). Change it
-  under Options, WebUI if you like; the image keeps your change.
+- qBittorrent's WebUI is on `http://HOST:8080` (`WEBUI_PORT`). Log in as `admin` with
+  `QBITTORRENT_WEBUI_PASSWORD`. Write it in single quotes in `.env`: unquoted, Compose reads
+  `$NAME` in it as a variable and drops everything after ` #`. It becomes qBittorrent's password
+  on the first start; to change it later, change it in the WebUI (Options, WebUI) and in `.env`.
 - Within a minute, qBittorrent's listening port is the forwarded port, bound to `wg0`.
 - `docker compose exec vpn piavpn regions` lists the region ids for `PIA_REGIONS`, and which of
   them forward ports.
@@ -82,10 +87,32 @@ Secret files hold one line, and must be owned by root with mode `0400` on the ho
 `make secrets` sets this up, in `./secrets`, or in `SECRETS_DIR` if `.env` sets it. The ports 53 and 8000 are used inside the container and cannot be
 chosen for the WebUI or inbound ports.
 
+These settings in `.env` are for Compose and the qBittorrent container:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `QBITTORRENT_WEBUI_PASSWORD` | *(required)* | qBittorrent's WebUI password (user `admin`), in single quotes. It becomes the password while qBittorrent has none; qBittorrent's image also logs in with it to set the port. Ignored with `GLUETUN_INCOMING_PORT=no`. |
+| `PUID`, `PGID` | `1000` | The user and group that own qBittorrent's files. |
+| `UMASK` | `002` | Permissions of the files qBittorrent creates. |
+| `TZ` | `Etc/UTC` | qBittorrent's time zone. |
+| `QBT_CONFIG_DIR` | `./qbittorrent` | Host folder for qBittorrent's settings and torrents (`/config` in its container). |
+| `DOWNLOADS_DIR` | `./downloads` | Host folder for downloads (`/data` in its container). |
+| `GLUETUN_INCOMING_PORT` | `yes` | qBittorrent's image takes the forwarded port from piavpn. Set `no` with `PORT_FORWARDING=false` or `QBT_PUSH=true`. |
+| `WEBUI_BIND` | `0.0.0.0` | Host address the WebUI is published on. Your LAN address keeps it off other interfaces. |
+| `VPN_SUBNET` | `172.29.0.0/24` | The two containers' Docker network. Must not overlap PIA's 10.0.0.0/8, your LAN or other Docker networks. |
+| `SECRETS_DIR` | `./secrets` | Where the secret files are. |
+| `VPN_IMAGE`, `QBT_IMAGE` | the published images | Images to run instead, such as a date tag (see "Upgrading and rolling back"). |
+
+qBittorrent's image needs the WebUI password as an environment variable, so `docker inspect`
+shows it on qBittorrent's container: keep `.env` readable only by you (`chmod 600 .env`).
+
 qBittorrent's image learns the forwarded port from piavpn's control API on `127.0.0.1:8000`
 (`GLUETUN_INCOMING_PORT=yes` in its service), then sets it, binds to the tunnel and turns UPnP
 off. With `PORT_FORWARDING=false`, set `GLUETUN_INCOMING_PORT=no` in `.env`: without a port,
-the image restarts the VPN every few minutes looking for one.
+the image restarts the VPN every few minutes looking for one. With `no`, the image starts
+qBittorrent without touching its settings and ignores `QBITTORRENT_WEBUI_PASSWORD`: on a new
+install, log in with the temporary password in `docker compose logs qbittorrent` and set your
+own under Options, WebUI.
 
 **Setting the port directly (optional).** For a qBittorrent image that does not read the
 control API, piavpn can set the port itself through qBittorrent's WebUI API (qBittorrent 5.2 or
@@ -96,10 +123,34 @@ UPnP and random ports off and binds qBittorrent to the tunnel. It checks every m
 logs "qBittorrent: listening on the forwarded port" when it changes something. The WebUI must
 use HTTP (the request never leaves the container's loopback).
 
+**Other containers in the vpn container's network.** A container whose traffic should leave only
+through the tunnel can join the vpn container's network, as qBittorrent does. Docker does not
+let it publish ports of its own: publish them on the vpn service, and list them in
+`INBOUND_PORTS` so the firewall lets the LAN in. Nothing in this network can open a connection
+to your LAN, so an app that must reach other machines at home does not belong here. Containers
+in the network reach each other, and qBittorrent, on `localhost`. In `compose.override.yaml`,
+which Compose reads together with `compose.yaml` (add it to `COMPOSE_FILE` if `.env` sets that),
+with `INBOUND_PORTS=9117` in `.env`:
+
+```yaml
+services:
+  vpn:
+    ports:
+      - "${WEBUI_BIND:-0.0.0.0}:9117:9117"
+  indexer:
+    image: example/indexer:latest   # your app's image
+    restart: unless-stopped
+    network_mode: service:vpn
+    depends_on:
+      vpn:
+        condition: service_healthy
+        restart: true               # restarted with the vpn container, whose network it uses
+```
+
 **Basic auth on the control API (optional).** The API can stop and restart the tunnel (never
 open the network), and only containers sharing the vpn container's network reach it. If you
 add containers there besides qBittorrent, keep them out of it with three lines in `.env`, then
-`chmod 600 .env`, `make secrets` (it copies the password into the secret file piavpn reads; run
+`make secrets` (it copies the password into the secret file piavpn reads; run
 it again after changing the password) and `docker compose up -d --force-recreate`:
 
 ```sh
@@ -112,6 +163,113 @@ piavpn reads the password from that file. qBittorrent's image takes it only as a
 variable, so `docker inspect` shows it there, and a compromised qBittorrent knows it. Note that
 containers sharing the vpn container's network also reach qBittorrent's WebUI without its
 password: qBittorrent's image turns on "bypass authentication for clients on localhost".
+
+## Moving from binhex/arch-qbittorrentvpn
+
+binhex archived `arch-qbittorrentvpn` on 29 November 2026, and its images are removed on 1 March
+2027. Here the VPN is a container of its own, and qBittorrent runs in binhex's
+`arch-qbittorrent`: the same qBittorrent and the same folder layout, without the VPN. Your
+qBittorrent folder carries over unchanged: settings, torrents, categories and WebUI password.
+qBittorrent is bound to the tunnel again by itself, also if it was bound to `tun0` for OpenVPN.
+
+What is different:
+
+- PIA over WireGuard only. The WireGuard kernel module is required, and no container runs
+  privileged.
+- The PIA username and password are root-only files, not environment variables.
+- No Privoxy and no SOCKS proxy. An app that used them can join the vpn container's network
+  instead; see "Other containers in the vpn container's network" under Configuration.
+- Nothing in the VPN's network can open a connection to your LAN: there is no
+  `VPN_OUTPUT_PORTS`. The LAN reaches the WebUI and `INBOUND_PORTS`.
+- DNS always goes through the tunnel, encrypted (Quad9 by default), whichever server a program
+  asks.
+
+**Before you start**, note from the old container:
+
+- the host folders mounted at `/config` and `/data`;
+- `PUID`, `PGID`, `UMASK` and `WEBUI_PORT`;
+- `LAN_NETWORK` and `VPN_INPUT_PORTS`, if you set them;
+- your region: the `Endpoint` line of `/config/wireguard/wg0.conf`, or the `remote` line of the
+  `.ovpn` file in `/config/openvpn`;
+- your PIA username and password (`VPN_USER` and `VPN_PASS`).
+
+qBittorrent needs a WebUI password of your own (Options, WebUI, Authentication): the same one
+goes into `.env`. If you never set one, set it now in the old container. Without one,
+qBittorrent makes up a temporary password at every start. Then stop the old container and keep
+a copy of its `/config` folder:
+
+```sh
+docker stop qbittorrentvpn                       # your container's name
+sudo cp -a /path/to/config /path/to/config.bak
+```
+
+**Moving:**
+
+```sh
+git clone https://github.com/JustAFreud/arch-piavpn.git && cd arch-piavpn
+cp .env.example .env && chmod 600 .env
+make secrets                      # the PIA username and password from VPN_USER and VPN_PASS
+```
+
+In `.env`, with the values you noted:
+
+```sh
+QBT_CONFIG_DIR=/path/to/config    # the old /config folder, as it is
+DOWNLOADS_DIR=/path/to/data       # the old /data folder, so torrents find their files
+QBITTORRENT_WEBUI_PASSWORD='...'  # your WebUI password
+PUID=1000                         # PUID, PGID and UMASK as before, so qBittorrent can
+PGID=1000                         # still write its files
+UMASK=000
+WEBUI_PORT=8080                   # as before
+PIA_REGIONS=nl_amsterdam          # your region; see below
+```
+
+Then start it:
+
+```sh
+docker compose run --rm vpn piavpn check
+docker compose up -d
+docker compose exec vpn piavpn regions
+```
+
+`piavpn regions` lists PIA's region ids with their names. Find your old region by its name: old
+host names such as `nl-amsterdam.privacy.network` often differ from the id. binhex's default,
+Netherlands, is `nl_amsterdam`. Put the id in `PIA_REGIONS`, with a second region as a fallback
+if you like, and run `docker compose up -d` again. With ids PIA does not have, the gateway
+keeps running and says so in `piavpn status`, so `piavpn regions` works before you have the
+right one.
+
+Within a minute, `piavpn status` shows a forwarded port, and qBittorrent listens on it, bound
+to `wg0`. Log in to the WebUI with your usual password.
+
+| Old setting | Here |
+|---|---|
+| `VPN_ENABLED`, `VPN_PROV`, `VPN_CLIENT`, `VPN_OPTIONS` | Not needed: always PIA over WireGuard. |
+| `VPN_USER`, `VPN_PASS` | `make secrets` |
+| `STRICT_PORT_FORWARD=yes` | `PORT_FORWARDING=true`, the default |
+| `STRICT_PORT_FORWARD=no` | `PORT_FORWARDING=false` and `GLUETUN_INCOMING_PORT=no` |
+| `USERSPACE_WIREGUARD` | Not supported: the WireGuard kernel module is required. |
+| `LAN_NETWORK` | Not needed: the WebUI answers any address. To allow only those networks, as before, set `WEBUI_ALLOWED_CIDRS` to the same value. |
+| `NAME_SERVERS` | `DNS_MODE`, `DNS_PROVIDER`, `DNS_UPSTREAMS` |
+| `VPN_INPUT_PORTS` | `INBOUND_PORTS`, with the ports published on the vpn service |
+| `VPN_OUTPUT_PORTS` | No equivalent. |
+| `ENABLE_PRIVOXY`, `ENABLE_SOCKS`, `SOCKS_USER`, `SOCKS_PASS` | No equivalent. |
+| `WEBUI_PORT`, `PUID`, `PGID`, `UMASK` | The same names and values in `.env` |
+| `DEBUG=true` | `LOG_LEVEL=debug` |
+| `HEALTHCHECK_COMMAND`, `HEALTHCHECK_ACTION`, `HEALTHCHECK_HOSTNAME` | Not needed: piavpn checks the tunnel and reconnects by itself. |
+| `ENABLE_STARTUP_SCRIPTS`, `STARTUP_SCRIPTS_MODE` | Not passed by `compose.yaml`: add them to the qbittorrent service's `environment` in `compose.override.yaml`. |
+| Ports 8118, 9118 and 58946 | Remove them: peers reach qBittorrent on the forwarded port, through the tunnel. |
+| `--privileged`, `--cap-add`, `--sysctl` | Remove them: `compose.yaml` sets what the vpn container needs. |
+| `Endpoint` in `wg0.conf`, `remote` in the `.ovpn` file | `PIA_REGIONS` |
+
+**Afterwards:**
+
+- Delete `wireguard/` and `openvpn/` in the config folder: they hold your old WireGuard private
+  key and, for OpenVPN, your PIA username and password in plain text. The old image's
+  `supervisord.log` can go too.
+- Once you are happy, delete the copy and the old container (`docker rm qbittorrentvpn`).
+- To go back before 1 March 2027: `docker compose down`, put the copy back in place of the
+  config folder, and start the old container.
 
 ## Managing the gateway
 
@@ -155,6 +313,9 @@ docker compose up -d              # recreates what changed, qBittorrent with the
   `docker compose up -d --force-recreate vpn`, or Watchtower, which updates one container at a
   time. Both services carry the label that tells Watchtower to skip them. If it happens, see
   `docs/troubleshooting.md` ("qBittorrent has no network").
+If Compose stops with "required variable QBITTORRENT_WEBUI_PASSWORD is missing a value", the
+`.env` is older than that setting: add the password you log in to the WebUI with.
+
 **Rolling back:** set `VPN_IMAGE` in `.env` to the earlier date tag (or `name@sha256:...`),
 then `docker compose up -d`. An older piavpn ignores a state file it does not understand and
 fetches everything in it again. The forwarded port may change once.

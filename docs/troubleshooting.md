@@ -84,6 +84,29 @@ and last error.
 - If the vpn container was restarted or recreated on its own, see "qBittorrent has no network"
   under Updates and restarts.
 
+### "required variable QBITTORRENT_WEBUI_PASSWORD is missing a value"
+- Compose stops before starting anything: `.env` has no WebUI password, or is older than this
+  setting.
+- **Fix:** add `QBITTORRENT_WEBUI_PASSWORD='...'` to `.env`, in single quotes: the password you
+  log in to the WebUI with, or, for a new install, the one you want.
+
+### The WebUI refuses the password
+- `QBITTORRENT_WEBUI_PASSWORD` sets the password only while qBittorrent has none. Once it has
+  one (from the first start, the WebUI, or a folder brought over from another container), that
+  one counts. Change it in the WebUI, and keep `.env` the same.
+- Unquoted in `.env`, Compose reads `$NAME` in the password as a variable and drops everything
+  after ` #`. Use single quotes.
+- With `GLUETUN_INCOMING_PORT=no`, qBittorrent's image ignores the setting: a new install has a
+  temporary password, in `docker compose logs qbittorrent`, until you set one under Options,
+  WebUI.
+- After five wrong attempts qBittorrent bans the address for an hour (Options, WebUI).
+  `docker compose restart qbittorrent` lifts the ban.
+- **Forgotten password:** `docker compose stop qbittorrent`, delete the lines containing
+  `Password_PBKDF2` from `qBittorrent/config/qBittorrent.conf` in `QBT_CONFIG_DIR`, then
+  `docker compose start qbittorrent`. qBittorrent then makes up a temporary password:
+  `docker compose logs qbittorrent | grep "temporary password"`. Log in with it and set yours,
+  the one in `.env`, under Options, WebUI.
+
 ### "Unauthorized" (HTTP 401) in the browser
 - qBittorrent checks each request's `Host` header against its own port and the names it knows.
   It answers 401 when reached on another port (published as `9090:8080`, say) or under a name it

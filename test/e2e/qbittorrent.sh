@@ -4,7 +4,9 @@
 # forwarded port from piavpn's control API and set it in qBittorrent, bound
 # to wg0, so peers reach it through the tunnel; follow the port when it
 # changes; and be back on it after the vpn container is recreated or
-# restarted. Then the same with basic auth on the control API
+# restarted. The WebUI password from .env must log in, also after a
+# restart, and a qBittorrent folder from binhex/arch-qbittorrentvpn must work
+# unchanged. Then the same with basic auth on the control API
 # (compose.control-api-auth.yaml), and with piavpn setting the port itself
 # through qBittorrent's API key (compose.qbt-push.yaml).
 #
@@ -48,6 +50,17 @@ pref() {
   docker exec -e "KEY=$QBT_KEY" "$(qbt)" sh -c \
     'curl -s -m 5 ${KEY:+-H "Authorization: Bearer $KEY"} "http://127.0.0.1:$1/api/v2/app/preferences" | jq -r --arg k "$2" ".[\$k]"' \
     _ "$WEBUI_PORT" "$1" 2>/dev/null || true
+}
+
+# webui_login PASSWORD: log in to the WebUI from the LAN side (the published
+# port), as a browser does; true if qBittorrent accepts the password. Avoid
+# wrong attempts: qBittorrent bans an address after five.
+webui_login() {
+  local answer
+  answer="$(curl -s -m 5 -w ' %{http_code}' --data-urlencode username=admin --data-urlencode "password=$1" \
+    -H "Referer: http://127.0.0.1:$WEBUI_PORT" "http://127.0.0.1:$WEBUI_PORT/api/v2/auth/login")"
+  # 204 since qBittorrent 5.2; "Ok." with 200 before.
+  [[ "$answer" == " 204" || "$answer" == "Ok. 200" ]]
 }
 
 # wait_listen_port PORT: wait until qBittorrent's listening port is PORT. The
@@ -116,6 +129,28 @@ else
   fail "piavpn reconnect did not give a new port (from $old)"
 fi
 
+echo "==> the WebUI password from .env"
+# QBITTORRENT_WEBUI_PASSWORD is qBittorrent's password, and the image never
+# logs it. Without it, the image would make up a new one at every start.
+if webui_login "$STACK_QBT_PASSWORD"; then
+  pass "the WebUI password from .env logs in"
+else
+  fail "the WebUI password from .env does not log in"
+fi
+if grep -qF "$STACK_QBT_PASSWORD" <<<"$(compose logs qbittorrent 2>&1)"; then
+  fail "the WebUI password is in qBittorrent's log"
+else
+  pass "the WebUI password is not in qBittorrent's log"
+fi
+expect "no password file made up by the image" \
+  "$(find "$STACK_WORK/qbittorrent" -name '.webui_auto_password*' | wc -l)" 0
+# It is set on qBittorrent's service only: piavpn never has it.
+if docker exec "$(vpn)" sh -c 'env' | grep -qF "$STACK_QBT_PASSWORD"; then
+  fail "the WebUI password is in the vpn container's environment"
+else
+  pass "the WebUI password is not in the vpn container's environment"
+fi
+
 echo "==> qBittorrent follows a new or restarted vpn container"
 # qBittorrent joins the vpn container's network namespace. A new vpn
 # container, or a restarted one, has a new namespace: qBittorrent must be
@@ -154,6 +189,22 @@ after_change "changed setting, up -d"
 compose restart vpn >/dev/null 2>&1
 after_change "compose restart vpn"
 
+# After that restart (qBittorrent's too), the password still logs in, and a
+# new port still reaches qBittorrent: its port script logs in to set it.
+if webui_login "$STACK_QBT_PASSWORD"; then
+  pass "compose restart vpn: the WebUI password still logs in"
+else
+  fail "compose restart vpn: the WebUI password no longer logs in"
+fi
+tunnel_ip="$(vpn_status "tunnel ip")"
+docker exec "$(vpn)" piavpn reconnect >/dev/null
+if wait_new_tunnel "$tunnel_ip" 120 && wait_port "$old" 90 >/dev/null; then
+  check_port "a new port after the restart"
+else
+  fail "piavpn reconnect did not give a new port after the restart (from $old)"
+fi
+old="$(port)"
+
 # Docker restarting the vpn container by itself (its restart policy) does
 # not: qBittorrent keeps the old namespace, which has lost eth0. The
 # documented fix (docs/troubleshooting.md) brings it back.
@@ -163,6 +214,35 @@ expect "docker restart vpn: qBittorrent's old namespace has no eth0" \
   "$(docker exec "$(qbt)" sh -c 'ls /sys/class/net' 2>/dev/null | grep -cx eth0)" 0
 compose up -d --force-recreate --wait --wait-timeout 300 qbittorrent >/dev/null 2>&1
 after_change "docker restart vpn, then the fix"
+stack_cleanup
+
+echo "==> a qBittorrent folder from binhex/arch-qbittorrentvpn"
+# testdata/qbittorrentvpn is the folder as that image left it (qBittorrent
+# 5.3.1): a WebUI password and a category set in its WebUI, and the binding
+# to tun0 of its OpenVPN mode. It is used unchanged, as the README's
+# migration steps say, with QBITTORRENT_WEBUI_PASSWORD set to that password.
+MIGRATED_PASSWORD=MigrateTest42
+stack_init "$IMAGE" piavpn-qbt "QBITTORRENT_WEBUI_PASSWORD=$MIGRATED_PASSWORD"
+cp -R "$STACK_ROOT/test/e2e/testdata/qbittorrentvpn/." "$STACK_WORK/qbittorrent/"
+up
+check_port "migrated"
+if webui_login "$MIGRATED_PASSWORD"; then
+  pass "migrated: the old WebUI password logs in"
+else
+  fail "migrated: the old WebUI password does not log in"
+fi
+expect "migrated: its category is kept" \
+  "$(docker exec "$(qbt)" curl -s -m 5 "http://127.0.0.1:$WEBUI_PORT/api/v2/torrents/categories" | jq -r 'keys | join(",")')" tv
+expect "migrated: no password file made up by the image" \
+  "$(find "$STACK_WORK/qbittorrent" -name '.webui_auto_password*' | wc -l)" 0
+old="$(port)"
+tunnel_ip="$(vpn_status "tunnel ip")"
+docker exec "$(vpn)" piavpn reconnect >/dev/null
+if wait_new_tunnel "$tunnel_ip" 120 && wait_port "$old" 90 >/dev/null; then
+  check_port "migrated, new port"
+else
+  fail "migrated: piavpn reconnect did not give a new port (from $old)"
+fi
 stack_cleanup
 
 echo "==> with basic auth on the control API"

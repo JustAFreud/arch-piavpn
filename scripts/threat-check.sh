@@ -61,7 +61,7 @@ while IFS='|' read -r _ id _ _ _ tests _; do
 
   # Links are the backquoted items in the Tests column.
   # shellcheck disable=SC2016
-  links="$(grep -oE '`[a-z]+:[^`]+`' <<<"$tests" | tr -d '`' || true)"
+  links="$(grep -oE '`[a-z0-9]+:[^`]+`' <<<"$tests" | tr -d '`' || true)"
   if [[ -z "$links" ]]; then
     fail "$id has no linked test"
     continue
