@@ -20,7 +20,6 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
 	"github.com/JustAFreud/arch-piavpn/internal/portforward"
-	"github.com/JustAFreud/arch-piavpn/internal/qbit"
 	"github.com/JustAFreud/arch-piavpn/internal/state"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
@@ -72,20 +71,22 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		return nil, fmt.Errorf("opening WireGuard's control interface: %w", err)
 	}
 
-	// piavpn's own calls while the tunnel is down: names through DoH, and
-	// every socket marked so the firewall's bootstrap exception applies.
 	store := &state.Store{Path: stateFile}
 	if _, err := store.Load(); err != nil {
 		log.Warn("ignoring the state file; it is rebuilt as piavpn runs", "err", err)
 	}
-	dial := pia.MarkedDialer(firewall.MarkBootstrap)
-	var sup *supervisor.Supervisor // set below, before anything calls allow
-	allow := func(ips []netip.Addr) error { return sup.AllowBootstrap(ips) }
+	// piavpn's own calls to PIA while the tunnel is down (DoH lookups of
+	// PIA's names, the token and server list, addKey) all use one dialler:
+	// it marks each socket for the firewall's bootstrap exception and lets
+	// the address through just before dialling it. Nothing else opens the
+	// bootstrap set.
+	var sup *supervisor.Supervisor // set below, before anything dials
+	dial := allowing(pia.MarkedDialer(firewall.MarkBootstrap), func(ip netip.Addr) error { return sup.AllowBootstrap(ip) })
 	resolver := &pia.CachedResolver{
-		Resolver: &pia.DoHResolver{Upstreams: bootstrapUpstreams(cfg, target), Dial: allowing(dial, allow), Roots: target.publicRoots},
+		Resolver: &pia.DoHResolver{Upstreams: bootstrapUpstreams(cfg, target), Dial: dial, Roots: target.publicRoots},
 		State:    store,
 	}
-	hc := pia.BootstrapHTTP(resolver, dial, target.publicRoots, allow)
+	hc := pia.BootstrapHTTP(resolver, dial, target.publicRoots)
 
 	service := &pia.Service{
 		HTTP:    hc,
@@ -125,25 +126,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 	}
 	g := &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), log: log}
 	sup.WatchDNS(g.resolver.FailingFor) // DNS failing through a server is a reason to leave it
-	if cfg.QBit.Push {
-		g.pusher = newPusher(cfg, sup, log)
-	}
 	return g, nil
-}
-
-// newPusher sets qBittorrent's listening port to the forwarded port, through
-// its WebUI on the namespace's loopback.
-func newPusher(cfg *config.Config, sup *supervisor.Supervisor, log *slog.Logger) *qbit.Pusher {
-	return &qbit.Pusher{
-		Client: &qbit.Client{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", cfg.Network.WebUIPort), APIKey: cfg.QBit.APIKey},
-		Port: func() uint16 {
-			if st := sup.Status(); st.State == supervisor.Connected && st.Port != nil {
-				return st.Port.Port
-			}
-			return 0
-		},
-		Log: log,
-	}
 }
 
 // bootstrapUpstreams are the DoH servers for piavpn's own lookups while the
@@ -189,7 +172,6 @@ type gateway struct {
 	tunnel   tunnelRunner
 	control  *api.Server
 	resolver *dns.Forwarder
-	pusher   *qbit.Pusher // nil unless QBT_PUSH
 	log      *slog.Logger
 }
 
@@ -200,9 +182,6 @@ const dnsAddr = "127.0.0.1:53"
 func (g *gateway) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { g.resolver.ListenAndServe(ctx, dnsAddr) })
-	if g.pusher != nil {
-		wg.Go(func() { g.pusher.Run(ctx) })
-	}
 	wg.Go(func() {
 		api.Serve(ctx, "control API", listenControlAPI, g.control.ControlAPI(), api.ControlAPILimits, g.log)
 	})
@@ -220,17 +199,17 @@ var listenControlAPI = func() (net.Listener, error) {
 	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(config.ControlAPIPort)))
 }
 
-// allowing wraps dial so each address is added to the firewall's bootstrap
-// set first. The DoH servers are in that set only while connecting, but a
-// lookup can also come later (a token renewed for port forwarding).
-func allowing(dial pia.DialFunc, allow func([]netip.Addr) error) pia.DialFunc {
+// allowing wraps dial so each address is let through the firewall (allow)
+// before it is dialled, and never dialled if that fails. It takes addresses
+// only, never names: what is allowed is exactly what is dialled.
+func allowing(dial pia.DialFunc, allow func(netip.Addr) error) pia.DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ap, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		if err := allow([]netip.Addr{ap.Addr()}); err != nil {
-			return nil, err
+		if err := allow(ap.Addr()); err != nil {
+			return nil, fmt.Errorf("allowing %s through the firewall: %w", ap.Addr(), err)
 		}
 		return dial(ctx, network, addr)
 	}

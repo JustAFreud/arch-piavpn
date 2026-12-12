@@ -43,17 +43,19 @@ const (
 	ConfigError  State = "CONFIG_ERROR"
 )
 
+// StaleHandshake is the oldest handshake a working tunnel has: WireGuard
+// rekeys after 120 s while packets flow, and the keepalive keeps them
+// flowing. The health check uses the same age.
+const StaleHandshake = 180 * time.Second
+
 // Timing. Variables so tests can shorten them.
 var (
 	handshakeTimeout = 20 * time.Second // after configuring, a handshake must follow
 	checkInterval    = 15 * time.Second // how often a connected tunnel is checked
-	// A healthy tunnel handshakes at least every ~2 minutes (WireGuard rekeys
-	// after 120 s while packets flow, and the keepalive keeps them flowing).
-	staleHandshake = 180 * time.Second
-	backoffMin     = 30 * time.Second
-	backoffMax     = 15 * time.Minute
-	authRetryMin   = 30 * time.Minute // slow, so a wrong password cannot lock the account
-	authRetryMax   = 60 * time.Minute
+	backoffMin       = 30 * time.Second
+	backoffMax       = 15 * time.Minute
+	authRetryMin     = 30 * time.Minute // slow, so a wrong password cannot lock the account
+	authRetryMax     = 60 * time.Minute
 	// portTimeout bounds one round of port forwarding, during which the
 	// state machine does nothing else.
 	portTimeout = time.Minute
@@ -244,31 +246,27 @@ func (s *Supervisor) Running() bool {
 	return !s.req.stopped
 }
 
-// AllowBootstrap adds addresses to the firewall's bootstrap set, so
-// piavpn's marked calls can reach them. pia.BootstrapHTTP calls it.
-func (s *Supervisor) AllowBootstrap(ips []netip.Addr) error {
+// AllowBootstrap adds ip to the firewall's bootstrap set, so piavpn's
+// marked calls can reach it. Only the bootstrap dialler calls it, just
+// before it dials ip (cmd/piavpn); the set empties whenever the tunnel's
+// endpoint changes (setEndpoint).
+func (s *Supervisor) AllowBootstrap(ip netip.Addr) error {
 	s.specMu.Lock()
 	defer s.specMu.Unlock()
-	added := false
-	for _, ip := range ips {
-		if !slices.Contains(s.spec.BootstrapIPs, ip) {
-			s.spec.BootstrapIPs = append(s.spec.BootstrapIPs, ip)
-			added = true
-		}
-	}
-	if !added {
+	if slices.Contains(s.spec.BootstrapIPs, ip) {
 		return nil
 	}
+	s.spec.BootstrapIPs = append(s.spec.BootstrapIPs, ip)
 	return s.firewall.Apply(context.Background(), s.spec)
 }
 
-// setSpec changes the tunnel-related parts of the firewall spec. The
-// forwarded port closes: it belongs to a connection, and the next one
-// opens its own (setForwardedPort).
-func (s *Supervisor) setSpec(ctx context.Context, endpoint netip.AddrPort, bootstrap []netip.Addr) error {
+// setEndpoint opens the firewall to the tunnel's endpoint (none: closed)
+// and empties the bootstrap set. The forwarded port closes too: it belongs
+// to a connection, and the next one opens its own (setForwardedPort).
+func (s *Supervisor) setEndpoint(ctx context.Context, endpoint netip.AddrPort) error {
 	s.specMu.Lock()
 	defer s.specMu.Unlock()
-	s.spec.WGEndpoint, s.spec.BootstrapIPs, s.spec.ForwardedPort = endpoint, bootstrap, 0
+	s.spec.WGEndpoint, s.spec.BootstrapIPs, s.spec.ForwardedPort = endpoint, nil, 0
 	return s.firewall.Apply(ctx, s.spec)
 }
 
@@ -333,7 +331,9 @@ func (s *Supervisor) connect(ctx context.Context) {
 			return
 		}
 	}
-	if err := s.setSpec(ctx, netip.AddrPort{}, s.dohAddrs()); err != nil {
+	// Each attempt starts with an empty bootstrap set: the bootstrap dialler
+	// adds each address as it is dialled.
+	if err := s.setEndpoint(ctx, netip.AddrPort{}); err != nil {
 		s.set(Connecting, fmt.Errorf("updating the firewall: %w", err))
 		s.wait(ctx, backoffMin)
 		return
@@ -473,9 +473,6 @@ func (s *Supervisor) register(ctx context.Context, region pia.Region, server pia
 	if err != nil {
 		return wgtypes.Key{}, nil, err
 	}
-	if err := s.AllowBootstrap([]netip.Addr{server.IP}); err != nil {
-		return wgtypes.Key{}, nil, fmt.Errorf("allowing %s through the firewall: %w", server.IP, err)
-	}
 	peer, err := s.pia.AddKey(ctx, region, server, token, pia.Key(key.PublicKey()))
 	var se *pia.StatusError
 	if errors.As(err, &se) && (se.Status == 401 || se.Status == 403) {
@@ -496,7 +493,7 @@ func (s *Supervisor) bringUp(ctx context.Context, key wgtypes.Key, peer *pia.Pee
 	if err != nil {
 		return err
 	}
-	if err := s.setSpec(ctx, peer.Endpoint, nil); err != nil {
+	if err := s.setEndpoint(ctx, peer.Endpoint); err != nil {
 		return fmt.Errorf("opening the firewall to %s: %w", peer.Endpoint, err)
 	}
 	if err := s.awaitHandshake(ctx); err != nil {
@@ -538,11 +535,11 @@ func (s *Supervisor) monitor(ctx context.Context) {
 	case !st.HasPeer:
 		s.log.Error("the tunnel lost its peer; reconnecting")
 		s.set(Reconnecting, errors.New("the tunnel has no peer"))
-	case s.now().Sub(st.LastHandshake) > staleHandshake:
+	case s.now().Sub(st.LastHandshake) > StaleHandshake:
 		s.staleN++
 		if s.staleN >= 2 {
 			s.log.Error("no WireGuard handshake for too long; reconnecting", "last", st.LastHandshake)
-			s.set(Reconnecting, fmt.Errorf("handshake older than %s", staleHandshake))
+			s.set(Reconnecting, fmt.Errorf("handshake older than %s", StaleHandshake))
 		}
 	default:
 		s.staleN = 0
@@ -633,14 +630,14 @@ func (s *Supervisor) stopped(ctx context.Context) {
 	if err := s.tunnel.Deconfigure(); err != nil {
 		s.log.Error("removing the peer failed", "err", err)
 	}
-	_ = s.setSpec(ctx, netip.AddrPort{}, nil)
+	_ = s.setEndpoint(ctx, netip.AddrPort{})
 	for s.status.State == Stopped && ctx.Err() == nil {
 		s.wait(ctx, time.Hour)
 	}
 }
 
 // disconnected tells the port forwarder the connection is gone; the
-// firewall closes the port with the next setSpec.
+// firewall closes the port with the next setEndpoint.
 func (s *Supervisor) disconnected() {
 	if s.pf != nil {
 		s.pf.Disconnected()
@@ -735,14 +732,6 @@ func (s *Supervisor) set(st State, err error) {
 		s.status.LastError = err.Error()
 	}
 	s.publish()
-}
-
-func (s *Supervisor) dohAddrs() []netip.Addr {
-	var out []netip.Addr
-	for _, u := range s.cfg.DNS.BootstrapUpstreams() {
-		out = append(out, u.Addr)
-	}
-	return out
 }
 
 // backoff is exponential from backoffMin to backoffMax, with ±20% jitter so

@@ -67,9 +67,11 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
 
 **Connecting**, one attempt:
 
-1. The firewall's bootstrap set is reset to the DoH servers only. Each bootstrap call (DoH, token,
-   server list) makes a new connection, allowed as it is dialled: a connection kept from an
-   earlier attempt would be cut by this reset and hang.
+1. The firewall's bootstrap set is emptied. piavpn's own calls to PIA while the tunnel is down
+   (DoH lookups of PIA's names, the token, the server list, addKey) all go through one dialler,
+   which adds each address to the set just before it dials it; nothing else opens the set. Each
+   call makes a new connection: one kept from an earlier attempt would be cut by this reset and
+   hang.
 2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
 3. The next region in `PIA_REGIONS` order that is online (and supports port forwarding, when
@@ -78,7 +80,7 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
    of the list at random, avoiding that server if there is another.
 4. A token (reused for 20 hours, also across restarts, and renewed on a 401), and a new
    WireGuard key, kept in memory only.
-5. The server's address is added to the bootstrap set, and addKey is called (PIA's pinned CA).
+5. addKey is called on the server (PIA's pinned CA).
 6. `wg0` is created if missing and configured; the firewall opens to that endpoint only, and
    the bootstrap set is emptied.
 7. A handshake must follow within 20 s.
@@ -141,17 +143,9 @@ the firewall closes the old one before each new connection.
 **Health:** with port forwarding on, `piavpn health` also needs a port that is open and was
 bound within the last 20 minutes.
 
-**qBittorrent learns the port** from the control API (below), which its image polls. With
-`QBT_PUSH=true`, piavpn also sets it directly (`internal/qbit`), through qBittorrent's WebUI
-API on `127.0.0.1:WEBUI_PORT` with an API key (`Authorization: Bearer`, no cookies, no
-redirects followed):
-
-- It keeps four settings: the listening port, UPnP off, random port off, and the interface
-  `wg0`. It reads them and writes only on a difference, then reads them back.
-- It looks at the port every 5 s (a change is pushed at once) and asks qBittorrent every minute,
-  so a restarted or reconfigured qBittorrent is corrected.
-- qBittorrent may still be starting, so a failure is logged only once it has lasted 2 minutes,
-  then every 10 minutes; a refused API key is logged at once.
+**qBittorrent learns the port** from the control API (below), which its image polls. The image
+then sets qBittorrent's listening port, binds it to `wg0`, and turns UPnP and random ports off.
+piavpn holds no qBittorrent credentials.
 
 **Status:** every change is written to `/run/piavpn/status.json`, which `piavpn status` prints
 and `piavpn health` reads.
@@ -375,7 +369,6 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `internal/state` | what piavpn remembers across restarts (`/state/state.json`) |
 | `internal/api` | the control API and the command socket |
 | `internal/dns` | the DNS forwarder on 127.0.0.1:53 and its health canary |
-| `internal/qbit` | setting qBittorrent's port through its WebUI API (`QBT_PUSH`) |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
 | `test/hardening` | checks the running stack's isolation |
 | `test/leak` | the leak matrix and its probe |

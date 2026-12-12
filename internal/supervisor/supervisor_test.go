@@ -219,17 +219,39 @@ func TestConnectsToTheFirstRegion(t *testing.T) {
 	if len(w.peers) != 1 || w.peers[0].Endpoint != st.Endpoint || w.peers[0].PrivateKey == w.peers[0].PublicKey {
 		t.Errorf("configured peers = %+v", w.peers)
 	}
-	// The firewall: first only the DoH servers, then also the chosen server
-	// for addKey, and once connected only the endpoint (no bootstrap at all).
+	// The firewall: the attempt starts closed, with an empty bootstrap set
+	// (the bootstrap dialler adds each address it dials), and once connected
+	// it is open to the endpoint only, with no bootstrap at all.
 	first, last := w.specs[0], w.specs[len(w.specs)-1]
-	if !slices.Equal(first.BootstrapIPs, []netip.Addr{netip.MustParseAddr("9.9.9.9")}) || first.WGEndpoint.IsValid() {
+	if len(first.BootstrapIPs) != 0 || first.WGEndpoint.IsValid() {
 		t.Errorf("first spec = %+v", first)
-	}
-	if !slices.ContainsFunc(w.specs, func(s firewall.Spec) bool { return slices.Contains(s.BootstrapIPs, netip.MustParseAddr("203.0.113.1")) }) {
-		t.Error("the server was never allowed for addKey")
 	}
 	if last.WGEndpoint != st.Endpoint || len(last.BootstrapIPs) != 0 || !slices.Equal(last.InboundPorts, []uint16{8080}) {
 		t.Errorf("connected spec = %+v", last)
+	}
+}
+
+// AllowBootstrap opens an address once, however often it is asked, and the
+// next connection attempt starts with an empty set again.
+func TestAllowBootstrap(t *testing.T) {
+	w, s := newWorld(t)
+	ip := netip.MustParseAddr("198.51.100.7")
+	for range 2 {
+		if err := s.AllowBootstrap(ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.mu.Lock()
+	if len(w.specs) != 1 || !slices.Equal(w.specs[0].BootstrapIPs, []netip.Addr{ip}) {
+		t.Errorf("specs = %+v, want one, allowing %s", w.specs, ip)
+	}
+	w.mu.Unlock()
+	start(t, s)
+	w.waitState(t, Connected)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.specs[1].BootstrapIPs) != 0 {
+		t.Errorf("the attempt started with bootstrap %v, want none", w.specs[1].BootstrapIPs)
 	}
 }
 

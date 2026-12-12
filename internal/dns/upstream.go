@@ -32,11 +32,16 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 // DoH sends queries over DNS-over-HTTPS (RFC 8484), by the upstreams'
 // fixed addresses, moving to the next when one fails or is slow (see
 // failover). Connections are kept and reused (HTTP/2), and checked with
-// pings, so a dead one is dropped.
+// pings, so a dead one is dropped. piavpn's bootstrap lookups use it too
+// (pia.DoHResolver), with NoKeepAlive.
 type DoH struct {
 	Upstreams []config.Upstream
 	Dial      DialFunc
 	Roots     *x509.CertPool // nil means the system's roots
+	// NoKeepAlive makes a new connection for every query, with HTTP/2 too:
+	// for lookups while the tunnel is down, when the firewall may close the
+	// way to an upstream between two queries.
+	NoKeepAlive bool
 
 	once     sync.Once
 	clients  []*http.Client
@@ -57,6 +62,7 @@ func (d *DoH) init() {
 					ForceAttemptHTTP2: true,
 					HTTP2:             &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 5 * time.Second},
 					IdleConnTimeout:   2 * time.Minute,
+					DisableKeepAlives: d.NoKeepAlive,
 					Proxy:             nil,
 				},
 			})

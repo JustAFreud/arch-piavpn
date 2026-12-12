@@ -33,3 +33,9 @@ qBittorrent's API using a qBittorrent 5.2+ API key.
   between, and spaces such reconnects at least a minute apart.
 - `GET /v1/publicip/ip` answers with the region only: finding the exit address would need an
   outside service. The client only logs it.
+
+## Update (2026-12)
+The direct push (`QBT_PUSH`) was removed. The client image's port sync has proved reliable once
+it can log in (`QBITTORRENT_WEBUI_PASSWORD`), and the nightly compatibility run reports any
+change to it. So the VPN container now never holds qBittorrent credentials. If the client ever
+stops reading the control API, a push can be brought back from git history.
