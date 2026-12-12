@@ -19,6 +19,7 @@ stack_init() {
   shift 2
   STACK_WORK="$(mktemp -d)"
   WEBUI_PORT=18080
+  STACK_QBT_PASSWORD="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
 
   # Test secrets, owned by root with mode 0400 exactly as 'make secrets' does.
   mkdir -p "$STACK_WORK/secrets" "$STACK_WORK/qbittorrent" "$STACK_WORK/downloads"
@@ -40,6 +41,7 @@ stack_init() {
     echo "SECRETS_DIR=$STACK_WORK/secrets"
     echo "QBT_CONFIG_DIR=$STACK_WORK/qbittorrent"
     echo "DOWNLOADS_DIR=$STACK_WORK/downloads"
+    echo "QBITTORRENT_WEBUI_PASSWORD=$STACK_QBT_PASSWORD"
     echo "PUID=$(id -u)"
     echo "PGID=$(id -g)"
     for kv in "$@"; do echo "$kv"; done   # later lines win in Compose .env files

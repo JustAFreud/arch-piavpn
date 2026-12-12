@@ -51,6 +51,7 @@ WEBUI_BIND=127.0.0.1
 SECRETS_DIR=$secrets
 QBT_CONFIG_DIR=$work/qbittorrent
 DOWNLOADS_DIR=$work/downloads
+QBITTORRENT_WEBUI_PASSWORD=unused-the-canary-runs-only-vpn
 EOF
 
 vpn() { compose ps -q vpn; }
