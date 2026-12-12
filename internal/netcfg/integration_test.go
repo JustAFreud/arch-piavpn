@@ -1,0 +1,232 @@
+//go:build integration
+
+// Integration tests: real kernel, as root in a throwaway privileged
+// container with no network (see test/integration/run.sh).
+package netcfg
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/JustAFreud/arch-piavpn/internal/firewall"
+)
+
+func run(cmd string) (string, error) {
+	out, err := exec.CommandContext(context.Background(), "sh", "-c", cmd).CombinedOutput() //nolint:gosec // commands are constants in this file
+	return string(out), err
+}
+
+func sh(t *testing.T, cmd string) string {
+	t.Helper()
+	out, err := run(cmd)
+	if err != nil {
+		t.Fatalf("%s: %v: %s", cmd, err, out)
+	}
+	return out
+}
+
+// setup recreates a fake eth0 on 192.0.2.0/24 with a default route, like the
+// container's Docker network, and applies the routing.
+func setup(t *testing.T) {
+	t.Helper()
+	sh(t, "ip link set lo up")
+	_, _ = run("ip link del eth0; ip link del wg0; ip route flush table 51820")
+	sh(t, "ip link add eth0 type dummy && ip addr add 192.0.2.2/24 dev eth0 && ip link set eth0 up")
+	sh(t, "ip route replace default via 192.0.2.1 dev eth0")
+	if err := Ensure(SystemNetlink{}); err != nil {
+		t.Fatal(err)
+	}
+	if p := Check(SystemNetlink{}); len(p) != 0 {
+		t.Fatalf("after Ensure: %v", p)
+	}
+}
+
+// unreachable is how "ip route get" reports the unreachable route.
+const unreachable = "No route to host"
+
+// routeGet asks the kernel how it would route a packet.
+func routeGet(t *testing.T, dst string, mark uint32) string {
+	t.Helper()
+	cmd := "ip route get " + dst
+	if mark != 0 {
+		cmd += fmt.Sprintf(" mark 0x%x", mark)
+	}
+	out, err := run(cmd)
+	if err != nil {
+		return "error: " + strings.TrimSpace(out)
+	}
+	return out
+}
+
+func TestLiveRoutingDecisions(t *testing.T) {
+	setup(t)
+	tests := []struct {
+		name string
+		dst  string
+		mark uint32
+		want string // substring of "ip route get" output
+	}{
+		{"unmarked traffic with the tunnel down is unreachable", "8.8.8.8", 0, unreachable},
+		{"WireGuard packets use the normal route", "198.51.100.7", firewall.MarkWireGuard, "dev eth0"},
+		{"bootstrap calls use the normal route", "203.0.113.10", firewall.MarkBootstrap, "dev eth0"},
+		{"WebUI replies use the normal route", "192.168.1.50", firewall.MarkWebUI, "dev eth0"},
+		{"DNS forwarder traffic goes to the tunnel table", "9.9.9.9", firewall.MarkDNS, unreachable},
+		{"the Docker subnet stays reachable", "192.0.2.1", 0, "dev eth0"},
+		{"LAN addresses do not leak to the Docker gateway", "192.168.1.50", 0, unreachable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := routeGet(t, tt.dst, tt.mark); !strings.Contains(got, tt.want) {
+				t.Errorf("ip route get %s mark 0x%x = %q, want %q", tt.dst, tt.mark, got, tt.want)
+			}
+		})
+	}
+
+	// With a tunnel interface and route, unmarked traffic goes into it.
+	sh(t, "ip link add wg0 type dummy && ip link set wg0 up && ip route add default dev wg0 table 51820")
+	if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, "dev wg0") {
+		t.Errorf("with the tunnel up: %q, want dev wg0", got)
+	}
+	sh(t, "ip link del wg0")
+	if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
+		t.Errorf("after the tunnel interface vanished: %q, want unreachable", got)
+	}
+}
+
+// A socket bound to eth0 is a special case: when the lookup fails, the kernel
+// assumes the destination is on the local link and sends from eth0 anyway.
+// Such a packet can never use the Docker gateway (it is not routed), so it
+// cannot leave the Docker network; stopping it at all is the firewall's job
+// (see the firewall's integration tests).
+func TestLiveBindToEth0NeverUsesTheGateway(t *testing.T) {
+	setup(t)
+	got := sh(t, "ip route get 8.8.8.8 oif eth0")
+	if strings.Contains(got, "via") {
+		t.Errorf("a socket bound to eth0 is routed through the gateway: %q", got)
+	}
+}
+
+func TestLiveTamperIsRepaired(t *testing.T) {
+	tampers := map[string]string{
+		"catch-all rule deleted":     "ip rule del pref 32765",
+		"bootstrap rule deleted":     "ip rule del pref 100",
+		"rogue rule at our priority": "ip rule add pref 110 lookup main",
+		"unreachable route deleted":  "ip route del unreachable default table 51820",
+		"WebUI rule replaced":        "ip rule del pref 110 && ip rule add pref 110 lookup main",
+		"suppress rule replaced":     "ip rule del pref 32764 && ip rule add pref 32764 lookup main",
+		"foreign main rule added":    "ip rule add pref 50 lookup main",
+	}
+	for name, cmd := range tampers {
+		t.Run(name, func(t *testing.T) {
+			setup(t)
+			sh(t, cmd)
+			if p := Check(SystemNetlink{}); len(p) == 0 {
+				t.Fatal("tampering not detected")
+			}
+			if err := Ensure(SystemNetlink{}); err != nil {
+				t.Fatal(err)
+			}
+			if p := Check(SystemNetlink{}); len(p) != 0 {
+				t.Errorf("still wrong after Ensure: %v", p)
+			}
+			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
+				t.Errorf("after repair: %q, want unreachable", got)
+			}
+		})
+	}
+}
+
+// startPeer creates a WireGuard peer for ours at 127.0.0.1:51821, with the
+// address 10.13.128.1. It is created here and moved to its own namespace:
+// WireGuard keeps an interface's UDP socket in the namespace it was created
+// in, so the peer still listens on this namespace's loopback.
+func startPeer(t *testing.T, ours wgtypes.Key) wgtypes.Key {
+	t.Helper()
+	_, _ = run("ip netns del peer; ip link del wgpeer")
+	t.Cleanup(func() { _, _ = run("ip netns del peer; ip link del wg0") })
+	theirs, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "ip netns add peer && ip -n peer link set lo up && ip link add wgpeer type wireguard")
+	sh(t, fmt.Sprintf("echo %s | wg set wgpeer private-key /dev/stdin listen-port 51821 peer %s allowed-ips 10.13.1.2/32",
+		theirs, ours.PublicKey()))
+	sh(t, "ip link set wgpeer netns peer && ip -n peer addr add 10.13.128.1/32 dev wgpeer && ip -n peer link set wgpeer up"+
+		" && ip -n peer route add 10.13.1.2/32 dev wgpeer")
+	return theirs.PublicKey()
+}
+
+// waitHandshake sends unmarked traffic towards the peer until WireGuard
+// reports a handshake.
+func waitHandshake(t *testing.T, tun *Tunnel) Status {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(context.Background(), "udp4", "10.13.128.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		_, _ = conn.Write([]byte("hello"))
+		if s, err := tun.Status(); err == nil && !s.LastHandshake.IsZero() {
+			return s
+		}
+	}
+	t.Fatal("no handshake within 10 s")
+	return Status{}
+}
+
+// A real handshake, through the kill-switch routing.
+func TestLiveTunnelHandshake(t *testing.T) {
+	setup(t)
+	ours, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := startPeer(t, ours)
+
+	wg, err := OpenWGDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wg.Close() }()
+	tun := &Tunnel{Links: SystemLinks{}, WG: wg}
+	for range 2 { // idempotent
+		if err := tun.EnsureInterface(1420); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = tun.Configure(Peer{
+		PrivateKey: ours, PublicKey: theirs,
+		Endpoint: netip.MustParseAddrPort("127.0.0.1:51821"), Address: netip.MustParseAddr("10.13.1.2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := routeGet(t, "10.13.128.1", 0); !strings.Contains(got, "dev wg0") {
+		t.Fatalf("unmarked traffic does not use the tunnel: %q", got)
+	}
+	if s := waitHandshake(t, tun); s.Endpoint != netip.MustParseAddrPort("127.0.0.1:51821") || s.RxBytes == 0 {
+		t.Errorf("status after handshake: %+v", s)
+	}
+
+	// A reconnect swaps the peer and address but keeps the interface.
+	before, _ := SystemLinks{}.LinkByName(Interface)
+	if err := tun.Deconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := tun.Status(); s.HasPeer {
+		t.Error("peer still present after Deconfigure")
+	}
+	after, _ := SystemLinks{}.LinkByName(Interface)
+	if before.Attrs().Index != after.Attrs().Index {
+		t.Error("wg0 was recreated; programs bound to it would lose it")
+	}
+}

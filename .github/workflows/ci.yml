@@ -1,0 +1,312 @@
+# Pull-request gates. Every job here must pass before a change can merge.
+# Actions are pinned to full commit SHAs (the comment shows the release) so a
+# compromised tag cannot change what runs. Renovate keeps them up to date.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint (golangci-lint)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v${{ env.GOLANGCI_LINT_VERSION }}
+
+  test:
+    name: unit tests (race) and fuzz smoke
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test
+      - run: make fuzz FUZZTIME=30s
+
+  vuln:
+    name: known vulnerabilities (govulncheck)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make vuln
+
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # scan the full history, not just the last commit
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" git --redact --no-banner /repo
+
+  shell:
+    name: shell scripts (shellcheck)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck scripts/*.sh test/*/*.sh # preinstalled on GitHub's Ubuntu runners
+
+  tool-pins:
+    name: tool version pins (tools.env)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/update-tool-pins.sh --check
+
+  threat-model:
+    name: threat model traceability
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/threat-check.sh
+
+  container-config:
+    name: Dockerfile and compose checks (hadolint, trivy config)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: hadolint
+        if: hashFiles('Dockerfile') != ''
+        run: docker run --rm -i "$HADOLINT_IMAGE" < Dockerfile
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v${{ env.TRIVY_VERSION }}
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  image:
+    name: image (signed base, Trivy scan, hardening)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: Install cosign (checksum-verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+      - name: Verify the base image was signed by Arch Linux's release pipeline
+        run: |
+          base="$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile)"
+          "$RUNNER_TEMP/cosign" verify "$base" \
+            --certificate-oidc-issuer https://gitlab.archlinux.org \
+            --certificate-identity-regexp '^https://gitlab\.archlinux\.org/archlinux/archlinux-docker//\.gitlab-ci\.yml@refs/tags/v[0-9.]+$' \
+            > /dev/null
+      - name: Build
+        run: docker build --build-arg "VERSION=${GITHUB_SHA::12}" -t arch-piavpn:test .
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: arch-piavpn:test
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The image is a release build, not a test build
+        run: scripts/check-release-image.sh arch-piavpn:test
+      # The running stack needs a tunnel to become healthy: the test build
+      # connects to the fake PIA (test/lib/fakepia.yaml).
+      - name: Build the test image
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
+      - name: Hardening check on the running stack
+        run: test/hardening/run.sh arch-piavpn:test-fakepia
+      # Here because the hardening check has pulled qBittorrent's image (2 GB).
+      - name: qBittorrent's image takes the forwarded port (end to end)
+        run: test/e2e/qbittorrent.sh arch-piavpn:test-fakepia
+
+  integration:
+    name: integration (kernel ${{ matrix.os }})
+    # Kernel-sensitive: run on an older and a newer LTS kernel (ADR 0008).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the image (its nft and ip are what the tests use)
+        run: docker build -t arch-piavpn:test .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
+      - name: Integration tests in privileged throwaway containers
+        run: test/integration/run.sh arch-piavpn:test
+
+  leak:
+    name: leak matrix (kernel ${{ matrix.os }})
+    # Puts the running gateway into each state (bad config, connecting, bad
+    # credentials, connected, each kill-switch layer removed, wg0 or its peer
+    # removed, piavpn dead, reconnecting), probes with qBittorrent's
+    # privileges and captures what leaves. Kernel-sensitive, like the
+    # integration tests.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tcpdump
+        run: command -v tcpdump || { sudo apt-get update -q && sudo apt-get install -yq tcpdump; }
+      - name: Build the test image (it connects to the fake PIA)
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
+      - name: Leak matrix
+        run: test/leak/run.sh arch-piavpn:test-fakepia
+
+  e2e:
+    name: end-to-end (fake PIA)
+    # The whole gateway against the fake PIA over a real WireGuard tunnel:
+    # connect, traffic, failover, a deleted wg0, a killed core, bad credentials;
+    # then an upgrade from the published release, and a rollback to it.
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the upgrade test builds the published release's commit
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the test image
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module (as the host must, see the README)
+        run: sudo modprobe wireguard
+      - name: End-to-end tests
+        run: test/e2e/run.sh arch-piavpn:test-fakepia
+      - name: Upgrade from the published release, and roll back to it
+        run: test/upgrade/run.sh arch-piavpn:test-fakepia
+
+  licenses:
+    name: dependency licenses (GPL-3.0 compatible)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make licenses
+
+  dependency-review:
+    name: dependency review (new vulnerable or incompatible deps)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          allow-licenses: MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0, GPL-3.0-only, GPL-3.0-or-later
+          # The golang.org/x modules: BSD-3-Clause plus Go's PATENTS file, an
+          # extra patent grant (the same terms as the Go standard library),
+          # reported as a separate license that is not in the list above.
+          # 'make licenses' checks them.
+          allow-dependencies-licenses: pkg:golang/golang.org/x/sys, pkg:golang/golang.org/x/net, pkg:golang/golang.org/x/crypto, pkg:golang/golang.org/x/sync
+
+  workflow-security:
+    name: GitHub Actions security (zizmor)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false # fail the job on findings instead of only reporting
+          min-severity: medium
