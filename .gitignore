@@ -1,0 +1,24 @@
+# Build output
+/bin/
+/piavpn
+*.test
+coverage.out
+coverage.html
+
+# Local configuration and credentials: never commit these.
+.env
+/secrets/
+*.key
+*.pem
+!assets/*.pem
+
+# Test artifacts
+*.pcap
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Personal Claude Code settings (machine-specific)
+.claude/settings.local.json

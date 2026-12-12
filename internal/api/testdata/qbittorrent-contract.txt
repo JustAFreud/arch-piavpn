@@ -1,0 +1,25 @@
+# What qBittorrent's image (binhex/arch-qbittorrent) asks of the control API,
+# as scripts/qbt-contract.sh prints it. TestQBittorrentImageContract serves
+# every request and field here; the nightly job compares the newest image
+# with this file and opens an issue when they differ.
+#
+# After a change: see what changed in the image's scripts, make piavpn serve
+# it, then rewrite this file:
+#   scripts/qbt-contract.sh binhex/arch-qbittorrent:latest --write internal/api/testdata/qbittorrent-contract.txt
+reads city
+reads country
+reads listen_port
+reads port
+reads public_ip
+reads status
+request GET /v1/openvpn/portforwarded
+request GET /v1/portforward
+request GET /v1/publicip/ip
+request GET /v1/vpn/status
+request PUT /v1/vpn/status
+setting GLUETUN_CONTROL_SERVER_PASSWORD
+setting GLUETUN_CONTROL_SERVER_PORT
+setting GLUETUN_CONTROL_SERVER_USERNAME
+setting GLUETUN_ESCALATION_COOLDOWN
+setting GLUETUN_FORWARDED_PORT
+setting GLUETUN_INCOMING_PORT

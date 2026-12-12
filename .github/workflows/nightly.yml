@@ -1,0 +1,428 @@
+# Scheduled checks for what changes outside this repository: new
+# vulnerabilities, PIA's servers, the newest qBittorrent image. Also what a
+# pull request cannot afford: longer fuzzing, a 5-hour soak test of random
+# faults, and a weekly check that the published binary rebuilds identically
+# from its source.
+#
+# Each check runs with read-only permissions and keeps its output when it
+# fails. The report job, the only one that can write issues, then keeps one
+# issue per check: it opens one on a failure, comments when the finding
+# changes, and closes it when the check passes again. How to act on each:
+# docs/development.md, "Nightly checks".
+name: nightly
+
+on:
+  schedule:
+    - cron: "23 4 * * *" # every night
+    - cron: "41 5 * * 0" # Sundays: also the reproducible build check
+  workflow_dispatch: # runs every check, the weekly one too
+    inputs:
+      drill:
+        description: >-
+          Test the alerting: make one check fail on purpose. Its issue opens;
+          the next run without a drill closes it.
+        type: choice
+        options: [none, contract-drift, vulnerable-image]
+        default: none
+      soak:
+        description: Run the 5-hour soak test (the report waits for it)
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failing command before "| tee" fails the step
+
+env:
+  IMAGE: ghcr.io/justafreud/arch-piavpn:latest
+  DRILL: ${{ inputs.drill || 'none' }}
+  # The vulnerable-image drill scans this instead: an old Alpine release with
+  # fixable HIGH and CRITICAL vulnerabilities, pinned so the drill never stops failing.
+  DRILL_IMAGE: docker.io/library/alpine:3.10.0@sha256:ca1c944a4f8486a153024d9965aafbe24f5723c1d5c02f4964c045a16d19dc54
+
+jobs:
+  fuzz-targets:
+    name: list fuzz targets
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Every fuzz target, as a matrix (a new one is fuzzed from its first night)
+        id: list
+        run: |
+          targets="$(for dir in $(go list -f '{{.Dir}}' ./...); do
+            dir="./$(realpath --relative-to=. "$dir")"
+            go test -list '^Fuzz' "$dir" | grep '^Fuzz' | jq -R --arg dir "$dir" '{dir: $dir, target: .}' || true
+          done | jq -sc .)"
+          [[ "$(jq length <<<"$targets")" -gt 0 ]] || { echo "no fuzz targets found" >&2; exit 1; }
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    needs: fuzz-targets
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    env:
+      FINDING: ${{ github.workspace }}/finding-fuzz-${{ matrix.target }}.txt # its output, kept on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Find the generated corpus's directory
+        id: corpus
+        env:
+          DIR: ${{ matrix.dir }}
+          TARGET: ${{ matrix.target }}
+        run: echo "path=$(go env GOCACHE)/fuzz/$(go list "$DIR")/$TARGET" >> "$GITHUB_OUTPUT"
+      # Each night continues from the inputs earlier nights found.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.corpus.outputs.path }}
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.target }}-
+      - name: Fuzz for 15 minutes
+        env:
+          DIR: ${{ matrix.dir }}
+          TARGET: ${{ matrix.target }}
+        run: go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 15m "$DIR" 2>&1 | tail -c 60000 | tee "$FINDING"
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-fuzz-${{ matrix.target }}
+          path: |
+            ${{ env.FINDING }}
+            ${{ matrix.dir }}/testdata/fuzz/${{ matrix.target }}/
+          if-no-files-found: ignore
+
+  vuln:
+    name: known vulnerabilities in Go code (govulncheck)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-vuln.txt # its output, kept on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make vuln 2>&1 | tee "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-vuln
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  published-image:
+    name: published image (signature, attestations, Trivy)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-published-image.txt # its output, kept on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: Install cosign and Trivy (checksum-verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+          curl -fsSL -o "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/trivy.tar.gz" trivy
+      - name: Signature and attestations, as a user would check them
+        run: COSIGN="$RUNNER_TEMP/cosign" scripts/verify-release.sh "$IMAGE" 2>&1 | tee "$FINDING"
+      - name: Fixable HIGH and CRITICAL vulnerabilities
+        run: |
+          target="$IMAGE"
+          if [[ "$DRILL" == vulnerable-image ]]; then
+            echo "DRILL: scanning $DRILL_IMAGE instead of $IMAGE" | tee -a "$FINDING"
+            target="$DRILL_IMAGE"
+          fi
+          # The output becomes the issue text: no progress bar, no VEX notice.
+          TRIVY_DISABLE_VEX_NOTICE=true "$RUNNER_TEMP/trivy" image --no-progress \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$target" 2>&1 | tee -a "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-published-image
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  live:
+    name: PIA's servers, without credentials (make live)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-live.txt # its output, kept on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make live 2>&1 | tee "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-live
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  upstream:
+    name: newest qBittorrent image (contract, end to end)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-upstream.txt # its output, kept on failure
+      QBT_IMAGE: binhex/arch-qbittorrent:latest # compose.yaml's pin, replaced
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Pull the newest image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$QBT_IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
+      - name: It asks nothing new of the control API
+        run: |
+          if [[ "$DRILL" == contract-drift ]]; then
+            echo "DRILL: the fixture gains a request the image does not send" | tee "$FINDING"
+            echo "request GET /v1/drill" >> internal/api/testdata/qbittorrent-contract.txt
+          fi
+          scripts/qbt-contract.sh "$QBT_IMAGE" --check internal/api/testdata/qbittorrent-contract.txt 2>&1 | tee -a "$FINDING"
+      - name: Build the test image
+        if: success() || failure()
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module
+        if: success() || failure()
+        run: sudo modprobe wireguard
+      - name: It takes the forwarded port and follows restarts (end to end)
+        if: success() || failure()
+        run: test/e2e/qbittorrent.sh arch-piavpn:test-fakepia 2>&1 | tail -c 50000 | tee -a "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-upstream
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  soak:
+    name: soak (5 hours of random faults)
+    if: github.event_name == 'schedule' || inputs.soak
+    runs-on: ubuntu-26.04
+    timeout-minutes: 340 # GitHub stops a job at 6 hours
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-soak.txt # its output, kept on failure
+      SOAK_METRICS: ${{ github.workspace }}/soak-metrics.tsv
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tcpdump, and netem for the network faults
+        run: |
+          command -v tcpdump || { sudo apt-get update -q && sudo apt-get install -yq tcpdump; }
+          sudo modprobe sch_netem ||
+            { sudo apt-get update -q && sudo apt-get install -yq "linux-modules-extra-$(uname -r)"; } ||
+            echo "no netem: the soak test leaves the network faults out"
+      - name: Build the test image
+        run: docker build --build-arg BUILD_TAGS=fakepia -t arch-piavpn:test-fakepia .
+      - name: Load the WireGuard module
+        run: sudo modprobe wireguard
+      - name: Soak
+        run: test/soak/run.sh arch-piavpn:test-fakepia 5h 2>&1 | tee "$FINDING"
+      - name: Keep each fault's recovery time and resource use
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-metrics
+          path: ${{ env.SOAK_METRICS }}
+          if-no-files-found: ignore
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-soak
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  canary:
+    name: live PIA canary (a test account)
+    # Only once a dedicated PIA test account is set up for it:
+    # docs/development.md, "Live PIA canary".
+    if: vars.PIA_CANARY == 'true' && github.ref == 'refs/heads/main'
+    environment: pia-canary
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-canary.txt # its output, kept on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load the WireGuard module
+        run: sudo modprobe wireguard
+      - name: Pull the published image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
+      - name: The published image connects through PIA
+        env:
+          PIA_CANARY_USERNAME: ${{ secrets.PIA_CANARY_USERNAME }}
+          PIA_CANARY_PASSWORD: ${{ secrets.PIA_CANARY_PASSWORD }}
+          REGIONS: ${{ vars.PIA_CANARY_REGIONS }}
+        run: test/canary/run.sh "$IMAGE" ${REGIONS:+"$REGIONS"} 2>&1 | tee "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-canary
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  reproducible:
+    name: published binary rebuilds identically (weekly)
+    if: github.event.schedule == '41 5 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      FINDING: ${{ github.workspace }}/finding-reproducible.txt # its output, kept on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the published image's commit may be older than main
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Pull the published image
+        # Registries fail now and then (a bare EOF): retry before calling it a finding.
+        run: |
+          for _ in 1 2 3; do
+            docker pull -q "$IMAGE" 2>&1 | tee "$FINDING" && exit 0
+            sleep 30
+          done
+          exit 1
+      - run: scripts/check-reproducible.sh "$IMAGE" 2>&1 | tee "$FINDING"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finding-reproducible
+          path: ${{ env.FINDING }}
+          if-no-files-found: ignore
+
+  report:
+    name: open or close an issue per check
+    needs: [fuzz-targets, fuzz, vuln, published-image, live, upstream, soak, canary, reproducible]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Flat, whatever matched: each check's output is finding-<check>*.txt.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: finding-*
+          path: ${{ runner.temp }}/findings
+          merge-multiple: true
+      - name: Report each check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          advice="What to do: docs/development.md, \"Nightly checks\"."
+          # report CHECK TITLE [JOB...]: the check failed if any of its jobs did.
+          report() {
+            local check="$1" title="$2" result job file
+            shift 2
+            result=success
+            for job in "${@:-$check}"; do
+              case "$(jq -r --arg j "$job" '.[$j].result' <<<"$RESULTS")" in
+                failure) result=failure ;;
+                success) ;;
+                *) [[ "$result" == failure ]] || result=skipped ;;
+              esac
+            done
+            case "$result" in
+              success) scripts/nightly-issue.sh close "$title" ;;
+              failure)
+                file="$RUNNER_TEMP/$check.txt"
+                find "$RUNNER_TEMP/findings" -name "finding-$check*.txt" -exec cat {} + >"$file" 2>/dev/null || true
+                [[ -s "$file" ]] || echo "The check failed before it recorded any output; see the run." >"$file"
+                scripts/nightly-issue.sh open "$title" "$file" "$advice" ;;
+              *) echo "$check: not run, nothing to report" ;;
+            esac
+          }
+          report fuzz "Nightly: fuzzing found a failing input" fuzz-targets fuzz
+          report vuln "Nightly: govulncheck found a reachable vulnerability"
+          report published-image "Nightly: the published image failed its checks"
+          report live "Nightly: PIA's servers no longer pass the live checks"
+          report upstream "Nightly: the newest qBittorrent image changed or broke"
+          report soak "Nightly: the soak test found a leak, a stuck state or growing memory"
+          report canary "Nightly: the published image no longer works with PIA (canary)"
+          report reproducible "Weekly: the published binary does not rebuild identically"

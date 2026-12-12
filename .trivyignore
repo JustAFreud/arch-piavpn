@@ -1,0 +1,7 @@
+# Trivy findings accepted on purpose. Each needs a reason and an ADR.
+
+# DS-0002 "run as non-root": piavpn needs NET_ADMIN, which Docker grants only
+# to root (file capabilities are blocked by no-new-privileges). Root here holds
+# no other capability and has a read-only filesystem.
+# See docs/decisions/0009-container-hardening.md.
+DS-0002

@@ -1,0 +1,3 @@
+* text=auto eol=lf
+*.crt -text
+*.pem -text

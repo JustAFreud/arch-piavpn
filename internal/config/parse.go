@@ -1,0 +1,168 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Parsers for single values. Each returns an error that says what was
+// expected; Load adds the variable name in front.
+
+// splitList splits a comma-separated value, trimming spaces and skipping
+// empty items, so "a, b," and "a,b" mean the same.
+func splitList(s string) []string {
+	var out []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func parseBool(s string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "yes", "on", "1":
+		return true, nil
+	case "false", "no", "off", "0":
+		return false, nil
+	}
+	return false, errors.New("must be true or false")
+}
+
+// parsePort accepts 1-65535. Ports reserved inside the namespace are refused.
+func parsePort(s string) (uint16, error) {
+	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 16)
+	if err != nil || n == 0 {
+		return 0, fmt.Errorf("%q is not a port number (1-65535)", s)
+	}
+	if reason, ok := reservedPorts[uint16(n)]; ok {
+		return 0, fmt.Errorf("port %d is used by %s inside the container; choose another", n, reason)
+	}
+	return uint16(n), nil
+}
+
+// reservedPorts are taken inside the shared network namespace.
+var reservedPorts = map[uint16]string{
+	53:             "the DNS forwarder",
+	ControlAPIPort: "the control API",
+}
+
+const maxListItems = 32
+
+func parsePortList(s string) ([]uint16, error) {
+	items := splitList(s)
+	if len(items) > maxListItems {
+		return nil, fmt.Errorf("at most %d ports are allowed", maxListItems)
+	}
+	seen := map[uint16]bool{}
+	var ports []uint16
+	for _, item := range items {
+		p, err := parsePort(item)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[p] {
+			seen[p] = true
+			ports = append(ports, p)
+		}
+	}
+	return ports, nil
+}
+
+// parseCIDRList accepts IPv4 networks such as 192.168.1.0/24. A bare address
+// means that single host. IPv6 is refused because the container disables it.
+func parseCIDRList(s string) ([]netip.Prefix, error) {
+	items := splitList(s)
+	if len(items) > maxListItems {
+		return nil, fmt.Errorf("at most %d networks are allowed", maxListItems)
+	}
+	var out []netip.Prefix
+	for _, item := range items {
+		var p netip.Prefix
+		var err error
+		if strings.Contains(item, "/") {
+			p, err = netip.ParsePrefix(item)
+		} else {
+			var a netip.Addr
+			if a, err = netip.ParseAddr(item); err == nil {
+				p = netip.PrefixFrom(a, a.BitLen())
+			}
+		}
+		if err != nil || !p.Addr().Is4() {
+			return nil, fmt.Errorf("%q is not an IPv4 network like 192.168.1.0/24", item)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// regionID matches PIA region ids such as "de-frankfurt" or "ca_toronto".
+var regionID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+const maxRegions = 16
+
+func parseRegions(s string) ([]string, error) {
+	items := splitList(strings.ToLower(s))
+	if len(items) == 0 {
+		return nil, errors.New("required: set one or more region ids in order of preference, " +
+			"e.g. PIA_REGIONS=de-frankfurt,nl_amsterdam")
+	}
+	if len(items) > maxRegions {
+		return nil, fmt.Errorf("at most %d regions are allowed", maxRegions)
+	}
+	seen := map[string]bool{}
+	for _, id := range items {
+		if !regionID.MatchString(id) {
+			return nil, fmt.Errorf("%q is not a region id (lowercase letters, digits, '-' and '_')", id)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("%q is listed twice", id)
+		}
+		seen[id] = true
+	}
+	return items, nil
+}
+
+func parseMTU(s string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < minMTU || n > maxMTU {
+		return 0, fmt.Errorf("%q must be a number from %d to %d", s, minMTU, maxMTU)
+	}
+	return n, nil
+}
+
+const (
+	minMTU = 1280
+	maxMTU = 1500
+)
+
+func parseLogLevel(s string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	}
+	return 0, errors.New("must be debug, info, warn or error")
+}
+
+// oneOf returns s (lowercased) if it is one of the allowed values.
+func oneOf(s string, allowed ...string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(s))
+	for _, a := range allowed {
+		if v == a {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("must be one of: %s", strings.Join(allowed, ", "))
+}
