@@ -26,7 +26,8 @@ expect() { # expect DESCRIPTION ACTUAL WANTED
 }
 
 PROBE_DIR="$(mktemp -d)"
-cleanup() { docker rm -f "$LISTENER" >/dev/null 2>&1 || true; stack_cleanup; rm -rf "$PROBE_DIR"; }
+# -v: the image declares VOLUME /state, which would otherwise outlive the container.
+cleanup() { docker rm -f -v "$LISTENER" >/dev/null 2>&1 || true; stack_cleanup; rm -rf "$PROBE_DIR"; }
 trap cleanup EXIT
 CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" "$STACK_ROOT/test/leak/probe"
 
@@ -95,7 +96,7 @@ from_fakepia() {
 # listen PORT...: a stand-in for qBittorrent's listener in the gateway's namespace.
 LISTENER=piavpn-e2e-listener
 listen() {
-  docker rm -f "$LISTENER" >/dev/null 2>&1 || true
+  docker rm -f -v "$LISTENER" >/dev/null 2>&1 || true
   docker run -d --name "$LISTENER" --network "container:$(vpn)" --cap-drop NET_RAW \
     --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$@" >/dev/null
   sleep 1
@@ -200,7 +201,7 @@ echo "==> port forwarding: a restart keeps the port"
 # and 2, then 3 and 4), as PIA's names a rotating subset: the list fetched
 # after the restart does not name the server holding the port.
 server="$(vpn_status server)"
-docker rm -f "$LISTENER" >/dev/null 2>&1 || true
+docker rm -f -v "$LISTENER" >/dev/null 2>&1 || true
 compose restart vpn >/dev/null 2>&1
 sleep 2
 if after="$(wait_port "" 90)"; then

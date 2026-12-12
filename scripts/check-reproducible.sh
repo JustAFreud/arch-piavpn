@@ -17,8 +17,9 @@ image="${1:?usage: scripts/check-reproducible.sh IMAGE}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 containers=()
+# -v: the image declares VOLUME /state, which would otherwise outlive the container.
 cleanup() {
-  for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  for c in "${containers[@]}"; do docker rm -f -v "$c" >/dev/null 2>&1 || true; done
   git -C "$root" worktree remove --force "$work/src" >/dev/null 2>&1 || true
   rm -rf "$work"
 }

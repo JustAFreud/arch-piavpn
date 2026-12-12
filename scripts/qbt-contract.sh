@@ -20,7 +20,7 @@ image="${1:?usage: scripts/qbt-contract.sh IMAGE [--check FIXTURE]}"
 work="$(mktemp -d)"
 container=""
 cleanup() {
-  [[ -z "$container" ]] || docker rm -f "$container" >/dev/null 2>&1 || true
+  [[ -z "$container" ]] || docker rm -f -v "$container" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT

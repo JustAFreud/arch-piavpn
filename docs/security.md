@@ -37,8 +37,8 @@ fails if a threat has no test, or if a linked test no longer exists. Links are:
 - `e2e:<section>`: a section of the end-to-end tests (`test/e2e/run.sh`), which run the whole
   gateway against the fake PIA over a real WireGuard tunnel;
 - `ci:<job>`: a CI job in `.github/workflows/ci.yml` that blocks merging;
-- `planned:M<n>`: the milestone that delivers the mitigation and its tests. These are the open
-  items; `make threat-check` lists them.
+- `release:<job>`: a job in `.github/workflows/release.yml` that stops a release;
+- `nightly:<job>`: a job in `.github/workflows/nightly.yml` that opens an issue when it fails.
 
 STRIDE category: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure,
 **D**enial of service, **E**levation of privilege.

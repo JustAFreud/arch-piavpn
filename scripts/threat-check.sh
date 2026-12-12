@@ -3,8 +3,6 @@
 #   - every threat links at least one test;
 #   - every linked test, hardening check and CI job still exists;
 #   - threat IDs are unique.
-# "planned:M<n>" links are allowed (the milestone that delivers the tests)
-# and are listed, so the open items stay visible.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,7 +14,6 @@ WORKFLOW=".github/workflows/ci.yml"
 RELEASE=".github/workflows/release.yml"
 NIGHTLY=".github/workflows/nightly.yml"
 failed=0
-planned=()
 declare -A seen=()
 
 fail() { echo "FAIL $1" >&2; failed=1; }
@@ -50,9 +47,6 @@ check_link() {
       if ! grep -qE "^  ${target}:$" "$file" 2>/dev/null; then
         fail "$id: $link: no job '$target' in $file"
       fi ;;
-    planned)
-      [[ "$target" =~ ^M[0-9]+$ ]] || fail "$id: $link: use planned:M<number>"
-      planned+=("$id ($target)") ;;
     *)
       fail "$id: unknown link type in $link" ;;
   esac
@@ -81,6 +75,5 @@ if (( count == 0 )); then
   fail "no threats found in $DOC"
 fi
 
-echo "$count threats checked; ${#planned[@]} with tests planned in later milestones:"
-for p in "${planned[@]}"; do echo "  $p"; done
+echo "$count threats checked"
 exit "$failed"

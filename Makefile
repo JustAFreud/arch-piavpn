@@ -144,4 +144,4 @@ tool-pins: ## Check tools.env SHA-256 pins match the official release checksums
 
 .PHONY: clean
 clean: ## Remove build and test output
-	rm -rf bin dist coverage.out coverage.html test/out
+	rm -rf bin coverage.out coverage.html

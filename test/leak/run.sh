@@ -52,8 +52,9 @@ allowed_out() {
 }
 
 WEBUI_STANDIN="piavpn-leak-webui-$$"
+# -v: the image declares VOLUME /state, which would otherwise outlive the container.
 cleanup() {
-  docker rm -f "$WEBUI_STANDIN" >/dev/null 2>&1 || true
+  docker rm -f -v "$WEBUI_STANDIN" >/dev/null 2>&1 || true
   stack_cleanup
   rm -rf "$PROBE_DIR"
 }
@@ -142,7 +143,7 @@ stack_cleanup
 # qBittorrent's other listeners.
 CLOSED_PORT=18081
 start_webui_standin() {
-  docker rm -f "$WEBUI_STANDIN" >/dev/null 2>&1 || true
+  docker rm -f -v "$WEBUI_STANDIN" >/dev/null 2>&1 || true
   docker run -d --name "$WEBUI_STANDIN" --network "container:$(vpn_id)" \
     --cap-drop NET_RAW --security-opt no-new-privileges:true \
     -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$WEBUI_PORT" "$CLOSED_PORT" "$@" >/dev/null

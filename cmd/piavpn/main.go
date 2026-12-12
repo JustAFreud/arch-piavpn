@@ -2,7 +2,8 @@
 // tunnel up, enforces the kill switch, manages port forwarding and DNS, and
 // serves the local control API used by qBittorrent.
 //
-// Subcommands are added milestone by milestone; see docs/architecture.md.
+// The subcommands are listed in usage below; docs/architecture.md explains
+// how they fit together.
 package main
 
 import (

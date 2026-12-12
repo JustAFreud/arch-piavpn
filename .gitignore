@@ -1,7 +1,6 @@
 # Build output
 /bin/
 /piavpn
-/dist/
 *.test
 coverage.out
 coverage.html
@@ -15,15 +14,11 @@ coverage.html
 
 # Test artifacts
 *.pcap
-/test/out/
 
 # Editors
 .idea/
 .vscode/
 *.swp
-
-# Local handoff notes (machine-specific, not for the public repo)
-/VM-HANDOFF.md
 
 # Personal Claude Code settings (machine-specific)
 .claude/settings.local.json
