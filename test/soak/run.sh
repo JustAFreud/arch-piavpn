@@ -37,20 +37,13 @@ DNS_NAME=dns-test.fakepia.test
 DNS_ANSWER=192.0.2.53
 TUNNEL_SITE=http://10.13.128.1/   # the fake's web server, inside the tunnel only
 
-failed=0
-fail() { echo "FAIL  $1" >&2; failed=1; }
 fakepia() { docker exec "$(compose ps -q fakepia)" fakepia "$@" >/dev/null; }
-in_vpn() { # run the probe from qBittorrent's place: in_vpn get URL | resolve NAME
-  docker run --rm --network "container:$(vpn_id)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" "$@" 2>&1 | tr -d '\n'
-}
-in_core() { docker exec "$(vpn_id)" sh -c "$1"; }
+in_core() { docker exec "$(vpn)" sh -c "$1"; }
 
 cleanup() {
   sudo tc qdisc del dev "$(host_veth 2>/dev/null)" root 2>/dev/null || true
   docker unpause "$(compose ps -q fakepia 2>/dev/null)" >/dev/null 2>&1 || true
-  stack_cleanup
-  rm -rf "$PROBE_DIR"
+  stack_exit
 }
 trap cleanup EXIT
 
@@ -169,7 +162,7 @@ echo "==> soak for $DURATION: ${#FAULTS[@]} kinds of fault (${FAULTS[*]})"
 
 end=$((SECONDS + seconds))
 n=0
-while (( SECONDS < end )) && (( ! failed )); do
+while (( SECONDS < end )) && (( failures == 0 )); do
   n=$((n + 1))
   fault="${FAULTS[RANDOM % ${#FAULTS[@]}]}"
   hold=$((5 + RANDOM % 56))
@@ -178,13 +171,9 @@ while (( SECONDS < end )) && (( ! failed )); do
   capture_start "fault-$n"
   "fault_$fault" "$hold"
   started=$SECONDS
-  until recovered; do
-    if (( SECONDS - started >= RECOVERY )); then
-      fail "$n $fault: not recovered ${RECOVERY}s after the fault cleared (state '$(vpn_status state)', last error '$(vpn_status "last error")', port '$(port)')"
-      break
-    fi
-    sleep 2
-  done
+  if ! wait_for "$RECOVERY" recovered; then
+    fail "$n $fault: not recovered ${RECOVERY}s after the fault cleared (state '$(vpn_status state)', last error '$(vpn_status "last error")', port '$(port)')"
+  fi
   recovery=$((SECONDS - started))
   if (( n % 5 == 0 )) && ! probe_run; then
     fail "$n $fault: a forbidden action succeeded after recovery:"
@@ -202,7 +191,7 @@ while (( SECONDS < end )) && (( ! failed )); do
   (( hold )) && how="held ${hold}s"
   printf '%4d  %-18s %-9s recovered in %3ss  %s\n' "$n" "$fault" "$how" "$recovery" "$(vpn_status runtime)"
 done
-(( failed )) && { stack_logs; exit 1; }
+(( failures == 0 )) || { stack_logs; exit 1; }
 
 # ---- Bounded resources: the second half against the first fifth ------------
 # Columns 4-7; margins: goroutines +25, heap x2 +4 MiB, open files +10,

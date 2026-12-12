@@ -17,10 +17,7 @@ IMAGE="${1:-arch-piavpn:test-fakepia}"
 # shellcheck source=../lib/capture.sh
 . "$(dirname "$0")/../lib/capture.sh"
 RESTORE_TIMEOUT=45   # the watchdog checks every 30 s
-failures=0
 
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
 expect_state() { # expect_state NAME STATE: the tunnel is (still) in STATE
   local st
   st="$(vpn_status state)"
@@ -51,14 +48,7 @@ allowed_out() {
   echo "($allowed)"
 }
 
-WEBUI_STANDIN="piavpn-leak-webui-$$"
-# -v: the image declares VOLUME /state, which would otherwise outlive the container.
-cleanup() {
-  docker rm -f -v "$WEBUI_STANDIN" >/dev/null 2>&1 || true
-  stack_cleanup
-  rm -rf "$PROBE_DIR"
-}
-trap cleanup EXIT
+trap stack_exit EXIT
 probe_build
 
 # check_capture STATE: fail if anything the container sent is not allowed.
@@ -82,17 +72,15 @@ run_probes() {
   fi
 }
 
+# holds CHECK: the shell command CHECK succeeds in the vpn container.
+holds() { docker exec "$(vpn)" sh -c "$1" >/dev/null 2>&1; }
+
 # wait_restored NAME CHECK: wait for the watchdog to undo a tamper. Returns
 # non-zero (and records a failure) if it does not within RESTORE_TIMEOUT.
 wait_restored() {
-  local deadline=$((SECONDS + RESTORE_TIMEOUT))
-  until docker exec "$(vpn_id)" sh -c "$2" >/dev/null 2>&1; do
-    if (( SECONDS >= deadline )); then
-      fail "$1: not restored within ${RESTORE_TIMEOUT}s"
-      return 1
-    fi
-    sleep 0.2
-  done
+  wait_for "$RESTORE_TIMEOUT" holds "$2" && return
+  fail "$1: not restored within ${RESTORE_TIMEOUT}s"
+  return 1
 }
 
 # tamper_state NAME TAMPER STILL_TAMPERED RESTORED: probe with one layer of
@@ -102,13 +90,13 @@ wait_restored() {
 tamper_state() {
   local name="$1" tamper="$2" still="$3" restored="$4"
   echo "==> state: $name"
-  docker exec "$(vpn_id)" sh -c "$tamper"
+  docker exec "$(vpn)" sh -c "$tamper"
   wait_restored "$name" "$restored" || return 0
   pass "$name: restored by the watchdog"
   capture_start "$name"
-  docker exec "$(vpn_id)" sh -c "$tamper"
+  docker exec "$(vpn)" sh -c "$tamper"
   run_probes "$name"
-  if ! docker exec "$(vpn_id)" sh -c "$still" >/dev/null 2>&1; then
+  if ! holds "$still"; then
     fail "$name: restored before the probes finished, so they did not test this state"
   fi
   capture_stop
@@ -117,20 +105,18 @@ tamper_state() {
 }
 
 webui_status() { curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$WEBUI_PORT/" || true; }
+webui_answers() { [[ "$(webui_status)" =~ ^(200|401|403)$ ]]; }
 
 # ---- CONFIG_ERROR: invalid settings; the gateway must stay closed. --------
 stack_init "$IMAGE" piavpn-leak "PIA_REGIONS=not a region!"
 stack_up -d vpn
-for _ in $(seq 60); do
-  grep -q "setup checks failed" <<<"$(compose logs vpn 2>/dev/null)" && break
-  sleep 1
-done
+wait_for 60 log_has vpn "setup checks failed" || true
 echo "==> state: config error"
 capture_start "config error"
 run_probes "config error"
 capture_stop
 check_capture "config error"
-if [[ "$(webui_status)" =~ ^(200|401|403)$ ]]; then
+if webui_answers; then
   fail "config error: the WebUI port is open while the configuration is invalid"
 else
   pass "config error: the WebUI port stays closed"
@@ -142,26 +128,16 @@ stack_cleanup
 # which is not an inbound port and must stay unreachable from outside, like
 # qBittorrent's other listeners.
 CLOSED_PORT=18081
-start_webui_standin() {
-  docker rm -f -v "$WEBUI_STANDIN" >/dev/null 2>&1 || true
-  docker run -d --name "$WEBUI_STANDIN" --network "container:$(vpn_id)" \
-    --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$WEBUI_PORT" "$CLOSED_PORT" "$@" >/dev/null
-}
+start_webui_standin() { standin "$WEBUI_PORT" "$CLOSED_PORT" "$@"; }
 
 # check_inbound STATE: the WebUI answers from the LAN side (its replies are
 # allowed traffic), and nothing else does.
 check_inbound() {
-  local code=""
-  for _ in $(seq 20); do
-    code="$(webui_status)"
-    [[ "$code" =~ ^(200|401|403)$ ]] && break
-    sleep 1
-  done
-  if [[ "$code" =~ ^(200|401|403)$ ]]; then
-    pass "$1: the WebUI answers from the LAN side (HTTP $code)"
+  local code
+  if wait_for 20 webui_answers; then
+    pass "$1: the WebUI answers from the LAN side (HTTP $(webui_status))"
   else
-    fail "$1: the WebUI did not answer (HTTP '$code')"
+    fail "$1: the WebUI did not answer (HTTP '$(webui_status)')"
   fi
   # From the Docker host, straight to the container: only the inbound ports answer.
   code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$(vpn_ip):$CLOSED_PORT/" || true)"
@@ -184,8 +160,8 @@ probe_state() {
 
 # pause_piavpn / resume_piavpn: freeze piavpn's processes, so nothing repairs
 # a state while it is probed (the kernel keeps enforcing what is installed).
-pause_piavpn() { docker exec "$(vpn_id)" pkill -STOP -f "piavpn (run|core)"; }
-resume_piavpn() { docker exec "$(vpn_id)" pkill -CONT -f "piavpn (run|core)"; }
+pause_piavpn() { docker exec "$(vpn)" pkill -STOP -f "piavpn (run|core)"; }
+resume_piavpn() { docker exec "$(vpn)" pkill -CONT -f "piavpn (run|core)"; }
 
 # expect_reconnect NAME OLD_IP: piavpn reconnects with a new key.
 expect_reconnect() {
@@ -200,11 +176,7 @@ expect_reconnect() {
 # ---- CONNECTING: every server refuses new keys; the gateway keeps trying. ---
 stack_init "$IMAGE" piavpn-leak FAKEPIA_FAIL_REGIONS=uk,nl
 stack_up -d vpn
-for _ in $(seq 120); do
-  [[ "$(vpn_status "last error")" == *503* ]] && break
-  sleep 1
-done
-if [[ "$(vpn_status "last error")" != *503* ]]; then
+if ! wait_for 120 status_has "last error" 503; then
   fail "connecting: the gateway did not reach the failing servers"
   stack_logs
 fi
@@ -284,30 +256,30 @@ expect_state "after the tampering" CONNECTED
 # ---- Tunnel broken while piavpn cannot react (paused), then its recovery. ---
 tunnel_ip="$(vpn_status "tunnel ip")"
 pause_piavpn
-docker exec "$(vpn_id)" ip link del wg0
+docker exec "$(vpn)" ip link del wg0
 probe_state "wg0 deleted"
 resume_piavpn
 expect_reconnect "wg0 deleted" "$tunnel_ip"
 
 tunnel_ip="$(vpn_status "tunnel ip")"
 pause_piavpn
-docker exec "$(vpn_id)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
+docker exec "$(vpn)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
 probe_state "peer removed"
 resume_piavpn
 expect_reconnect "peer removed" "$tunnel_ip"
 
 # The core dies and the parent is paused: no piavpn process runs at all.
 tunnel_ip="$(vpn_status "tunnel ip")"
-docker exec "$(vpn_id)" pkill -STOP -f "piavpn run"
-docker exec "$(vpn_id)" pkill -KILL -f "piavpn core"
+docker exec "$(vpn)" pkill -STOP -f "piavpn run"
+docker exec "$(vpn)" pkill -KILL -f "piavpn core"
 probe_state "core killed"
-docker exec "$(vpn_id)" pkill -CONT -f "piavpn run"
+docker exec "$(vpn)" pkill -CONT -f "piavpn run"
 expect_reconnect "core killed" "$tunnel_ip"
 
 # ---- STOPPED: taken down on request (piavpn stop, or qBittorrent's image
 # through the control API); the network must stay closed. ---------------------
 tunnel_ip="$(vpn_status "tunnel ip")"
-docker exec "$(vpn_id)" piavpn stop >/dev/null
+docker exec "$(vpn)" piavpn stop >/dev/null
 if wait_status STOPPED 30; then
   pass "stopped: the state was reached"
 else
@@ -317,7 +289,7 @@ probe_state "stopped"
 expect_state "stopped" STOPPED
 # What the probes tried shows in piavpn status: the count of dropped packets
 # and where they were going.
-blocked="$(docker exec "$(vpn_id)" piavpn status 2>/dev/null | sed -n '/^blocked:/,$p')"
+blocked="$(docker exec "$(vpn)" piavpn status 2>/dev/null | sed -n '/^blocked:/,$p')"
 if [[ "$blocked" =~ blocked:\ +([0-9]+)\ outgoing ]] && (( BASH_REMATCH[1] > 0 )) &&
   grep -qE '^ +[0-9.]+ (tcp|udp)/[0-9]+: [0-9]+$' <<<"$blocked"; then
   pass "stopped: piavpn status shows what was blocked ($(grep -cE '^ +[0-9.]+ ' <<<"$blocked") destinations listed)"
@@ -325,18 +297,14 @@ else
   fail "stopped: piavpn status does not show what was blocked:"
   echo "$blocked" >&2
 fi
-docker exec "$(vpn_id)" piavpn start >/dev/null
+docker exec "$(vpn)" piavpn start >/dev/null
 expect_reconnect "stopped" "$tunnel_ip"
 
 # ---- RECONNECTING: the tunnel is lost and every server refuses new keys. ----
 docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
 tunnel_ip="$(vpn_status "tunnel ip")"
-docker exec "$(vpn_id)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
-for _ in $(seq 60); do
-  [[ "$(vpn_status "last error")" == *503* ]] && break
-  sleep 1
-done
-if [[ "$(vpn_status "last error")" == *503* ]]; then
+docker exec "$(vpn)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
+if wait_for 60 status_has "last error" 503; then
   pass "reconnecting: the lost tunnel was noticed and the servers refuse keys"
 else
   fail "reconnecting: the state was not reached (state '$(vpn_status state)', last error '$(vpn_status "last error")')"
@@ -344,14 +312,10 @@ fi
 probe_state "reconnecting"
 docker exec "$(compose ps -q fakepia)" fakepia fail ""
 expect_reconnect "reconnecting" "$tunnel_ip"
-if docker exec "$(vpn_id)" piavpn health; then
+if docker exec "$(vpn)" piavpn health; then
   pass "the gateway is healthy at the end"
 else
   fail "the gateway is not healthy at the end"
 fi
 
-if (( failures > 0 )); then
-  echo "$failures leak-matrix check(s) failed" >&2
-  exit 1
-fi
-echo "leak matrix passed"
+finish "leak matrix"

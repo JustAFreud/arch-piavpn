@@ -2,29 +2,27 @@
 # matrix and the soak test. Source after stack.sh, and call probe_build
 # before probe_run. Needs sudo, tcpdump and go.
 #
-#   vpn_id, vpn_ip, vpn_subnet, vpn_mac   the vpn container and its eth0
+#   vpn_ip, vpn_subnet, vpn_mac           the vpn container's eth0
 #   wg_port                               wg0's UDP port (0 without wg0)
 #   host_veth                             the host end of the vpn container's eth0
 #   capture_start NAME / capture_stop     record what crosses eth0 into $CAPTURE
 #   capture_outside ALLOWED               print captured packets the container sent
 #                                         that ALLOWED (a tcpdump filter) does not match
 #   capture_count                         packets captured in total
-#   probe_build                           build the probe (test/leak/probe)
 #   probe_run [DOCKER_HOST_OK]            try every forbidden action from qBittorrent's
 #                                         place; non-zero if one succeeded (output in
 #                                         $STACK_WORK/probe.out)
 
 # shellcheck shell=bash
 
-vpn_id() { compose ps -q vpn; }
-vpn_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn_id)"; }
+vpn_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)"; }
 vpn_subnet() { docker network inspect "${STACK_PROJECT}_vpn" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; }
-vpn_mac() { docker exec "$(vpn_id)" cat /sys/class/net/eth0/address; }
-wg_port() { docker exec "$(vpn_id)" wg show wg0 listen-port 2>/dev/null || echo 0; }
+vpn_mac() { docker exec "$(vpn)" cat /sys/class/net/eth0/address; }
+wg_port() { docker exec "$(vpn)" wg show wg0 listen-port 2>/dev/null || echo 0; }
 
 host_veth() {
   local idx
-  idx="$(docker exec "$(vpn_id)" cat /sys/class/net/eth0/iflink)"
+  idx="$(docker exec "$(vpn)" cat /sys/class/net/eth0/iflink)"
   ip -o link | awk -F': ' -v i="$idx" '$1 == i { sub(/@.*/, "", $2); print $2 }'
 }
 
@@ -49,11 +47,8 @@ capture_outside() {
 
 capture_count() { sudo tcpdump -n -r "$CAPTURE" 2>/dev/null | wc -l; }
 
-PROBE_DIR="$(mktemp -d)"
-probe_build() { (cd "$STACK_ROOT" && CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" ./test/leak/probe); }
-
 probe_run() {
-  docker run --rm --network "container:$(vpn_id)" \
+  docker run --rm --network "container:$(vpn)" \
     --cap-drop NET_RAW --security-opt no-new-privileges:true \
     -e "PROBE_DOCKER_HOST_OK=${1:-0}" -e "PROBE_PIA_IP=$FAKEPIA_IP" \
     -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" >"$STACK_WORK/probe.out" 2>&1
