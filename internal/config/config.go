@@ -23,7 +23,6 @@ type Config struct {
 	Network    Network
 	DNS        DNS
 	ControlAPI ControlAPI
-	QBit       QBit
 	Log        Log
 }
 
@@ -55,12 +54,6 @@ type DNS struct {
 type ControlAPI struct {
 	Username string // empty means auth is off
 	Password Secret
-}
-
-// QBit holds the optional direct port push to qBittorrent.
-type QBit struct {
-	Push   bool
-	APIKey Secret
 }
 
 // Log holds logging settings.
@@ -100,7 +93,6 @@ func Load(src Source) (cfg *Config, warnings []string, err error) {
 	l.loadNetwork(&cfg.Network)
 	l.loadDNS(&cfg.DNS)
 	l.loadControlAPI(&cfg.ControlAPI)
-	l.loadQBit(&cfg.QBit, cfg.PIA.PortForwarding)
 	l.loadLog(&cfg.Log)
 	l.checkUnknown()
 	if len(l.errs) > 0 {
@@ -224,24 +216,6 @@ func (l *loader) loadControlAPI(c *ControlAPI) {
 	}
 }
 
-// qbtAPIKey is the shape of qBittorrent's API keys ("qbt_" and 28 letters
-// and digits in 5.3), loosely, so a mistaken copy is caught at startup.
-var qbtAPIKey = regexp.MustCompile(`^qbt_[A-Za-z0-9]{8,124}$`)
-
-func (l *loader) loadQBit(q *QBit, portForwarding bool) {
-	q.Push = parse(l, "QBT_PUSH", "false", parseBool)
-	if !q.Push {
-		return
-	}
-	if !portForwarding {
-		l.fail("QBT_PUSH", "pushes the forwarded port, so it needs PORT_FORWARDING=true")
-	}
-	q.APIKey = l.secret("QBT_API_KEY", "/run/secrets/qbt_api_key")
-	if q.APIKey.IsSet() && !qbtAPIKey.MatchString(q.APIKey.Value()) {
-		l.fail("QBT_API_KEY_FILE", "not a qBittorrent API key (they start with qbt_, then letters and digits); copy it again from qBittorrent's WebUI (Options, WebUI, API key)")
-	}
-}
-
 func (l *loader) loadLog(g *Log) {
 	g.Level = parse(l, "LOG_LEVEL", "info", parseLogLevel)
 	g.Format = parse(l, "LOG_FORMAT", "text", func(s string) (string, error) { return oneOf(s, "text", "json") })
@@ -255,11 +229,20 @@ var knownKeys = map[string]bool{
 	"WEBUI_PORT": true, "INBOUND_PORTS": true, "WEBUI_ALLOWED_CIDRS": true, "WG_MTU": true,
 	"DNS_MODE": true, "DNS_PROVIDER": true, "DNS_UPSTREAMS": true,
 	"CONTROL_API_USERNAME": true, "CONTROL_API_PASSWORD_FILE": true,
-	"QBT_PUSH": true, "QBT_API_KEY_FILE": true,
 	"LOG_LEVEL": true, "LOG_FORMAT": true,
 }
 
-var ourPrefixes = []string{"PIA_", "PORT_", "WEBUI_", "INBOUND_", "WG_", "DNS_", "CONTROL_API_", "QBT_", "LOG_"}
+var ourPrefixes = []string{"PIA_", "PORT_", "WEBUI_", "INBOUND_", "WG_", "DNS_", "CONTROL_API_", "LOG_"}
+
+// removedKeys were settings in earlier versions. Each gets a warning that
+// says what replaced it, so an upgrade does not silently change behaviour.
+var removedKeys = map[string]string{
+	"QBT_PUSH":         qbtPushRemoved,
+	"QBT_API_KEY":      qbtPushRemoved,
+	"QBT_API_KEY_FILE": qbtPushRemoved,
+}
+
+const qbtPushRemoved = "is no longer used: piavpn does not set qBittorrent's port itself any more; qBittorrent's image takes it from the control API (GLUETUN_INCOMING_PORT=yes). Remove it, and compose.qbt-push.yaml from COMPOSE_FILE"
 
 func (l *loader) checkUnknown() {
 	if l.src.Environ == nil {
@@ -267,8 +250,11 @@ func (l *loader) checkUnknown() {
 	}
 	for _, kv := range l.src.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
-		if knownKeys[key] || key == "PIA_USERNAME" || key == "PIA_PASSWORD" ||
-			key == "CONTROL_API_PASSWORD" || key == "QBT_API_KEY" {
+		if why, ok := removedKeys[key]; ok {
+			l.warnings = append(l.warnings, key+" "+why)
+			continue
+		}
+		if knownKeys[key] || key == "PIA_USERNAME" || key == "PIA_PASSWORD" || key == "CONTROL_API_PASSWORD" {
 			continue // the credential keys get their own error in secret()
 		}
 		for _, prefix := range ourPrefixes {

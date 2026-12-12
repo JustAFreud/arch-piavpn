@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Runner runs the nft command. ExecRunner is the real one; tests may fake it.
@@ -128,24 +127,10 @@ func (f *Firewall) checkLocked(ctx context.Context) []string {
 	return problems
 }
 
-// Watch checks the table every interval until ctx ends, and re-applies it
-// when it has been changed or removed. Changes can only come from something
-// with NET_ADMIN in this namespace, so every repair is logged as an error.
-func (f *Firewall) Watch(ctx context.Context, interval time.Duration, log *slog.Logger) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			f.Repair(ctx, log)
-		}
-	}
-}
-
-// Repair re-applies the table if Check finds a problem. It returns whether a
-// repair was needed.
+// Repair re-applies the table if Check finds a problem, and returns whether
+// a repair was needed. The kill switch's watchdog calls it every 30 s
+// (cmd/piavpn). Changes can only come from something with NET_ADMIN in this
+// namespace, so every repair is logged as an error.
 func (f *Firewall) Repair(ctx context.Context, log *slog.Logger) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

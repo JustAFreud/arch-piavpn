@@ -1,14 +1,10 @@
 package pia
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -17,80 +13,40 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/dns"
 )
 
-// maxDNSMessage is the largest DNS answer accepted (the protocol maximum).
-const maxDNSMessage = 65535
+// lookupTimeout bounds one lookup, across all the upstreams.
+const lookupTimeout = 10 * time.Second
 
 // DoHResolver looks up names over DNS-over-HTTPS, by the upstreams' fixed
 // addresses. piavpn uses it for its own calls to PIA while the tunnel is
-// down, when there is no other safe way to resolve names.
+// down, when there is no other safe way to resolve names. The queries go
+// through the DNS forwarder's DoH client (dns.DoH), with a new connection
+// for each: the firewall may close the way to an upstream between lookups.
 type DoHResolver struct {
 	Upstreams []config.Upstream
 	Dial      DialFunc
 	Roots     *x509.CertPool // nil means the system's roots
 }
 
-// LookupIPv4 returns the public IPv4 addresses of name, trying each
-// upstream in turn. Private, loopback and other special addresses are
-// dropped: they are added to the firewall's bootstrap set, which must never
-// open a way to the LAN.
+// LookupIPv4 returns the public IPv4 addresses of name, moving to the next
+// upstream when one fails or is slow. Private, loopback and other special
+// addresses are dropped: they are added to the firewall's bootstrap set,
+// which must never open a way to the LAN.
 func (r *DoHResolver) LookupIPv4(ctx context.Context, name string) ([]netip.Addr, error) {
 	q, err := buildQuery(name)
 	if err != nil {
 		return nil, err
 	}
-	var errs []error
-	for _, u := range r.Upstreams {
-		addrs, err := r.ask(ctx, u, q, name)
-		if err == nil {
-			return addrs, nil
-		}
-		errs = append(errs, fmt.Errorf("%s: %w", u.Addr, err))
-	}
-	if len(errs) == 0 {
-		return nil, errors.New("no DoH upstreams configured")
-	}
-	return nil, fmt.Errorf("resolving %s: %w", name, errors.Join(errs...))
-}
-
-// client makes one query's client. Like BootstrapHTTP's, its connection is
-// not kept: the firewall may close the way to the upstream between queries.
-func (r *DoHResolver) client(u config.Upstream) *http.Client {
-	addr := net.JoinHostPort(u.Addr.String(), "443")
-	return &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext:     func(ctx context.Context, network, _ string) (net.Conn, error) { return r.Dial(ctx, network, addr) },
-			TLSClientConfig: &tls.Config{RootCAs: r.Roots, ServerName: u.TLSName, MinVersion: tls.VersionTLS12},
-			// HTTP/2: some DoH servers (Quad9) answer HTTP/1.1 with 505.
-			ForceAttemptHTTP2: true,
-			DisableKeepAlives: true, // with HTTP/2 too: one request per connection
-			Proxy:             nil,
-		},
-	}
-}
-
-func (r *DoHResolver) ask(ctx context.Context, u config.Upstream, query []byte, name string) ([]netip.Addr, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.URL(), bytes.NewReader(query))
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	upstream := &dns.DoH{Upstreams: r.Upstreams, Dial: dns.DialFunc(r.Dial), Roots: r.Roots, NoKeepAlive: true}
+	answer, err := upstream.Exchange(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolving %s: %w", name, err)
 	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
-	resp, err := r.client(u).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	body, err := readLimited(resp, maxDNSMessage)
-	if err != nil {
-		return nil, err
-	}
-	return parseAnswer(body, name)
+	return parseAnswer(answer, name)
 }
 
 // hostnamePattern is a plain DNS host name; piavpn only looks up PIA's own.

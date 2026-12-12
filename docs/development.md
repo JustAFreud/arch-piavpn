@@ -84,7 +84,7 @@ Run `make help` for the full list. The most used ones:
 | `make build` / `make image` | the binary in `bin/`, or the container image |
 | `make test-image` | the test image: piavpn built with `-tags fakepia`, which trusts the fake PIA's keys, plus the fake PIA server. Never publish it (`scripts/check-release-image.sh` rejects it) |
 | `make e2e` | end-to-end tests against the fake PIA over a real WireGuard tunnel: connect, traffic, failover, a deleted `wg0`, a killed core, bad credentials |
-| `make e2e-qbittorrent` | end-to-end with the real qBittorrent image: it takes the forwarded port, binds to `wg0`, is reachable through the tunnel, follows a new port, and is back on it after the vpn container is recreated or restarted; then with basic auth on the control API, and with `QBT_PUSH` |
+| `make e2e-qbittorrent` | end-to-end with the real qBittorrent image: it takes the forwarded port, binds to `wg0`, is reachable through the tunnel, follows a new port, and is back on it after the vpn container is recreated or restarted; then with basic auth on the control API |
 | `make hardening` | starts the stack (on the fake PIA) and checks the running containers' isolation (capabilities, read-only filesystem, no-new-privileges, seccomp, DNS, published ports) |
 | `make integration` | integration tests on the real kernel (firewall, routing, WireGuard), in privileged throwaway containers |
 | `make leak` | the leak matrix: puts the running gateway into each state and captures what leaves (needs tcpdump) |
@@ -129,13 +129,14 @@ start to steady state, read in this order:
    whenever it exits. It never exits on errors itself.
 3. `cmd/piavpn/daemon.go` (`runCore`): closes the network again and starts the watchdog
    (`killswitch.go`). Then it checks the setup (`check.go`: `internal/config` and
-   `internal/preflight`) until it passes, and opens the inbound ports. It also holds the health
-   check, `healthProblem`.
+   `internal/preflight`) until it passes, and opens the inbound ports.
 4. `cmd/piavpn/wiring.go`: builds the parts from the configuration and runs them together:
    - the supervisor;
    - the DNS forwarder;
-   - the control API (`internal/api`);
-   - the optional qBittorrent pusher (`internal/qbit`).
+   - the control API and the command socket (`internal/api`).
+
+   piavpn's own calls to PIA while the tunnel is down all use one dialler, built here, which
+   lets each address through the firewall just before dialling it (`allowing`).
 5. `internal/supervisor/supervisor.go`: the tunnel's state machine. Start at `Run`, then:
    - `connect`: `pickServer`, `register` (PIA's addKey), `bringUp` (`wg0` and the firewall),
      then `awaitHandshake`;
@@ -146,6 +147,9 @@ start to steady state, read in this order:
    template.
 7. `internal/portforward`: the port's lease (getSignature, then bindPort every 15 minutes).
 8. `internal/dns`: the forwarder that answers on 127.0.0.1:53, and its upstreams.
+
+The other commands each have a file: `health.go` (Docker's health check), `status.go`,
+`check.go`, and `control.go` (`reconnect`, `stop`, `start`, `regions`).
 
 Packages talk through small interfaces declared where they are used (`supervisor.Firewall`,
 `supervisor.Tunnel`, `supervisor.PIA`). The tests swap in fakes there, and nothing

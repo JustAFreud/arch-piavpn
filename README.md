@@ -72,7 +72,6 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
 | `DNS_UPSTREAMS` | *(none)* | With `custom` only. DoH: `https://IP/path#tls-name`, e.g. `https://9.9.9.9/dns-query#dns.quad9.net`. Plain: IP addresses. At most 4. |
 | `CONTROL_API_USERNAME` | *(off)* | Turns on basic auth for the local control API (see below). Letters and digits. |
-| `QBT_PUSH` | `false` | Also set the port in qBittorrent 5.2+ directly, with an API key (see below). Needs `PORT_FORWARDING=true`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `text` | `text` or `json`. |
 
@@ -81,7 +80,6 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `/run/secrets/pia_username` | `PIA_USERNAME_FILE` | always |
 | `/run/secrets/pia_password` | `PIA_PASSWORD_FILE` | always |
 | `/run/secrets/control_api_password` | `CONTROL_API_PASSWORD_FILE` | with `CONTROL_API_USERNAME`; 12-128 letters and digits. `make secrets` copies it from `.env` |
-| `/run/secrets/qbt_api_key` | `QBT_API_KEY_FILE` | with `QBT_PUSH=true`. `make qbt-api-key` saves it |
 
 Secret files hold one line, and must be owned by root with mode `0400` on the host.
 `make secrets` sets this up, in `./secrets`, or in `SECRETS_DIR` if `.env` sets it. The ports 53 and 8000 are used inside the container and cannot be
@@ -97,7 +95,7 @@ These settings in `.env` are for Compose and the qBittorrent container:
 | `TZ` | `Etc/UTC` | qBittorrent's time zone. |
 | `QBT_CONFIG_DIR` | `./qbittorrent` | Host folder for qBittorrent's settings and torrents (`/config` in its container). |
 | `DOWNLOADS_DIR` | `./downloads` | Host folder for downloads (`/data` in its container). |
-| `GLUETUN_INCOMING_PORT` | `yes` | qBittorrent's image takes the forwarded port from piavpn. Set `no` with `PORT_FORWARDING=false` or `QBT_PUSH=true`. |
+| `GLUETUN_INCOMING_PORT` | `yes` | qBittorrent's image takes the forwarded port from piavpn. Set `no` with `PORT_FORWARDING=false`. |
 | `WEBUI_BIND` | `0.0.0.0` | Host address the WebUI is published on. Your LAN address keeps it off other interfaces. |
 | `VPN_SUBNET` | `172.29.0.0/24` | The two containers' Docker network. Must not overlap PIA's 10.0.0.0/8, your LAN or other Docker networks. |
 | `SECRETS_DIR` | `./secrets` | Where the secret files are. |
@@ -113,15 +111,6 @@ the image restarts the VPN every few minutes looking for one. With `no`, the ima
 qBittorrent without touching its settings and ignores `QBITTORRENT_WEBUI_PASSWORD`: on a new
 install, log in with the temporary password in `docker compose logs qbittorrent` and set your
 own under Options, WebUI.
-
-**Setting the port directly (optional).** For a qBittorrent image that does not read the
-control API, piavpn can set the port itself through qBittorrent's WebUI API (qBittorrent 5.2 or
-later), with an API key: create one in the WebUI (Options, WebUI, API key), add
-`COMPOSE_FILE=compose.yaml:compose.qbt-push.yaml` to `.env`, run `make qbt-api-key` and paste
-the key, then `docker compose up -d --force-recreate`. piavpn sets the listening port, turns
-UPnP and random ports off and binds qBittorrent to the tunnel. It checks every minute, and
-logs "qBittorrent: listening on the forwarded port" when it changes something. The WebUI must
-use HTTP (the request never leaves the container's loopback).
 
 **Other containers in the vpn container's network.** A container whose traffic should leave only
 through the tunnel can join the vpn container's network, as qBittorrent does. Docker does not
@@ -313,8 +302,15 @@ docker compose up -d              # recreates what changed, qBittorrent with the
   `docker compose up -d --force-recreate vpn`, or Watchtower, which updates one container at a
   time. Both services carry the label that tells Watchtower to skip them. If it happens, see
   `docs/troubleshooting.md` ("qBittorrent has no network").
+
 If Compose stops with "required variable QBITTORRENT_WEBUI_PASSWORD is missing a value", the
 `.env` is older than that setting: add the password you log in to the WebUI with.
+
+If you used `QBT_PUSH` (piavpn setting the port itself with qBittorrent's API key): it is gone,
+because qBittorrent's image sets the port. Take `compose.qbt-push.yaml` out of `COMPOSE_FILE`
+in `.env` (Compose stops otherwise: the file no longer exists), set `GLUETUN_INCOMING_PORT=yes`
+if you had set it to `no`, delete `secrets/qbt_api_key`, and delete the API key in qBittorrent's
+WebUI (Options, WebUI). piavpn logs a warning while `QBT_PUSH` is still set.
 
 **Rolling back:** set `VPN_IMAGE` in `.env` to the earlier date tag (or `name@sha256:...`),
 then `docker compose up -d`. An older piavpn ignores a state file it does not understand and

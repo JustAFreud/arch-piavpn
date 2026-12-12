@@ -171,22 +171,25 @@ func (f fakeResolver) LookupIPv4(_ context.Context, name string) ([]netip.Addr, 
 	return nil, errors.New("no such name")
 }
 
-// The bootstrap client resolves through the resolver, asks the firewall to
-// allow the addresses first, then connects; TLS is checked against the name.
+// The bootstrap client resolves through the resolver, dials each address
+// with the dialler it was given (which allows it through the firewall) until
+// one connects, and checks TLS against the name.
 func TestBootstrapHTTP(t *testing.T) {
 	p := fakepia.New(t)
 	res := fakeResolver{"example.com": {netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2")}}
-	var allowed []netip.Addr
 	var dialled []string
+	refuse := error(nil)
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialled = append(dialled, addr)
+		if refuse != nil {
+			return nil, refuse
+		}
 		if strings.HasPrefix(addr, "203.0.113.1:") {
 			return nil, errors.New("timeout")
 		}
 		return p.Dial(ctx, network, addr)
 	}
-	allowErr := error(nil)
-	hc := BootstrapHTTP(res, dial, nil, func(ips []netip.Addr) error { allowed = append(allowed, ips...); return allowErr })
+	hc := BootstrapHTTP(res, dial, nil)
 	roots := x509.NewCertPool()
 	roots.AddCert(p.Web.Certificate())
 	hc.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
@@ -195,24 +198,23 @@ func TestBootstrapHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list.Regions[0].ID != fakepia.Region || len(allowed) != 2 || len(dialled) != 2 {
-		t.Errorf("allowed %v, dialled %v", allowed, dialled)
+	if list.Regions[0].ID != fakepia.Region || len(dialled) != 2 {
+		t.Errorf("dialled %v, want both addresses in turn", dialled)
 	}
 
-	// The next request makes a new connection, allowed again: a kept one
-	// may have been cut by the firewall since.
-	allowed, dialled = nil, nil
+	// The next request makes a new connection, dialled (and so allowed)
+	// again: a kept one may have been cut by the firewall since.
+	dialled = nil
 	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err != nil {
 		t.Fatal(err)
 	}
-	if len(allowed) != 2 || len(dialled) != 2 {
-		t.Errorf("second request: allowed %v, dialled %v; want a new, allowed connection", allowed, dialled)
+	if len(dialled) != 2 {
+		t.Errorf("second request: dialled %v; want a new connection", dialled)
 	}
 
-	dialled = nil
-	allowErr = errors.New("nft failed")
-	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err == nil || len(dialled) != 0 {
-		t.Errorf("firewall refused: err = %v, dialled %v (want an error and no connection)", err, dialled)
+	refuse = errors.New("allowing 203.0.113.1 through the firewall: nft failed")
+	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err == nil || !strings.Contains(err.Error(), "nft failed") {
+		t.Errorf("the dialler refused: err = %v, want its error", err)
 	}
 	if _, _, err := FetchServerList(context.Background(), hc, "https://unknown.example/x", p.ListKey); err == nil {
 		t.Error("unresolvable name: no error")

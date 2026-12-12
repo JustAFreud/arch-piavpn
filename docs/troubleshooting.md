@@ -28,13 +28,18 @@ and last error.
 - The file works, but other host users can read your credentials. Run `chmod 0400` on it.
 
 ### "credentials must not be set in the environment"
-- `PIA_USERNAME`, `PIA_PASSWORD`, `CONTROL_API_PASSWORD` or `QBT_API_KEY` was set as an environment
+- `PIA_USERNAME`, `PIA_PASSWORD` or `CONTROL_API_PASSWORD` was set as an environment
   variable. Anyone who can run `docker inspect` could read it. Remove the variable and put the value
   in the secret file instead.
 
 ### "unknown setting … is ignored" warning
 - A variable with one of piavpn's prefixes is not a known setting, usually a typo
   (`PIA_REGION` for `PIA_REGIONS`). Compare it with the configuration table in the README.
+
+### "QBT_PUSH is no longer used" warning
+- piavpn no longer sets qBittorrent's port itself; qBittorrent's image does, from the control
+  API. Follow the README's "Upgrading and rolling back": remove `QBT_PUSH` and
+  `compose.qbt-push.yaml`, and set `GLUETUN_INCOMING_PORT=yes` if it was `no`.
 
 ## Container setup
 
@@ -329,18 +334,6 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - qBittorrent's image gives up after about 10 minutes without a port and starts unconfigured.
   The vpn container's health check waits for the port, so this happens only if port forwarding
   keeps failing; restart qBittorrent once the port is there.
-
-### "qBittorrent: cannot set its listening port; retrying" (`QBT_PUSH`)
-- **"refused the API key":** the key in the secret file is not qBittorrent's current one (it was
-  rotated or deleted, or copied with a mistake). Create one in the WebUI (Options, WebUI, API
-  key), `make qbt-api-key`, then `docker compose up -d --force-recreate`.
-- **"does not answer":** qBittorrent is not running, or its WebUI is not on `WEBUI_PORT` over
-  HTTP. `WEBUI_PORT` must match qBittorrent's own WebUI port, and HTTPS in qBittorrent's WebUI
-  settings must be off.
-- **"did not take the settings":** qBittorrent accepted the request but kept other values; a
-  qBittorrent older than 5.2, or one that cannot use `wg0`. Check its log.
-- **"QBT_PUSH: … needs PORT_FORWARDING=true"** at startup: there is no port to push without
-  port forwarding; turn one of them off.
 
 ### The tunnel is `STOPPED` and nobody ran `piavpn stop`
 - **Confirm:** the vpn log says who asked: "control API: stop requested" (qBittorrent's image,

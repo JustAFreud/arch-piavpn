@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -59,7 +60,6 @@ func TestLoadDefaults(t *testing.T) {
 		{"DoH mode", cfg.DNS.Mode == DNSModeDoH},
 		{"Quad9 provider", cfg.DNS.Provider == "quad9" && len(cfg.DNS.Upstreams) == 2},
 		{"API auth off", cfg.ControlAPI.Username == ""},
-		{"push off", !cfg.QBit.Push},
 		{"log info/text", cfg.Log.Level == slog.LevelInfo && cfg.Log.Format == "text"},
 		{"no warnings", len(warnings) == 0},
 	}
@@ -73,7 +73,6 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadValidSettings(t *testing.T) {
 	files := validFiles()
 	files["run/secrets/control_api_password"] = secretFile("abcDEF123456")
-	files["run/secrets/qbt_api_key"] = secretFile("qbt_abc12345")
 	env := map[string]string{
 		"PIA_REGIONS":          " DE-Frankfurt, nl_amsterdam ,",
 		"PORT_FORWARDING":      " On ",
@@ -84,7 +83,6 @@ func TestLoadValidSettings(t *testing.T) {
 		"DNS_PROVIDER":         "custom",
 		"DNS_UPSTREAMS":        "https://9.9.9.9/dns-query#dns.quad9.net",
 		"CONTROL_API_USERNAME": "qbt",
-		"QBT_PUSH":             "true",
 		"LOG_LEVEL":            "DEBUG",
 		"LOG_FORMAT":           "json",
 	}
@@ -110,8 +108,8 @@ func TestLoadValidSettings(t *testing.T) {
 	if u := cfg.DNS.Upstreams[0]; u.URL() != "https://9.9.9.9/dns-query" || u.TLSName != "dns.quad9.net" {
 		t.Errorf("upstream = %+v", u)
 	}
-	if cfg.ControlAPI.Password.Value() != "abcDEF123456" || cfg.QBit.APIKey.Value() != "qbt_abc12345" {
-		t.Error("optional secrets not read")
+	if cfg.ControlAPI.Password.Value() != "abcDEF123456" {
+		t.Error("the optional secret was not read")
 	}
 }
 
@@ -153,11 +151,7 @@ func TestLoadErrors(t *testing.T) {
 		{"api user symbols", map[string]string{"CONTROL_API_USERNAME": "a b"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abcDEF123456")}, "CONTROL_API_USERNAME", "letters and digits"},
 		{"api password short", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("short")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
 		{"api password symbols", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abc$DEF123456")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
-		{"push without key", map[string]string{"QBT_PUSH": "yes"}, nil, "QBT_API_KEY_FILE", "not found"},
 		{"bool", map[string]string{"PORT_FORWARDING": "nope"}, nil, "PORT_FORWARDING", "true or false"},
-		{"push without port forwarding", map[string]string{"QBT_PUSH": "yes", "PORT_FORWARDING": "no"}, map[string]*fstest.MapFile{"run/secrets/qbt_api_key": secretFile("qbt_abc12345")}, "QBT_PUSH", "PORT_FORWARDING=true"},
-		{"push key without prefix", map[string]string{"QBT_PUSH": "yes"}, map[string]*fstest.MapFile{"run/secrets/qbt_api_key": secretFile("abc12345abc12345")}, "QBT_API_KEY_FILE", "start with qbt_"},
-		{"push key with quotes", map[string]string{"QBT_PUSH": "yes"}, map[string]*fstest.MapFile{"run/secrets/qbt_api_key": secretFile(`"qbt_abc12345"`)}, "QBT_API_KEY_FILE", "start with qbt_"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -229,6 +223,25 @@ func TestLoadWarnings(t *testing.T) {
 	}
 	if strings.Contains(all, "HOME") {
 		t.Errorf("warned about an unrelated variable: %q", all)
+	}
+}
+
+// A setting from an earlier version says what replaced it, and does not stop
+// the gateway: QBT_PUSH, whose job qBittorrent's image does itself.
+func TestLoadWarnsAboutRemovedSettings(t *testing.T) {
+	env := map[string]string{"PIA_REGIONS": "uk", "QBT_PUSH": "true", "QBT_API_KEY_FILE": "/run/secrets/qbt_api_key"}
+	_, warnings, err := Load(testSource(env, validFiles()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("warnings = %q, want one for each removed setting", warnings)
+	}
+	slices.Sort(warnings) // the environment's order
+	for i, key := range []string{"QBT_API_KEY_FILE", "QBT_PUSH"} {
+		if w := warnings[i]; !strings.HasPrefix(w, key+" is no longer used") || !strings.Contains(w, "GLUETUN_INCOMING_PORT=yes") {
+			t.Errorf("warning %q", w)
+		}
 	}
 }
 

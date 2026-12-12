@@ -11,8 +11,8 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 )
 
-// A DoH server is allowed through the firewall before it is dialled, and
-// not dialled when that fails.
+// An address is allowed through the firewall before it is dialled, and not
+// dialled when that fails; a name is never dialled.
 func TestAllowingDial(t *testing.T) {
 	var events []string
 	dial := func(_ context.Context, _, addr string) (net.Conn, error) {
@@ -20,8 +20,8 @@ func TestAllowingDial(t *testing.T) {
 		return nil, errors.New("test dialer")
 	}
 	allowErr := error(nil)
-	allow := func(ips []netip.Addr) error {
-		events = append(events, "allow "+ips[0].String())
+	allow := func(ip netip.Addr) error {
+		events = append(events, "allow "+ip.String())
 		return allowErr
 	}
 	d := allowing(dial, allow)
