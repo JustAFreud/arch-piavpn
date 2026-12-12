@@ -34,7 +34,7 @@ RUN for wait in 30 90 0; do \
 WORKDIR /src
 # GOTOOLCHAIN=local: never download a different Go; fail if Arch's is too old.
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
-COPY go.mod go.sum* ./
+COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal

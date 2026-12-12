@@ -265,5 +265,4 @@ It runs `test/canary/run.sh` on the published image. Locally, with secret files 
 
 A change that adds a risk, or a protection, updates the table in `docs/security.md` and links
 the tests that prove the protection. `make threat-check` (part of `make check` and CI) fails if a
-threat has no test, or if a linked test was renamed or removed. A protection delivered by a later
-milestone is linked as `planned:M<n>` and replaced by real tests when that milestone lands.
+threat has no test, or if a linked test was renamed or removed.

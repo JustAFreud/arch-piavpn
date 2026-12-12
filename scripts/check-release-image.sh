@@ -10,8 +10,9 @@ set -euo pipefail
 IMAGE="$1"
 work="$(mktemp -d)"
 container=""
+# -v: the image declares VOLUME /state, which would otherwise outlive the container.
 cleanup() {
-  [[ -n "$container" ]] && docker rm -f "$container" >/dev/null 2>&1
+  [[ -n "$container" ]] && docker rm -f -v "$container" >/dev/null 2>&1
   rm -rf "$work"
 }
 trap cleanup EXIT

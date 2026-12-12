@@ -42,7 +42,6 @@ import (
 const (
 	Region   = "uk"
 	ServerIP = "203.0.113.10"
-	ServerCN = "fake-uk-1"
 	// RegionDNS is the region's public name; *.pvt.site has a public-CA certificate.
 	RegionDNS = "uk.pvt.site"
 )
