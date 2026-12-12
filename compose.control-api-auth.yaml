@@ -1,0 +1,35 @@
+# Optional: basic auth on piavpn's control API (127.0.0.1:8000).
+#
+# Turn it on with three lines in .env, keep .env at mode 0600 (it now holds a
+# password), run "make secrets", which copies the password into the secret
+# file piavpn reads, then "docker compose up -d --force-recreate". Both again
+# after changing the password: piavpn reads it when it starts.
+#
+#   COMPOSE_FILE=compose.yaml:compose.control-api-auth.yaml
+#   CONTROL_API_USERNAME=qbit
+#   CONTROL_API_PASSWORD=12 to 128 letters and digits
+#
+# What it protects: the API can stop and restart the tunnel, never open the
+# network. Only processes in the vpn container's network namespace reach it:
+# piavpn, qBittorrent, and any other container you give
+# "network_mode: service:vpn". Auth keeps those others out. It cannot keep out
+# qBittorrent, which must know the password.
+#
+# The vpn container gets the password as a Compose secret file. (Compose can
+# make a secret from .env directly, but not for a read-only container.)
+# qBittorrent's image takes it only as an environment variable, so there it
+# shows in "docker inspect" and in its process list.
+services:
+  vpn:
+    environment:
+      CONTROL_API_USERNAME: ${CONTROL_API_USERNAME:?set CONTROL_API_USERNAME in .env}
+    secrets: [control_api_password]
+
+  qbittorrent:
+    environment:
+      GLUETUN_CONTROL_SERVER_USERNAME: ${CONTROL_API_USERNAME:?set CONTROL_API_USERNAME in .env}
+      GLUETUN_CONTROL_SERVER_PASSWORD: ${CONTROL_API_PASSWORD:?set CONTROL_API_PASSWORD in .env}
+
+secrets:
+  control_api_password:
+    file: ${SECRETS_DIR:-./secrets}/control_api_password

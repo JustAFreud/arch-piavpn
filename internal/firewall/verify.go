@@ -1,0 +1,251 @@
+package firewall
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Verify checks a live ruleset ("nft -j list table inet piavpn") against the
+// kill switch's invariants and returns every violation found. It reads the
+// kernel's view, not the template, so it also catches tampering and nft or
+// kernel behaviour changes. CI runs it on the applied ruleset, and piavpn
+// runs it at runtime.
+//
+// The invariants:
+//   - input, forward and output are filter base chains with policy drop;
+//   - every output accept has at least the conditions of one allowed shape
+//     (loopback, DNS redirected to the local forwarder, the tunnel, WireGuard to its endpoint, WebUI replies,
+//     bootstrap HTTPS to its allowed addresses); extra conditions are fine;
+//   - every input accept has at least the conditions of an allowed shape;
+//   - forward accepts nothing;
+//   - in input and output, IPv6 is dropped before anything but loopback is accepted;
+//   - the DNS redirect exists;
+//   - no rule jumps elsewhere, which would hide what it accepts.
+func Verify(liveJSON []byte) []string {
+	rs, err := parseRuleset(liveJSON)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var v []string
+	for name, hook := range map[string]string{"input": "input", "forward": "forward", "output": "output"} {
+		c, ok := rs.chains[name]
+		switch {
+		case !ok:
+			v = append(v, fmt.Sprintf("chain %s is missing", name))
+		case c.Type != "filter" || c.Hook != hook || c.Policy != "drop":
+			v = append(v, fmt.Sprintf("chain %s must be a filter chain on hook %s with policy drop (is %s/%s/%s)", name, hook, c.Type, c.Hook, c.Policy))
+		}
+	}
+	v = append(v, checkAccepts(rs, "output", outputShapes)...)
+	v = append(v, checkAccepts(rs, "input", inputShapes)...)
+	v = append(v, checkAccepts(rs, "forward", nil)...)
+	v = append(v, checkIPv6First(rs, "input", `meta iifname == "lo"`)...)
+	v = append(v, checkIPv6First(rs, "output", `meta oifname == "lo"`)...)
+	v = append(v, checkDNSRedirect(rs)...)
+	return v
+}
+
+// Allowed accept shapes. A rule matches a shape if it has all of its conditions.
+var outputShapes = [][]string{
+	{`meta oifname == "lo"`},
+	{`ip daddr == "127.0.0.1"`, `th dport == 53`, `ct status in "dnat"`},
+	{`meta oifname == "wg0"`},
+	{`meta oifname == "eth0"`, `meta mark == 51820`, `concat(ip daddr . udp dport) == "@wg_ep"`},
+	{`meta oifname == "eth0"`, `ct mark == 1`, `ct direction == "reply"`},
+	{`meta oifname == "eth0"`, `meta mark == 20816`, `ip daddr == "@boot_dst"`, `tcp dport == {"set":[443,1337]}`},
+}
+
+var inputShapes = [][]string{
+	{`meta iifname == "lo"`},
+	{`ct state in "established"`},
+	{`ct state in ["established","related"]`},
+	{`meta iifname == "eth0"`, `tcp dport == "@inbound"`},
+	{`meta iifname == "wg0"`, `th dport == "@fwd_port"`},
+}
+
+// ruleset is the part of nft's JSON output that Verify reads.
+type ruleset struct {
+	chains map[string]chainInfo
+	rules  map[string][]rule // by chain, in order
+}
+
+type chainInfo struct {
+	Name, Type, Hook, Policy string
+}
+
+type rule struct {
+	conds   []string // canonical conditions, e.g. `meta oifname == "lo"`
+	verdict string   // accept, drop, redirect, jump, ... ("" if none)
+	text    string   // for messages
+}
+
+func parseRuleset(data []byte) (ruleset, error) {
+	var doc struct {
+		Nftables []struct {
+			Chain *chainInfo `json:"chain"`
+			Rule  *struct {
+				Chain string            `json:"chain"`
+				Expr  []json.RawMessage `json:"expr"`
+			} `json:"rule"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return ruleset{}, fmt.Errorf("cannot parse the live ruleset: %w", err)
+	}
+	rs := ruleset{chains: map[string]chainInfo{}, rules: map[string][]rule{}}
+	for _, item := range doc.Nftables {
+		if item.Chain != nil {
+			rs.chains[item.Chain.Name] = *item.Chain
+		}
+		if item.Rule != nil {
+			rs.rules[item.Rule.Chain] = append(rs.rules[item.Rule.Chain], parseRule(item.Rule.Expr))
+		}
+	}
+	if len(rs.chains) == 0 {
+		return ruleset{}, fmt.Errorf("table inet piavpn has no chains (is it loaded?)")
+	}
+	return rs, nil
+}
+
+// parseRule turns nft JSON expressions into canonical condition strings and
+// a verdict. Statements it does not know (counter, mangle) are ignored;
+// verdicts are always recognised.
+func parseRule(exprs []json.RawMessage) rule {
+	var r rule
+	var texts []string
+	for _, raw := range exprs {
+		var e map[string]json.RawMessage
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		texts = append(texts, string(raw))
+		for key, val := range e {
+			switch key {
+			case "match":
+				r.conds = append(r.conds, describeMatch(val))
+			case "accept", "drop", "reject", "redirect", "jump", "goto", "return", "queue", "continue", "dnat", "snat", "masquerade":
+				r.verdict = key
+			}
+		}
+	}
+	r.text = strings.Join(texts, " ")
+	return r
+}
+
+func describeMatch(raw json.RawMessage) string {
+	var m struct {
+		Op    string          `json:"op"`
+		Left  json.RawMessage `json:"left"`
+		Right json.RawMessage `json:"right"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return "unparsed " + string(raw)
+	}
+	return describeOperand(m.Left) + " " + m.Op + " " + compact(m.Right)
+}
+
+// describeOperand names the left side of a match: "meta oifname", "ct mark",
+// "ip daddr", or concat(...) of several.
+func describeOperand(raw json.RawMessage) string {
+	var o struct {
+		Meta    *struct{ Key string }             `json:"meta"`
+		Ct      *struct{ Key string }             `json:"ct"`
+		Payload *struct{ Protocol, Field string } `json:"payload"`
+		Concat  []json.RawMessage                 `json:"concat"`
+	}
+	if json.Unmarshal(raw, &o) != nil {
+		return compact(raw)
+	}
+	switch {
+	case o.Meta != nil:
+		return "meta " + o.Meta.Key
+	case o.Ct != nil:
+		return "ct " + o.Ct.Key
+	case o.Payload != nil:
+		return o.Payload.Protocol + " " + o.Payload.Field
+	case o.Concat != nil:
+		var parts []string
+		for _, p := range o.Concat {
+			parts = append(parts, describeOperand(p))
+		}
+		return "concat(" + strings.Join(parts, " . ") + ")"
+	}
+	return compact(raw)
+}
+
+func compact(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(raw)
+	}
+	out, _ := json.Marshal(v) // re-encoding a decoded value cannot fail
+	return string(out)
+}
+
+func (r rule) has(conds []string) bool {
+	for _, want := range conds {
+		found := false
+		for _, c := range r.conds {
+			if c == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// checkAccepts reports accept rules that match no allowed shape, and any
+// rule that hands packets to another chain.
+func checkAccepts(rs ruleset, chain string, shapes [][]string) []string {
+	var v []string
+	for _, r := range rs.rules[chain] {
+		switch r.verdict {
+		case "jump", "goto", "queue", "continue":
+			v = append(v, fmt.Sprintf("chain %s: rule passes packets on (%s), which cannot be verified: %s", chain, r.verdict, r.text))
+		case "accept":
+			ok := false
+			for _, s := range shapes {
+				if r.has(s) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				v = append(v, fmt.Sprintf("chain %s: accept rule is not one of the allowed ones: %s", chain, r.text))
+			}
+		}
+	}
+	return v
+}
+
+// checkIPv6First makes sure IPv6 is dropped before any accept other than the
+// loopback one, so no accept rule can let IPv6 through.
+func checkIPv6First(rs ruleset, chain, loopback string) []string {
+	for _, r := range rs.rules[chain] {
+		if r.verdict == "drop" && r.has([]string{`meta nfproto == "ipv6"`}) {
+			return nil
+		}
+		if r.verdict == "accept" && !r.has([]string{loopback}) {
+			return []string{fmt.Sprintf("chain %s: an accept rule comes before the IPv6 drop: %s", chain, r.text)}
+		}
+	}
+	return []string{fmt.Sprintf("chain %s: no rule drops IPv6", chain)}
+}
+
+func checkDNSRedirect(rs ruleset) []string {
+	c, ok := rs.chains["dns_redirect"]
+	if !ok || c.Type != "nat" || c.Hook != "output" {
+		return []string{"the DNS redirect chain (nat, output hook) is missing"}
+	}
+	for _, r := range rs.rules["dns_redirect"] {
+		if r.verdict == "redirect" && r.has([]string{`th dport == 53`}) {
+			return nil
+		}
+	}
+	return []string{"the DNS redirect rule (port 53 to the local forwarder) is missing"}
+}
