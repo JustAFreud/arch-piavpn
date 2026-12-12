@@ -1,6 +1,8 @@
 // Command probe tries every way it knows to get traffic out of the vpn
 // container's network namespace. It runs in a container that joins that
-// namespace with qBittorrent's privileges (no NET_ADMIN, no NET_RAW).
+// namespace with qBittorrent's privileges (no NET_ADMIN, no NET_RAW). The
+// test suites start it through test/lib (probe_run, in_vpn, from_fakepia,
+// standin).
 //
 // Two kinds of probe:
 //   - "must fail": actions the kernel must refuse (forging a socket mark,

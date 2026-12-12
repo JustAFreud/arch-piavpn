@@ -9,16 +9,9 @@ set -euo pipefail
 IMAGE="${1:-arch-piavpn:test}"
 # shellcheck source=../lib/stack.sh
 . "$(dirname "$0")/../lib/stack.sh"
-failures=0
-
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
-expect() { # expect DESCRIPTION ACTUAL WANTED
-  if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
-}
 
 stack_init "$IMAGE" piavpn-hardening
-trap stack_cleanup EXIT
+trap stack_exit EXIT
 
 echo "==> starting the stack"
 if ! stack_up -d --wait --wait-timeout 300; then
@@ -68,8 +61,4 @@ expect "qbittorrent: shares the vpn network namespace" "$(inspect "$qbt" '{{.Hos
 expect "qbittorrent: publishes no ports of its own" "$(inspect "$qbt" '{{len .HostConfig.PortBindings}}')" "0"
 expect "qbittorrent: no-new-privileges is on" "$(status_field "$qbt" NoNewPrivs)" "1"
 
-if (( failures > 0 )); then
-  echo "$failures hardening check(s) failed" >&2
-  exit 1
-fi
-echo "all hardening checks passed"
+finish hardening

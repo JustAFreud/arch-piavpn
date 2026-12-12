@@ -16,20 +16,9 @@ set -euo pipefail
 IMAGE="${1:-arch-piavpn:test-fakepia}"
 # shellcheck source=../lib/stack.sh
 . "$(dirname "$0")/../lib/stack.sh"
-failures=0
+trap stack_exit EXIT
+probe_build
 
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
-expect() { # expect DESCRIPTION ACTUAL WANTED
-  if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
-}
-
-PROBE_DIR="$(mktemp -d)"
-cleanup() { stack_cleanup; rm -rf "$PROBE_DIR"; }
-trap cleanup EXIT
-CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" "$STACK_ROOT/test/leak/probe"
-
-vpn() { compose ps -q vpn; }
 qbt() { compose ps -q qbittorrent; }
 
 # up: start the stack (after stack_init), until both containers are up.
@@ -63,22 +52,11 @@ webui_login() {
 # wait_listen_port PORT: wait until qBittorrent's listening port is PORT. The
 # image checks the control API every 20 s.
 wait_listen_port() {
-  local deadline=$((SECONDS + 180))
-  until [[ "$(pref listen_port)" == "$1" ]]; do
-    if (( SECONDS >= deadline )); then
-      echo "qBittorrent's listen_port is '$(pref listen_port)', not $1" >&2
-      return 1
-    fi
-    sleep 2
-  done
+  wait_for 180 listen_port_is "$1" && return
+  echo "qBittorrent's listen_port is '$(pref listen_port)', not $1" >&2
+  return 1
 }
-
-# dial_from_fakepia ADDRESS: open a TCP connection from the fake PIA's side,
-# as a peer on the internet reaches us through PIA.
-dial_from_fakepia() {
-  docker run --rm --network "container:$(compose ps -q fakepia)" -v "$PROBE_DIR:/probe:ro" \
-    --entrypoint /probe/probe "$IMAGE" dial "$1" >/dev/null 2>&1
-}
+listen_port_is() { [[ "$(pref listen_port)" == "$1" ]]; }
 
 # check_port NAME: qBittorrent listens on the forwarded port, on wg0 only,
 # and peers reach it through the tunnel.
@@ -99,7 +77,8 @@ check_port() {
   # Its sockets for the port are bound to wg0 and the tunnel's address only.
   listeners="$(docker exec "$(vpn)" ss -Hltn "sport = :$forwarded" | awk '{print $4}' | sort -u | tr '\n' ' ')"
   expect "$1: it listens on wg0 only" "$listeners" "$tunnel_ip%wg0:$forwarded "
-  if dial_from_fakepia "$tunnel_ip:$forwarded"; then
+  # A TCP connection from the fake PIA's side, as a peer on the internet.
+  if from_fakepia dial "$tunnel_ip:$forwarded" >/dev/null; then
     pass "$1: a peer reaches qBittorrent through the tunnel"
   else
     fail "$1: a peer cannot reach qBittorrent through the tunnel"
@@ -117,7 +96,7 @@ tunnel_ip="$(vpn_status "tunnel ip")"
 docker exec "$(vpn)" piavpn reconnect >/dev/null
 if wait_new_tunnel "$tunnel_ip" 120 && wait_port "$old" 90 >/dev/null; then
   check_port "new port"
-  if grep -q "control API: stop requested" <<<"$(compose logs vpn 2>&1)"; then
+  if log_has vpn "control API: stop requested"; then
     fail "qBittorrent's image restarted the VPN, so it did not see a usable port in time"
   else
     pass "qBittorrent's image never restarted the VPN"
@@ -251,12 +230,8 @@ stack_init "$IMAGE" piavpn-qbt CONTROL_API_USERNAME=qbit "CONTROL_API_PASSWORD=$
 SECRETS_DIR="$STACK_WORK/secrets" ENV_FILE="$STACK_WORK/.env" "$STACK_ROOT/scripts/make-secrets.sh" </dev/null >/dev/null
 up
 check_port "auth"
-api_get() {
-  docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" get "$1" 2>/dev/null | tr -d '\n' || true
-}
-expect "auth: no answer without the password" "$(api_get http://127.0.0.1:8000/v1/portforward)" "Unauthorized"
-expect "auth: the port with it" "$(api_get "http://qbit:$password@127.0.0.1:8000/v1/portforward")" "{\"port\":$(port)}"
+expect "auth: no answer without the password" "$(in_vpn get http://127.0.0.1:8000/v1/portforward)" "Unauthorized"
+expect "auth: the port with it" "$(in_vpn get "http://qbit:$password@127.0.0.1:8000/v1/portforward")" "{\"port\":$(port)}"
 logs="$(compose logs vpn 2>&1)"
 if grep -q "refused requests with wrong or missing credentials" <<<"$logs"; then
   pass "auth: the refusal is logged"
@@ -277,8 +252,4 @@ fi
 expect "auth: its secret file is root's, mode 0400" "$(docker exec "$(vpn)" stat -c '%U %a' /run/secrets/control_api_password)" "root 400"
 stack_cleanup
 
-if (( failures > 0 )); then
-  echo "$failures qBittorrent check(s) failed" >&2
-  exit 1
-fi
-echo "qBittorrent tests passed"
+finish qBittorrent

@@ -119,6 +119,14 @@ Run `make help` for the full list. The most used ones:
 
 The same fake runs in-process in unit tests (`fakepia.New(t)`), with more failure switches.
 
+The suites share their helpers, listed at the top of each file in `test/lib`:
+- `check.sh`: `pass`, `fail`, `expect`, `wait_for SECONDS COMMAND...`, and `finish`, which
+  prints the summary and sets the exit status.
+- `stack.sh`: the stack, what `piavpn status` and the logs say, and the probe (`test/probe`)
+  run from qBittorrent's place (`in_vpn`), from the internet's (`from_fakepia`), or as a
+  stand-in for qBittorrent's listeners (`standin`).
+- `capture.sh`: packet capture on the host, for the leak matrix and the soak test.
+
 ## A tour of the code
 
 Every package is listed in `docs/architecture.md` (Code layout). To follow the gateway from

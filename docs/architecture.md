@@ -371,7 +371,8 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `internal/dns` | the DNS forwarder on 127.0.0.1:53 and its health canary |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
 | `test/hardening` | checks the running stack's isolation |
-| `test/leak` | the leak matrix and its probe |
+| `test/leak` | the leak matrix |
+| `test/probe` | acts from qBittorrent's place in the namespace: every way out the leak matrix tries, and the requests and listeners the other suites need |
 | `test/fakepia` | a fake PIA, in-process for unit tests and as a container with a real WireGuard server |
 | `test/e2e` | end-to-end tests of the whole gateway against the fake PIA |
-| `test/lib` | the test stack: `compose.yaml` plus the fake PIA (`fakepia.yaml`) |
+| `test/lib` | what the suites share: the test stack (`compose.yaml` plus the fake PIA, `fakepia.yaml`, in `stack.sh`), reporting (`check.sh`), and packet capture (`capture.sh`) |

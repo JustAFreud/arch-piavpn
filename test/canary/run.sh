@@ -20,6 +20,8 @@ REGIONS="${2:-ca_vancouver,ca_toronto,ca_montreal}"
 secrets="${CANARY_SECRETS_DIR:-}"
 [[ -n "$secrets" ]] || : "${PIA_CANARY_USERNAME:?not set}" "${PIA_CANARY_PASSWORD:?not set}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=../lib/check.sh
+. "$root/test/lib/check.sh"
 work="$(mktemp -d)"
 project=piavpn-canary
 
@@ -29,10 +31,6 @@ cleanup() {
   sudo rm -rf "$work"
 }
 trap cleanup EXIT
-
-failures=0
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
 
 mkdir -p "$work/qbittorrent" "$work/downloads"
 if [[ -z "$secrets" ]]; then
@@ -67,8 +65,8 @@ if compose run --rm --no-deps vpn piavpn check; then pass "piavpn check"; else f
 
 echo "==> connect"
 compose up -d vpn
-deadline=$((SECONDS + 180))
-until [[ "$(status state)" == CONNECTED && "$(status port)" =~ ^[0-9]+ ]] || (( SECONDS >= deadline )); do sleep 2; done
+connected_with_port() { [[ "$(status state)" == CONNECTED && "$(status port)" =~ ^[0-9]+ ]]; }
+wait_for 180 connected_with_port || true
 if [[ "$(status state)" == CONNECTED ]]; then
   pass "connected to $(status region) ($(status server))"
 else
@@ -82,9 +80,5 @@ if as_qbittorrent getent hosts www.privateinternetaccess.com >/dev/null; then pa
 code="$(as_qbittorrent curl -sS -m 15 -o /dev/null -w '%{http_code}' https://www.privateinternetaccess.com/ || true)"
 if [[ "$code" =~ ^[23][0-9][0-9]$ ]]; then pass "the Internet is reachable (HTTP $code)"; else fail "the Internet is not reachable (HTTP '$code')"; fi
 
-if (( failures )); then
-  compose logs --tail 80 vpn
-  echo "$failures canary check(s) failed" >&2
-  exit 1
-fi
-echo "canary passed"
+(( failures == 0 )) || compose logs --tail 80 vpn
+finish canary

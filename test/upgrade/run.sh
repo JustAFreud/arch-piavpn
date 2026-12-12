@@ -25,14 +25,9 @@ PREVIOUS=arch-piavpn:test-previous
 # shellcheck source=../lib/stack.sh
 . "$(dirname "$0")/../lib/stack.sh"
 
-failures=0
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
-expect() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1: '$2', want '$3'"; fi; }
-
 src="$(mktemp -d)"
 cleanup() {
-  stack_cleanup
+  stack_exit
   git -C "$STACK_ROOT" worktree remove --force "$src/release" >/dev/null 2>&1 || true
   rm -rf "$src"
 }
@@ -75,7 +70,7 @@ asked="$(new_ports)"
 echo "==> upgrade to the current code"
 switch_to "$IMAGE"
 if wait_status CONNECTED 120 && upgraded="$(wait_port "" 120)"; then
-  expect "running the current code" "$(docker inspect --format '{{.Image}}' "$(compose ps -q vpn)")" \
+  expect "running the current code" "$(docker inspect --format '{{.Image}}' "$(vpn)")" \
     "$(docker image inspect --format '{{.Id}}' "$IMAGE")"
   expect "the same server" "$(vpn_status server)" "$server"
   expect "the same port" "$upgraded" "$port"
@@ -99,8 +94,4 @@ else
   stack_logs
 fi
 
-if (( failures )); then
-  echo "$failures upgrade check(s) failed" >&2
-  exit 1
-fi
-echo "upgrade and rollback passed"
+finish "upgrade and rollback"

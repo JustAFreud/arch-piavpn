@@ -17,21 +17,8 @@ set -euo pipefail
 IMAGE="${1:-arch-piavpn:test-fakepia}"
 # shellcheck source=../lib/stack.sh
 . "$(dirname "$0")/../lib/stack.sh"
-failures=0
-
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
-expect() { # expect DESCRIPTION ACTUAL WANTED
-  if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
-}
-
-PROBE_DIR="$(mktemp -d)"
-# -v: the image declares VOLUME /state, which would otherwise outlive the container.
-cleanup() { docker rm -f -v "$LISTENER" >/dev/null 2>&1 || true; stack_cleanup; rm -rf "$PROBE_DIR"; }
-trap cleanup EXIT
-CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" "$STACK_ROOT/test/leak/probe"
-
-vpn() { compose ps -q vpn; }
+trap stack_exit EXIT
+probe_build
 
 # start [KEY=VALUE ...]: a fresh stack (gateway and fake PIA), until healthy.
 start() {
@@ -45,20 +32,9 @@ start() {
 # through_tunnel: our address as the fake server sees it, fetched from its
 # tunnel address with qBittorrent's privileges. It equals our tunnel address
 # only if the request went through WireGuard.
-through_tunnel() {
-  docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" get http://10.13.128.1/ 2>&1 | tr -d '\n'
-}
+through_tunnel() { in_vpn get http://10.13.128.1/; }
 
 healthy() { docker exec "$(vpn)" piavpn health 2>&1 && echo healthy; }
-
-# in_vpn ARGS...: run the probe from qBittorrent's place in the gateway's
-# namespace, with its privileges: "in_vpn get URL", "in_vpn put URL BODY",
-# "in_vpn resolve NAME", "in_vpn dns SERVER udp|tcp" (see test/leak/probe).
-in_vpn() {
-  docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" "$@" 2>/dev/null | tr -d '\n' || true
-}
 
 # The name only the fake's resolvers answer, and its answer
 # (fakepia.DNSTestName): a query that gets it went through the tunnel.
@@ -78,29 +54,7 @@ pf() { docker exec "$(fakepia_id)" fakepia pf "$@" >/dev/null; } # change the fa
 fakepia_logs() { compose logs fakepia 2>&1; }
 
 # wait_port_error TEXT: wait until "piavpn status" shows a port error with TEXT.
-wait_port_error() {
-  local deadline=$((SECONDS + 60))
-  until [[ "$(vpn_status "port error")" == *"$1"* ]]; do
-    (( SECONDS >= deadline )) && return 1
-    sleep 1
-  done
-}
-
-# from_fakepia URL: fetch URL from the fake PIA's network namespace, as a
-# peer on the internet would reach us through PIA.
-from_fakepia() {
-  docker run --rm --network "container:$(fakepia_id)" -v "$PROBE_DIR:/probe:ro" \
-    --entrypoint /probe/probe "$IMAGE" get "$1" 2>/dev/null | tr -d '\n'
-}
-
-# listen PORT...: a stand-in for qBittorrent's listener in the gateway's namespace.
-LISTENER=piavpn-e2e-listener
-listen() {
-  docker rm -f -v "$LISTENER" >/dev/null 2>&1 || true
-  docker run -d --name "$LISTENER" --network "container:$(vpn)" --cap-drop NET_RAW \
-    --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" serve "$@" >/dev/null
-  sleep 1
-}
+wait_port_error() { wait_for 60 status_has "port error" "$1"; }
 
 # new_lease: make the fake refuse the current lease once, so piavpn asks for
 # a new port.
@@ -144,10 +98,7 @@ if wait_new_tunnel "$tunnel_ip"; then
   expect "traffic goes through the new tunnel" "$(through_tunnel)" "$tunnel_ip"
   expect "health" "$(healthy)" healthy
 fi
-# Logs are read into a variable first: "grep -q" stops at the first match,
-# and with pipefail the writer's SIGPIPE would fail the pipeline.
-logs="$(compose logs vpn 2>&1)"
-if grep -q "restarting the core" <<<"$logs"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
+if log_has vpn "restarting the core"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
 stack_cleanup
 
 echo "==> DNS"
@@ -184,10 +135,10 @@ if forwarded="$(wait_port "")"; then
   expect "the first port PIA grants" "$forwarded" 40001
   expect "health with a forwarded port" "$(healthy)" healthy
   tunnel_ip="$(vpn_status "tunnel ip")"
-  listen "$forwarded" 40999 "$WEBUI_PORT"
-  expect "a connection through the tunnel reaches the forwarded port" "$(from_fakepia "http://$tunnel_ip:$forwarded/")" "qbittorrent stand-in"
-  expect "other ports stay closed on the tunnel" "$(from_fakepia "http://$tunnel_ip:40999/")" ""
-  expect "the WebUI is closed on the tunnel" "$(from_fakepia "http://$tunnel_ip:$WEBUI_PORT/")" ""
+  standin "$forwarded" 40999 "$WEBUI_PORT"
+  expect "a connection through the tunnel reaches the forwarded port" "$(from_fakepia get "http://$tunnel_ip:$forwarded/")" "qbittorrent stand-in"
+  expect "other ports stay closed on the tunnel" "$(from_fakepia get "http://$tunnel_ip:40999/")" ""
+  expect "the WebUI is closed on the tunnel" "$(from_fakepia get "http://$tunnel_ip:$WEBUI_PORT/")" ""
   logs="$(fakepia_logs)"
   if grep -q "bindPort from 10\.13\.[0-9.]*:[0-9]*: port $forwarded bound" <<<"$logs" && ! grep -q "not from inside the tunnel" <<<"$logs"; then
     pass "getSignature and bindPort travel inside the tunnel"
@@ -201,7 +152,7 @@ echo "==> port forwarding: a restart keeps the port"
 # and 2, then 3 and 4), as PIA's names a rotating subset: the list fetched
 # after the restart does not name the server holding the port.
 server="$(vpn_status server)"
-docker rm -f -v "$LISTENER" >/dev/null 2>&1 || true
+standin_stop
 compose restart vpn >/dev/null 2>&1
 sleep 2
 if after="$(wait_port "" 90)"; then
@@ -246,12 +197,12 @@ new_lease
 if collided="$(wait_port "$before")"; then
   if [[ "$collided" != "$WEBUI_PORT" ]]; then pass "WEBUI_PORT ($WEBUI_PORT) was refused; got $collided"; else fail "WEBUI_PORT was forwarded"; fi
 fi
-if grep -q "PIA gave an unusable port: port $WEBUI_PORT is used inside the gateway" <<<"$(compose logs vpn 2>&1)"; then
+if log_has vpn "PIA gave an unusable port: port $WEBUI_PORT is used inside the gateway"; then
   pass "the collision is logged"
 else
   fail "no collision in the log"
 fi
-if grep -q "port $WEBUI_PORT bound" <<<"$(fakepia_logs)"; then fail "WEBUI_PORT was bound"; else pass "WEBUI_PORT was never bound"; fi
+if log_has fakepia "port $WEBUI_PORT bound"; then fail "WEBUI_PORT was bound"; else pass "WEBUI_PORT was never bound"; fi
 stack_cleanup
 
 echo "==> control API and CLI"
@@ -265,7 +216,7 @@ if first="$(wait_port "")"; then
   expect "the public IP route names the region" "$(in_vpn get "$API/publicip/ip")" '{"city":"","country":"","public_ip":"","region":"uk"}'
   vpn_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)")"
   expect "the control API is closed to the LAN" "$(curl -s -m 3 "http://$vpn_ip:8000/v1/portforward" || true)" ""
-  expect "and to the tunnel" "$(from_fakepia "http://$(vpn_status "tunnel ip"):8000/v1/portforward")" ""
+  expect "and to the tunnel" "$(from_fakepia get "http://$(vpn_status "tunnel ip"):8000/v1/portforward")" ""
   expect "a bad request changes nothing" "$(in_vpn put "$API/vpn/status" '{"status":"paused"}')$(vpn_status state)" \
     '{"error":"status must be \"running\" or \"stopped\""}CONNECTED'
 
@@ -281,7 +232,7 @@ if first="$(wait_port "")"; then
     if [[ "$(vpn_status server)" != "$server" ]]; then pass "on another server"; else fail "on the same server ($server)"; fi
     expect "qBittorrent's image reads the new port" "$(in_vpn get "$API/portforward")" "{\"port\":$second}"
   fi
-  if grep -q "control API: stop requested" <<<"$(compose logs vpn 2>&1)"; then pass "who asked is logged"; else fail "the API's request is not logged"; fi
+  if log_has vpn "control API: stop requested"; then pass "who asked is logged"; else fail "the API's request is not logged"; fi
 
   # The CLI, in the vpn container.
   server="$(vpn_status server)"
@@ -294,7 +245,7 @@ if first="$(wait_port "")"; then
     fail "piavpn reconnect did not reconnect"
   fi
   # The API's start was less than a minute earlier, so this one waited.
-  if grep -q "waiting before the requested connection" <<<"$(compose logs vpn 2>&1)"; then
+  if log_has vpn "waiting before the requested connection"; then
     pass "requested connections are a minute apart"
   else
     fail "the second requested connection did not wait"
@@ -331,11 +282,9 @@ echo "==> PIA's token API fails, then recovers"
 # a failed attempt would then hang, attempt after attempt.
 stack_init "$IMAGE" piavpn-e2e FAKEPIA_TOKEN_STATUS=502
 stack_up -d vpn
-deadline=$((SECONDS + 90))
-until [[ "$(vpn_status "last error")" == *"HTTP 502"* ]] || (( SECONDS >= deadline )); do sleep 1; done
-if [[ "$(vpn_status "last error")" == *"HTTP 502"* ]]; then
+if wait_for 90 status_has "last error" "HTTP 502"; then
   pass "the failure is reported"
-  docker exec "$(compose ps -q fakepia)" fakepia token-status 0
+  docker exec "$(fakepia_id)" fakepia token-status 0
   if wait_status CONNECTED 120; then
     pass "connected once PIA answers again"
     expect "traffic goes through the tunnel" "$(through_tunnel)" "$(vpn_status "tunnel ip")"
@@ -366,8 +315,4 @@ if wait_status AUTH_FAILED 90; then
   fi
 fi
 
-if (( failures > 0 )); then
-  echo "$failures end-to-end check(s) failed" >&2
-  exit 1
-fi
-echo "end-to-end tests passed"
+finish end-to-end
