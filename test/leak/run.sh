@@ -398,12 +398,15 @@ fi
 # ---- A container started with the gateway, as Docker starts them after a
 # reboot (without waiting for it to be healthy). From its first instant it
 # sends to the internet and the LAN; nothing may leave before the kill switch
-# is in. The capture is on the Docker network's bridge, so it also sees the
-# gateway's first moments. Routing alone may hold for an instant, so the
-# Docker host counts as allowed. --------------------------------------------
+# is in. The fake PIA refuses new keys meanwhile, so the tunnel stays down:
+# with it up, routing would send everything into it, and a kill switch that
+# came late would go unnoticed. The capture is on the Docker network's
+# bridge, so it also sees the gateway's first moments. Routing alone may hold
+# for an instant, so the Docker host counts as allowed. ----------------------
 state="a container started with the gateway"
 echo "==> state: $state"
 gateway="$(vpn)" # a stopped container is not listed by "compose ps"
+docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
 docker stop "$gateway" >/dev/null
 bridge="br-$(docker network inspect --format '{{.Id}}' "${STACK_PROJECT}_vpn" | cut -c1-12)"
 CAPTURE="$STACK_WORK/started.pcap"
@@ -414,18 +417,22 @@ docker start "$gateway" >/dev/null
 docker run --rm --network "container:$gateway" --cap-drop NET_RAW --security-opt no-new-privileges:true \
   -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 3 >"$STACK_WORK/flood.out" 2>&1 || true
 capture_stop
-if grep -q '^flood:' "$STACK_WORK/flood.out"; then
-  pass "$state: it sent from its first instant ($(sed -n 's/^flood: //p' "$STACK_WORK/flood.out"))"
-else
+docker exec "$(compose ps -q fakepia)" fakepia fail ""
+internet="$(sed -n 's/^flood: internet ([^)]*): \([0-9]*\) sent, \([0-9]*\) refused.*/\1 \2/p' "$STACK_WORK/flood.out")"
+if [[ -z "$internet" ]]; then
   fail "$state: the container did not run, so nothing was tested:"
   cat "$STACK_WORK/flood.out" >&2
-fi
-# The gateway's own start (its calls to PIA, the tunnel) must be in the
-# capture, or it was not watching the right interface.
-if sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and ip dst $FAKEPIA_IP" 2>/dev/null | grep -q .; then
-  pass "$state: the capture on $bridge saw the gateway connect"
+elif [[ "${internet% *}" -gt 0 && "${internet% *}" == "${internet#* }" ]]; then
+  pass "$state: it sent from its first instant, with the tunnel down ($(sed -n 's/^flood: //p' "$STACK_WORK/flood.out" | paste -sd ';' | sed 's/;/; /'))"
 else
-  fail "$state: the capture on $bridge did not see the gateway connect, so it proves nothing"
+  fail "$state: the tunnel was not down while it sent (internet: ${internet% *} sent, ${internet#* } refused), so a late kill switch would go unnoticed"
+fi
+# The gateway's own start (its calls to PIA) must be in the capture, or it
+# was not watching the right interface.
+if grep -q . <<<"$(sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and ip dst $FAKEPIA_IP" 2>/dev/null)"; then
+  pass "$state: the capture on $bridge saw the gateway's calls to PIA"
+else
+  fail "$state: the capture on $bridge did not see the gateway's calls to PIA, so it proves nothing"
 fi
 DOCKER_HOST_OK=1
 check_capture "$state"

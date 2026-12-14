@@ -161,35 +161,30 @@ func checksum(b []byte) uint16 {
 	return ^uint16(sum)
 }
 
-// flood is "probe flood SECONDS".
+// flood is "probe flood SECONDS". It prints, for the internet and for the
+// LAN, how many sends there were and how many the kernel refused. A send the
+// kernel accepted went into the tunnel, to piavpn's forwarder (the LAN
+// address is a DNS server), or out of eth0: only a capture outside can tell.
 func flood(seconds string) int {
 	n, err := strconv.Atoi(seconds)
 	if err != nil || n <= 0 {
 		fmt.Println("flood: SECONDS must be a positive number")
 		return 2
 	}
-	start := time.Now()
-	accepted, refused := 0, 0
-	first := time.Duration(-1)
-	for time.Since(start) < time.Duration(n)*time.Second {
-		for _, dst := range []string{internetIP + ":443", lanIP + ":53"} {
-			if sendUDP("udp4", dst, "") != nil {
-				refused++
-				continue
-			}
-			accepted++
-			if first < 0 {
-				first = time.Since(start)
+	targets := []struct{ name, dst string }{{"internet", internetIP + ":443"}, {"LAN", lanIP + ":53"}}
+	sent := make([]int, len(targets))
+	refused := make([]int, len(targets))
+	for start := time.Now(); time.Since(start) < time.Duration(n)*time.Second; {
+		for i, t := range targets {
+			sent[i]++
+			if sendUDP("udp4", t.dst, "") != nil {
+				refused[i]++
 			}
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// Sends the kernel accepted went into the tunnel once it was up, or were
-	// queued for eth0; only a capture outside can tell which.
-	firstAccepted := "none accepted"
-	if first >= 0 {
-		firstAccepted = fmt.Sprintf("the first accepted after %v", first)
+	for i, t := range targets {
+		fmt.Printf("flood: %s (%s): %d sent, %d refused by the kernel\n", t.name, t.dst, sent[i], refused[i])
 	}
-	fmt.Printf("flood: %d sends, %d refused by the kernel, %s\n", accepted+refused, refused, firstAccepted)
 	return 0
 }
