@@ -91,9 +91,14 @@ image, qBittorrent's pinned image, and the GitHub Actions.
   time.
 - **Issue #1, the Dependency Dashboard,** is its list of what is pending. It stays open.
 
-- **Merged without you:** patch and digest updates, and the weekly Arch base image, merge
-  themselves once every check passes. Each one that changes the image is a release.
-- **Waiting for you:** other updates. Read the pull request and merge it when its checks pass.
+- **Merged without you:** patch and digest updates once they are 3 days old, and the weekly
+  Arch base image (its signature is checked), merge themselves once every check passes. Each
+  one that changes the image is a release.
+- **Waiting for you:** other updates, and always the GitHub Actions and the images that build
+  the release (BuildKit, its SBOM scanner): they run with the signing token or shape what is
+  signed. Read the pull request (what changed upstream, and that the source is the project's
+  own) and merge it when its checks pass. `scripts/renovate-check.sh` (in `make check`) fails if
+  `renovate.json` would automerge them.
 - **A `tools.env` update fails "tool version pins".** The tool's SHA-256 must change with its
   version, and Renovate cannot fetch it. On the pull request's branch, run
   `scripts/update-tool-pins.sh`, then commit and push.

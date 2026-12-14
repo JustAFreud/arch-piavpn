@@ -284,13 +284,19 @@ Note the image in use first, to roll back to: `docker compose images vpn`.
 
 ```sh
 git pull                          # the compose file and documentation
+scripts/verify-release.sh ghcr.io/justafreud/arch-piavpn:latest
+                                  # checks the newest release; prints a VPN_IMAGE line
+                                  # with its digest: put that line in .env
 docker compose pull               # the newest images
 docker compose up -d              # recreates what changed, qBittorrent with the vpn container
 ```
 
+- **Pin the digest you verified** (the line the script prints). Without it, Compose runs
+  whatever `latest` points to when it pulls: a signed release, normally, but a tag can be moved
+  by whoever controls the registry account, and a digest cannot. Verifying needs cosign 3 or
+  later ("Verifying the image").
 - Images are tagged `latest`, by date (`20261211`, or `20261211.2` for a second release that
-  day) and by commit (`sha-…`). A date tag never moves to another image. To upgrade only when
-  you choose, set `VPN_IMAGE=ghcr.io/justafreud/arch-piavpn:20261211` (say) in `.env`.
+  day) and by commit (`sha-…`). A date tag is never moved by the release workflow.
 - Releases follow every change to the image's code, and Arch Linux's weekly base image update
   (security updates included).
 
@@ -337,7 +343,8 @@ docker buildx imagetools inspect ghcr.io/justafreud/arch-piavpn:latest --format 
 ```
 
 `cosign verify` prints the digest it checked. To run exactly that image, even if the tag moves
-later, set `VPN_IMAGE=ghcr.io/justafreud/arch-piavpn@sha256:...` in `.env`.
+later, set `VPN_IMAGE=ghcr.io/justafreud/arch-piavpn@sha256:...` in `.env`. The script does
+this for you: it resolves the tag once, checks everything by that digest, and prints the line.
 
 **Building it yourself** instead: `make image` builds `arch-piavpn:dev` (Docker only, no Go
 needed); add `VPN_IMAGE=arch-piavpn:dev` to `.env`. To keep a known-good build before making a

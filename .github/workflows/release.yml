@@ -106,7 +106,8 @@ jobs:
           docker pull "${IMAGE}@${DIGEST}"
           docker tag "${IMAGE}@${DIGEST}" arch-piavpn:release
       # Every step of this job could ask for the signing token, so it runs no
-      # third-party actions: tools are binaries checked against tools.env.
+      # third-party actions and restores no cache (other workflows write the
+      # caches): tools are binaries checked against tools.env.
       - name: Install Trivy (checksum-verified)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/trivy.tar.gz" \
@@ -116,9 +117,13 @@ jobs:
       - name: Scan for fixable HIGH and CRITICAL vulnerabilities
         run: |
           "$RUNNER_TEMP/trivy" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 arch-piavpn:release
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - name: Install Go (checksum-verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
+          echo "${GO_SHA256}  $RUNNER_TEMP/go.tar.gz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/go.tar.gz"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+          echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
       - name: The image is a release build, not a test build
         run: scripts/check-release-image.sh arch-piavpn:release
       - name: Sign (keyless; recorded in the Rekor transparency log)

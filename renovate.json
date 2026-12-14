@@ -40,8 +40,9 @@
   "vulnerabilityAlerts": { "labels": ["security"], "schedule": ["at any time"] },
   "packageRules": [
     {
-      "description": "Patch and digest updates merge automatically, but only after every CI gate passes.",
+      "description": "Patch and digest updates merge automatically once they are 3 days old (time for a compromised release to be found and pulled) and every CI gate passes.",
       "matchUpdateTypes": ["patch", "digest", "pin", "pinDigest"],
+      "minimumReleaseAge": "3 days",
       "automerge": true,
       "automergeType": "pr"
     },
@@ -57,9 +58,15 @@
       "automergeType": "pr"
     },
     {
-      "description": "Group GitHub Actions updates into one weekly PR.",
+      "description": "Group GitHub Actions updates into one weekly PR. A person merges it: actions run with the workflows' tokens, the release's signing token included.",
       "matchManagers": ["github-actions"],
-      "groupName": "github actions"
+      "groupName": "github actions",
+      "automerge": false
+    },
+    {
+      "description": "BuildKit and its SBOM scanner build and attest the signed release: a person merges their updates.",
+      "matchDepNames": ["docker.io/moby/buildkit", "docker.io/docker/buildkit-syft-scanner"],
+      "automerge": false
     }
   ]
 }
