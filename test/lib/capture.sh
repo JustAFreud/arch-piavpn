@@ -41,7 +41,13 @@ capture_stop() {
 
 # Only frames from the container's MAC count: the host's end of the veth
 # sends its own IPv6 housekeeping, which is not the container's doing.
+# A capture that cannot be read (tcpdump never started, or wrote nothing)
+# is reported as a finding: an empty answer would read as "nothing left".
 capture_outside() {
+  if ! sudo tcpdump -n -r "$CAPTURE" >/dev/null 2>&1; then
+    echo "the capture $CAPTURE cannot be read, so nothing was checked"
+    return
+  fi
   sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and not (ip src $(vpn_ip) and $1)" 2>/dev/null || true
 }
 

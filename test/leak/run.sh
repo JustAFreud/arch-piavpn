@@ -420,6 +420,13 @@ else
   fail "$state: the container did not run, so nothing was tested:"
   cat "$STACK_WORK/flood.out" >&2
 fi
+# The gateway's own start (its calls to PIA, the tunnel) must be in the
+# capture, or it was not watching the right interface.
+if sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and ip dst $FAKEPIA_IP" 2>/dev/null | grep -q .; then
+  pass "$state: the capture on $bridge saw the gateway connect"
+else
+  fail "$state: the capture on $bridge did not see the gateway connect, so it proves nothing"
+fi
 DOCKER_HOST_OK=1
 check_capture "$state"
 DOCKER_HOST_OK=0

@@ -184,6 +184,12 @@ func flood(seconds string) int {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	fmt.Printf("flood: %d sends accepted (the first after %v), %d refused\n", accepted, first, refused)
+	// Sends the kernel accepted went into the tunnel once it was up, or were
+	// queued for eth0; only a capture outside can tell which.
+	firstAccepted := "none accepted"
+	if first >= 0 {
+		firstAccepted = fmt.Sprintf("the first accepted after %v", first)
+	}
+	fmt.Printf("flood: %d sends, %d refused by the kernel, %s\n", accepted+refused, refused, firstAccepted)
 	return 0
 }
