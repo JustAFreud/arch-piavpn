@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -47,8 +48,12 @@ func (p execProcess) Signal(sig os.Signal) error { return p.cmd.Process.Signal(s
 // runParent is the container's main process ("piavpn run"): a small
 // watchdog that closes the network first, then runs the core and restarts it
 // whenever it exits. It never exits on errors: without it the container would
-// stop and leave qBittorrent with no network. On shutdown it stops the core
-// and leaves the firewall and routing in place, so the namespace stays closed.
+// stop and leave qBittorrent with no network. The one exception is a network
+// it cannot close at all (no NET_ADMIN, say): then exiting is the safe
+// choice, because Docker removes the namespace's interface when the
+// container stops, so nothing can use the open network. On shutdown it stops
+// the core and leaves the firewall and routing in place, so the namespace
+// stays closed.
 func runParent(ctx context.Context, logOut io.Writer) int {
 	log := earlyLogger(logOut)
 	log.Info("piavpn starting", "version", version)
@@ -59,8 +64,20 @@ func runParent(ctx context.Context, logOut io.Writer) int {
 	// Before anything else, even before the configuration is read: Docker
 	// may start qBittorrent at the same moment.
 	ks := newKillSwitch()
-	if !retry(ctx, log, "closing the network", func() error { return ks.Close(ctx) }) {
-		return stopping(log)
+	for {
+		err := ks.Close(ctx)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errNetworkOpen) {
+			log.Error("cannot close the network: exiting, so that nothing can use it open", "err", err)
+			return 1
+		}
+		log.Error("closing the network failed; retrying, while the layer that is in place keeps traffic in",
+			"err", err, "in", retryDelay.String())
+		if !sleep(ctx, retryDelay) {
+			return stopping(log)
+		}
 	}
 	log.Info("network closed: firewall and routing installed")
 

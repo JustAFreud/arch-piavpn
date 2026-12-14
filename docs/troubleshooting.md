@@ -139,12 +139,24 @@ and last error.
   which one did.
 
 ### "closing the network failed; retrying"
-- piavpn could not install its firewall or routing, so it installs nothing else and keeps
-  retrying every 5 seconds. Nothing leaves the container meanwhile, and the container reports
-  unhealthy, so qBittorrent does not start.
-- **Confirm:** the error after `err=` in the log. `nft` errors usually mean the host kernel lacks
-  nftables support (`nf_tables` module); netlink errors usually mean `NET_ADMIN` is missing.
-- **Fix:** on the host, `sudo modprobe nf_tables`, and check the `cap_add` section of `compose.yaml`.
+- piavpn could not install one of the kill switch's two layers, so it does nothing else and
+  retries every 5 seconds. The layer that is in place keeps traffic in meanwhile. Usually the
+  firewall is the one missing (the error starts `firewall:`): the routing alone then keeps
+  everything from the internet, though the Docker network and the Docker host stay reachable.
+  The container reports unhealthy, so `docker compose up` does not start qBittorrent.
+- **Confirm:** the error after `err=` in the log. `firewall:` errors from `nft` usually mean the
+  host kernel lacks nftables support (the `nf_tables` module).
+- **Fix:** on the host, `sudo modprobe nf_tables`, and make it permanent, or a reboot brings the
+  problem back: `echo nf_tables | sudo tee /etc/modules-load.d/nf_tables.conf`.
+
+### "cannot close the network: exiting"
+- Neither layer of the kill switch could be installed, so the namespace would be open. piavpn
+  exits instead of running in it. Docker then removes the namespace's network interface, so
+  qBittorrent has no network either, and restarts the container, which exits again.
+- **Confirm:** the error after `err=` in the log. `operation not permitted` in both the routing
+  and the firewall error means the container lacks `NET_ADMIN`.
+- **Fix:** keep `cap_add: [NET_ADMIN]` in the vpn service of `compose.yaml`, then
+  `docker compose up -d`.
 
 ### "firewall drift detected; restoring it" or "routing drift detected; restoring it"
 - Something changed piavpn's firewall table or routing rules. Only a process with `NET_ADMIN` in
@@ -379,7 +391,9 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - **Fix:** `docker compose up -d --force-recreate qbittorrent`.
 - **To avoid it:** apply changes with `docker compose up -d` for the whole project, and restart
   with `docker compose restart vpn`. Both restart qBittorrent too. A host reboot is fine: Docker
-  starts the vpn container first.
+  starts the vpn container first, so qBittorrent joins the new network. (Docker does not wait
+  for the vpn container to be healthy then, which is why the kill switch is the first thing
+  piavpn does.)
 
 ### Rolling back an upgrade
 - Set `VPN_IMAGE` in `.env` to the image that worked (`docker compose images` lists the current

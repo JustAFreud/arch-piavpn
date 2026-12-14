@@ -173,7 +173,8 @@ needs a mocking library.
 - **Secrets never print.** Credentials, tokens, payloads and API keys are `config.Secret`, which
   formats as `[redacted]`. A test that handles one checks it is absent from the logs.
 - **Never exit on errors.** The gateway retries, reports and keeps the network closed. A
-  container exit would leave qBittorrent without a network.
+  container exit would leave qBittorrent without a network. The one exception is a network that
+  cannot be closed at all (`errNetworkOpen`): then exiting is what closes it.
 - **Test what can break.** Each failure mode in `docs/troubleshooting.md` has a test, at the
   lowest layer that can show it. Each protection in `docs/security.md` links its tests.
 - **Test keys are made at runtime** (`crypto/rand`). Literal key-shaped strings trip the secret

@@ -1,0 +1,5 @@
+# Leak matrix: the vpn container without NET_ADMIN, so neither layer of the
+# kill switch can be installed.
+services:
+  vpn:
+    cap_add: !reset []
