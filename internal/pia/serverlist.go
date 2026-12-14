@@ -29,7 +29,6 @@ type ServerList struct {
 type Region struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	DNS         string `json:"dns"` // e.g. uk-london.pvt.site; publicly certified, used as a fallback TLS name
 	PortForward bool   `json:"port_forward"`
 	Offline     bool   `json:"offline"`
 	Servers     struct {
@@ -48,9 +47,6 @@ var (
 	regionIDPattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 	// Certificate names look like "Server-10875-6a"; they become TLS server names.
 	cnPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$`)
-	// Region names, which have public certificates; only PIA's pvt.site
-	// domain is accepted, so the fallback can never be pointed elsewhere.
-	regionDNSPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.pvt\.site$`)
 )
 
 // ParseSignedServerList verifies the signature on a raw server list and
@@ -91,16 +87,10 @@ func parseServerList(body []byte) (*ServerList, error) {
 		if !regionIDPattern.MatchString(r.ID) {
 			return nil, fmt.Errorf("server list: invalid region id %q", truncate(r.ID))
 		}
-		if r.DNS != "" && !regionDNSPattern.MatchString(r.DNS) {
-			return nil, fmt.Errorf("server list: region %s has an invalid name %q", r.ID, truncate(r.DNS))
-		}
 		for _, group := range [][]Server{r.Servers.WireGuard, r.Servers.Meta} {
 			for _, s := range group {
-				if !s.IP.Is4() || !s.IP.IsGlobalUnicast() || s.IP.IsPrivate() {
-					return nil, fmt.Errorf("server list: region %s has an invalid server address %s", r.ID, s.IP)
-				}
-				if !cnPattern.MatchString(s.CN) {
-					return nil, fmt.Errorf("server list: region %s has an invalid server name %q", r.ID, truncate(s.CN))
+				if err := CheckServer(s); err != nil {
+					return nil, fmt.Errorf("server list: region %s: %w", r.ID, err)
 				}
 			}
 		}

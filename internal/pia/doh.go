@@ -81,7 +81,7 @@ func parseAnswer(msg []byte, name string) ([]netip.Addr, error) {
 	if err := p.SkipAllQuestions(); err != nil {
 		return nil, fmt.Errorf("invalid DNS answer: %w", err)
 	}
-	wanted := map[string]bool{strings.ToLower(strings.TrimSuffix(name, ".")) + ".": true}
+	wanted := map[string]bool{dns.LowerASCII(strings.TrimSuffix(name, ".")) + ".": true}
 	var addrs []netip.Addr
 	for len(addrs) <= 16 { // more than enough; keeps the firewall set small
 		rh, err := p.AnswerHeader()
@@ -104,7 +104,7 @@ func parseAnswer(msg []byte, name string) ([]netip.Addr, error) {
 // readRecord reads one answer record: a CNAME from a wanted name adds its
 // target to the wanted names, and a public A record of a wanted name is kept.
 func readRecord(p *dnsmessage.Parser, rh dnsmessage.ResourceHeader, wanted map[string]bool, addrs []netip.Addr) ([]netip.Addr, error) {
-	if !wanted[strings.ToLower(rh.Name.String())] {
+	if !wanted[dns.LowerASCII(rh.Name.String())] {
 		return addrs, p.SkipAnswer()
 	}
 	switch rh.Type {
@@ -113,21 +113,17 @@ func readRecord(p *dnsmessage.Parser, rh dnsmessage.ResourceHeader, wanted map[s
 		if err != nil {
 			return addrs, err
 		}
-		wanted[strings.ToLower(c.CNAME.String())] = true
+		wanted[dns.LowerASCII(c.CNAME.String())] = true
 	case dnsmessage.TypeA:
 		a, err := p.AResource()
 		if err != nil {
 			return addrs, err
 		}
-		if ip := netip.AddrFrom4(a.A); isPublic(ip) {
+		if ip := netip.AddrFrom4(a.A); IsPublicIPv4(ip) {
 			addrs = append(addrs, ip)
 		}
 	default:
 		return addrs, p.SkipAnswer()
 	}
 	return addrs, nil
-}
-
-func isPublic(ip netip.Addr) bool {
-	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate()
 }

@@ -94,7 +94,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		ListKey: target.listKey,
 		Cache:   pia.ListCache{Path: serverListCache, MaxAge: pia.DefaultListMaxAge},
 		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password, State: store},
-		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca, PublicRoots: target.publicRoots},
+		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca},
 	}
 	tunnel := &netcfg.Tunnel{Links: netcfg.SystemLinks{}, WG: wg}
 
@@ -102,7 +102,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 	if cfg.PIA.PortForwarding {
 		pf = &portforward.Manager{
 			// Unmarked: these calls go to the server through the tunnel.
-			API:      &pia.PortForwardClient{Dial: (&net.Dialer{}).DialContext, CA: target.ca, PublicRoots: target.publicRoots},
+			API:      &pia.PortForwardClient{Dial: (&net.Dialer{}).DialContext, CA: target.ca},
 			Tokens:   service,
 			State:    store,
 			Reserved: reservedPorts(cfg),

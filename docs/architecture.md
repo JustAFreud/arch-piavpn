@@ -237,7 +237,8 @@ The `/state` volume survives restarts and upgrades. It holds:
   - the PIA token, with a hash of the username it belongs to, so a changed username never
     reuses it;
   - the addresses PIA's API names resolved to. When the DoH servers cannot be reached, these
-    are used for up to 30 days; TLS still checks the names, so an old address can only fail;
+    are used for up to 30 days, internet addresses only; TLS still checks the names, so an old
+    address can only fail;
   - the forwarded port's lease: region, server name and address, port, expiry, and PIA's payload
     and signature (which contain the token).
 

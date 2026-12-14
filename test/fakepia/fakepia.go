@@ -42,8 +42,6 @@ import (
 const (
 	Region   = "uk"
 	ServerIP = "203.0.113.10"
-	// RegionDNS is the region's public name; *.pvt.site has a public-CA certificate.
-	RegionDNS = "uk.pvt.site"
 )
 
 // PIA's real host names, which the web certificate covers so that piavpn's
@@ -72,7 +70,7 @@ type PIA struct {
 	Username, Password string
 
 	CA       *x509.CertPool // the fake "PIA CA"; pin this instead of the real one
-	PublicCA *x509.CertPool // the fake public CA, issuer of *.pvt.site and the web names
+	PublicCA *x509.CertPool // the fake public CA, issuer of the web names
 	ListKey  *rsa.PublicKey // verifies the fake server list
 
 	sync.Mutex
@@ -82,6 +80,7 @@ type PIA struct {
 	AddKeyBody    string
 	FailRegions   map[string]bool // addKey answers 503 for servers of these regions
 	WrongCert     bool            // the WireGuard API presents a certificate from an unknown CA
+	PublicCert    bool            // the WireGuard API presents a public-CA certificate for every name, as a MITM might
 	ServerList    []byte
 	rotation      [][]byte // with RotateServers: the lists served in turn
 	fetches       int
@@ -109,6 +108,7 @@ type PIA struct {
 	leafs     map[string]*tls.Certificate // by server name
 	web       *tls.Certificate
 	unrelated *tls.Certificate
+	public    *tls.Certificate // public CA: "*.pvt.site" and every server name
 }
 
 // Build creates a fake PIA without starting anything.
@@ -159,7 +159,11 @@ func Build(o Options) (*PIA, error) {
 	if p.unrelated, err = newLeaf(otherCA, otherKey, "fake-"+o.Regions[0]+"-1"); err != nil {
 		return nil, err
 	}
-	if p.leafs["*.pvt.site"], err = newLeaf(pubCA, pubKey, "*.pvt.site"); err != nil {
+	publicNames := []string{"*.pvt.site"}
+	for cn := range p.leafs {
+		publicNames = append(publicNames, cn)
+	}
+	if p.public, err = newLeaf(pubCA, pubKey, publicNames...); err != nil {
 		return nil, err
 	}
 	if p.web, err = newLeaf(pubCA, pubKey, webNames...); err != nil {
@@ -308,8 +312,8 @@ func (p *PIA) WebTLS() *tls.Config {
 	return &tls.Config{Certificates: []tls.Certificate{*p.web}, MinVersion: tls.VersionTLS12}
 }
 
-// WGTLS presents the server's PIA-CA certificate, or the public *.pvt.site
-// one when asked for a region name.
+// WGTLS presents the server's PIA-CA certificate (see WrongCert and
+// PublicCert).
 func (p *PIA) WGTLS() *tls.Config {
 	return &tls.Config{GetCertificate: p.certificate, MinVersion: tls.VersionTLS12}
 }
@@ -425,9 +429,6 @@ func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 	if i := strings.LastIndex(region, "-"); i >= 0 {
 		region = region[:i]
 	}
-	if r.TLS.ServerName != "" && strings.HasSuffix(r.TLS.ServerName, ".pvt.site") {
-		region = strings.TrimSuffix(r.TLS.ServerName, ".pvt.site")
-	}
 	if p.AddKeyStatus != 0 || p.FailRegions[region] {
 		w.WriteHeader(max(p.AddKeyStatus, http.StatusServiceUnavailable))
 		return
@@ -510,14 +511,14 @@ func (p *PIA) AnswerDNS(query []byte, proto, from string) ([]byte, error) {
 func (p *PIA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	p.Lock()
 	defer p.Unlock()
-	if p.WrongCert {
+	switch {
+	case p.WrongCert:
 		return p.unrelated, nil
+	case p.PublicCert:
+		return p.public, nil
 	}
 	if c, ok := p.leafs[hello.ServerName]; ok {
 		return c, nil
-	}
-	if strings.HasSuffix(hello.ServerName, ".pvt.site") {
-		return p.leafs["*.pvt.site"], nil
 	}
 	return p.unrelated, nil
 }

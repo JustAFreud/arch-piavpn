@@ -67,8 +67,8 @@ func (s *Service) Token(ctx context.Context) (config.Secret, error) { return s.T
 func (s *Service) InvalidateToken() { s.Tokens.Invalidate() }
 
 // AddKey registers a WireGuard key with a server.
-func (s *Service) AddKey(ctx context.Context, r Region, srv Server, token config.Secret, pub Key) (*Peer, error) {
-	return s.AddKeys.AddKey(ctx, r, srv, token, pub)
+func (s *Service) AddKey(ctx context.Context, srv Server, token config.Secret, pub Key) (*Peer, error) {
+	return s.AddKeys.AddKey(ctx, srv, token, pub)
 }
 
 func (s *Service) now() time.Time {

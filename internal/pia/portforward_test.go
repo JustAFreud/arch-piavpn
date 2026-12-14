@@ -22,13 +22,13 @@ func pfSetup(t *testing.T) (*fakepia.Server, *PortForwardClient, Region, config.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, &PortForwardClient{Dial: p.Dial, CA: p.CA, PublicRoots: p.PublicCA}, region(t, p), tok
+	return p, &PortForwardClient{Dial: p.Dial, CA: p.CA}, region(t, p), tok
 }
 
 func TestPortForward(t *testing.T) {
 	p, c, r, tok := pfSetup(t)
 	s := r.Servers.WireGuard[0]
-	g, err := c.GetSignature(context.Background(), r, s, tok)
+	g, err := c.GetSignature(context.Background(), s, tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestPortForward(t *testing.T) {
 		t.Errorf("expires in %s, want about 60 days", left)
 	}
 	for i := 0; i < 2; i++ {
-		if err := c.BindPort(context.Background(), r, s, g); err != nil {
+		if err := c.BindPort(context.Background(), s, g); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,6 +71,8 @@ func TestPortForwardErrors(t *testing.T) {
 			func(err error) bool { var be *BindError; return errors.As(err, &be) && be.Message == "port expired" }},
 		{"wrong certificate", func(p *fakepia.PIA) { p.WrongCert = true }, false, true,
 			func(err error) bool { return err != nil }},
+		{"public-CA certificate", func(p *fakepia.PIA) { p.PublicCert = true }, false, true,
+			func(err error) bool { return err != nil }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -80,7 +82,7 @@ func TestPortForwardErrors(t *testing.T) {
 			if tt.early {
 				setup()
 			}
-			g, err := c.GetSignature(context.Background(), r, s, tok)
+			g, err := c.GetSignature(context.Background(), s, tok)
 			if tt.bind {
 				if err != nil {
 					t.Fatal(err)
@@ -88,7 +90,7 @@ func TestPortForwardErrors(t *testing.T) {
 				if !tt.early {
 					setup()
 				}
-				err = c.BindPort(context.Background(), r, s, g)
+				err = c.BindPort(context.Background(), s, g)
 			}
 			if err == nil || !tt.check(err) {
 				t.Fatalf("err = %v", err)

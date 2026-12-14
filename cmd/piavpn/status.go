@@ -70,7 +70,6 @@ func runStatus(stdout, stderr io.Writer) int {
 	line("server", st.Server)
 	line("endpoint", st.Endpoint.String())
 	line("tunnel ip", st.PeerIP.String())
-	line("tls", st.TLSMode)
 	line("last error", st.LastError)
 	switch {
 	case st.Port != nil && st.Port.Port != 0:

@@ -104,7 +104,7 @@ func region(t *testing.T, p *fakepia.Server) Region {
 }
 
 func addKeyClient(p *fakepia.Server) *AddKeyClient {
-	return &AddKeyClient{Dial: p.Dial, CA: p.CA, PublicRoots: p.PublicCA}
+	return &AddKeyClient{Dial: p.Dial, CA: p.CA}
 }
 
 func TestAddKey(t *testing.T) {
@@ -115,12 +115,12 @@ func TestAddKey(t *testing.T) {
 	}
 	r := region(t, p)
 	pub := Key{1, 2, 3}
-	peer, err := addKeyClient(p).AddKey(context.Background(), r, r.Servers.WireGuard[0], tok, pub)
+	peer, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], tok, pub)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if peer.Endpoint != netip.MustParseAddrPort(fakepia.ServerIP+":1337") || peer.PeerIP != netip.MustParseAddr("10.13.1.2") ||
-		peer.ServerVIP != netip.MustParseAddr("10.13.128.1") || len(peer.DNS) != 1 || peer.DNS[0] != netip.MustParseAddr(fakepia.TunnelResolver) || peer.TLSMode != pinnedCA {
+		peer.ServerVIP != netip.MustParseAddr("10.13.128.1") || len(peer.DNS) != 1 || peer.DNS[0] != netip.MustParseAddr(fakepia.TunnelResolver) {
 		t.Errorf("peer = %+v", peer)
 	}
 	if len(p.RegisteredKey) != 1 || p.RegisteredKey[0] != pub.String()+" "+tok.Value() {
@@ -128,61 +128,46 @@ func TestAddKey(t *testing.T) {
 	}
 }
 
-// Certificates: the pinned CA first, the public pvt.site name only as a
-// fallback, and nothing else.
+// Certificates: only PIA's pinned CA, under the server's own name. A
+// certificate from a public CA is refused whatever name it covers: anyone who
+// can get one (a mis-issuing CA, a hijacked pvt.site name) could otherwise
+// stand in for the server. Before, a failed pinned check was retried under
+// the region's pvt.site name with public CAs (found by the security audit,
+// A-003).
 func TestAddKeyCertificates(t *testing.T) {
 	tests := []struct {
-		name     string
-		client   func(*fakepia.Server) *AddKeyClient
-		wrong    bool
-		wantMode string // empty: must fail
+		name   string
+		setup  func(*fakepia.PIA)
+		client func(*fakepia.Server) *AddKeyClient
+		ok     bool
 	}{
-		{"pinned CA", addKeyClient, false, pinnedCA},
-		{"pinned CA fails, public name works", func(p *fakepia.Server) *AddKeyClient {
+		{"pinned CA", nil, addKeyClient, true},
+		{"unknown CA", func(p *fakepia.PIA) { p.WrongCert = true }, addKeyClient, false},
+		{"public CA, as a MITM might present", func(p *fakepia.PIA) { p.PublicCert = true }, addKeyClient, false},
+		{"pinned CA missing, as if PIA had moved to another", nil, func(p *fakepia.Server) *AddKeyClient {
 			c := addKeyClient(p)
-			c.CA = x509.NewCertPool() // as if PIA had moved to another CA
+			c.CA = x509.NewCertPool()
 			return c
-		}, false, publicCA},
-		{"unknown CA everywhere", addKeyClient, true, ""},
-		{"no public roots either", func(p *fakepia.Server) *AddKeyClient {
-			c := addKeyClient(p)
-			c.CA, c.PublicRoots = x509.NewCertPool(), x509.NewCertPool()
-			return c
-		}, false, ""},
+		}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := fakepia.New(t)
-			p.WrongCert = tt.wrong
+			if tt.setup != nil {
+				tt.setup(p.PIA)
+			}
 			tok, _ := tokens(p).Token(context.Background())
-			r := region(t, p)
-			peer, err := tt.client(p).AddKey(context.Background(), r, r.Servers.WireGuard[0], tok, Key{})
+			s := region(t, p).Servers.WireGuard[0]
+			_, err := tt.client(p).AddKey(context.Background(), s, tok, Key{})
 			switch {
-			case tt.wantMode == "" && err == nil:
-				t.Fatalf("accepted (%s)", peer.TLSMode)
-			case tt.wantMode == "":
-				if strings.Contains(err.Error(), tok.Value()) {
-					t.Errorf("the error contains the token: %v", err)
-				}
-			case err != nil:
+			case tt.ok && err != nil:
 				t.Fatal(err)
-			case peer.TLSMode != tt.wantMode:
-				t.Errorf("mode %q, want %q", peer.TLSMode, tt.wantMode)
+			case !tt.ok && err == nil:
+				t.Fatal("accepted")
+			case !tt.ok && strings.Contains(err.Error(), tok.Value()):
+				t.Errorf("the error contains the token: %v", err)
 			}
 		})
-	}
-}
-
-// Without a region name there is no fallback.
-func TestAddKeyNoFallbackWithoutRegionName(t *testing.T) {
-	p := fakepia.New(t)
-	tok, _ := tokens(p).Token(context.Background())
-	r := region(t, p)
-	r.DNS = ""
-	c := addKeyClient(p)
-	c.CA = x509.NewCertPool()
-	if _, err := c.AddKey(context.Background(), r, r.Servers.WireGuard[0], tok, Key{}); err == nil {
-		t.Error("accepted without the pinned CA and without a region name")
 	}
 }
 
@@ -225,13 +210,13 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 	p.AddKeyStatus = http.StatusServiceUnavailable
 	tok, _ := tokens(p).Token(context.Background())
 	r := region(t, p)
-	_, err := addKeyClient(p).AddKey(context.Background(), r, r.Servers.WireGuard[0], tok, Key{})
+	_, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], tok, Key{})
 	var se *StatusError
 	if !errors.As(err, &se) || !se.Temporary() {
 		t.Errorf("HTTP 503: err = %v, want a temporary StatusError", err)
 	}
 	p.AddKeyStatus = 0
-	if _, err := addKeyClient(p).AddKey(context.Background(), r, r.Servers.WireGuard[0], config.NewSecret("unknowntoken1234567"), Key{}); err == nil {
+	if _, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], config.NewSecret("unknowntoken1234567"), Key{}); err == nil {
 		t.Error("an unknown token was accepted")
 	}
 }

@@ -136,16 +136,20 @@ func (w *world) Token(context.Context) (config.Secret, error) {
 
 func (w *world) InvalidateToken() { w.mu.Lock(); w.invalidated++; w.mu.Unlock() }
 
-func (w *world) AddKey(_ context.Context, r pia.Region, s pia.Server, _ config.Secret, _ pia.Key) (*pia.Peer, error) {
+// AddKey fails with addKeyErr for the server's name, or for its region (the
+// name's prefix: server "uk-1" is in region "uk").
+func (w *world) AddKey(_ context.Context, s pia.Server, _ config.Secret, _ pia.Key) (*pia.Peer, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.addKeyErr[r.ID]; err != nil {
-		return nil, err
+	if region, _, ok := strings.Cut(s.CN, "-"); ok {
+		if err := w.addKeyErr[region]; err != nil {
+			return nil, err
+		}
 	}
 	if err := w.addKeyErr[s.CN]; err != nil {
 		return nil, err
 	}
-	return &pia.Peer{Endpoint: netip.AddrPortFrom(s.IP, 1337), PeerIP: netip.MustParseAddr("10.13.1.2"), ServerVIP: netip.MustParseAddr("10.13.128.1"), TLSMode: "pinned PIA CA"}, nil
+	return &pia.Peer{Endpoint: netip.AddrPortFrom(s.IP, 1337), PeerIP: netip.MustParseAddr("10.13.1.2"), ServerVIP: netip.MustParseAddr("10.13.128.1")}, nil
 }
 
 func (w *world) after(d time.Duration) <-chan time.Time {

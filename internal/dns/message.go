@@ -3,7 +3,6 @@ package dns
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -96,7 +95,7 @@ const (
 // cacheKey: answers differ by name (case-insensitive), type, and the DNSSEC
 // flags.
 func (q query) cacheKey() string {
-	return fmt.Sprintf("%s|%d|%t|%t", lowerASCII(q.question.Name.String()), q.question.Type, q.do, q.cd)
+	return fmt.Sprintf("%s|%d|%t|%t", LowerASCII(q.question.Name.String()), q.question.Type, q.do, q.cd)
 }
 
 // upstreamQuery builds the query piavpn sends upstream with ID id. It is
@@ -151,7 +150,7 @@ func checkAnswer(raw []byte, id uint16, q dnsmessage.Question) (dnsmessage.Messa
 }
 
 func sameQuestion(a, b dnsmessage.Question) bool {
-	return a.Type == b.Type && a.Class == b.Class && strings.EqualFold(a.Name.String(), b.Name.String())
+	return a.Type == b.Type && a.Class == b.Class && LowerASCII(a.Name.String()) == LowerASCII(b.Name.String())
 }
 
 // reply turns an answer into the reply to q: q's ID and flags, an OPT
@@ -207,11 +206,11 @@ func (q query) opt() dnsmessage.Resource {
 	return dnsmessage.Resource{Header: h, Body: &dnsmessage.OPTResource{}}
 }
 
-// lowerASCII lowercases A-Z only: DNS names compare without case for ASCII
+// LowerASCII lowercases A-Z only: DNS names compare without case for ASCII
 // letters alone (RFC 4343). strings.ToLower would also fold other bytes,
 // so that a crafted name (with the Kelvin sign, say) shared a cache entry
 // with a real one.
-func lowerASCII(s string) string {
+func LowerASCII(s string) string {
 	b := []byte(s)
 	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
