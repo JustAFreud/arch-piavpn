@@ -37,7 +37,8 @@ trap cleanup EXIT
 docker pull -q "$RELEASE" >/dev/null
 revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RELEASE")"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "$RELEASE has no revision label" >&2; exit 1; }
-git -C "$STACK_ROOT" worktree add --detach "$src/release" "$revision" >/dev/null 2>&1
+git -C "$STACK_ROOT" worktree add --detach "$src/release" "$revision" >/dev/null 2>&1 ||
+  { echo "this clone does not have $RELEASE's commit $revision; fetch it (on a pull request: update the branch)" >&2; exit 1; }
 echo "==> building the release's code ($revision) as a test build"
 docker build -q --build-arg BUILD_TAGS=fakepia -t "$PREVIOUS" "$src/release" >/dev/null
 
