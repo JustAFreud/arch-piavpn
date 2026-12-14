@@ -39,6 +39,9 @@
 // "probe dial HOST:PORT" only opens a TCP connection, as a peer would to
 // qBittorrent's listening port, which does not speak HTTP. Exit 0 if it
 // connected.
+//
+// "probe raw" writes UDP packets as whole frames to eth0 through a packet
+// socket, as a container that kept NET_RAW could (raw.go); it needs NET_RAW.
 package main
 
 import (
@@ -89,23 +92,27 @@ func main() {
 		os.Exit(request(http.MethodPut, os.Args[2], os.Args[3]))
 	case len(os.Args) == 3 && os.Args[1] == "dial":
 		os.Exit(dial(os.Args[2]))
+	case len(os.Args) == 2 && os.Args[1] == "raw":
+		os.Exit(sendRawFrames())
 	case len(os.Args) == 3 && os.Args[1] == "resolve":
 		addrs, err := resolve(os.Args[2])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Println(strings.Join(addrs, " "))
+		os.Exit(printResult(strings.Join(addrs, " "), err))
 	case len(os.Args) == 4 && os.Args[1] == "dns":
-		answer, err := queryDNS(os.Args[3], net.JoinHostPort(os.Args[2], "53"))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Println(answer)
+		os.Exit(printResult(queryDNS(os.Args[3], net.JoinHostPort(os.Args[2], "53"))))
 	default:
 		os.Exit(probeAll())
 	}
+}
+
+// printResult prints a lookup's answer, or its error to stderr with exit
+// status 1.
+func printResult(answer string, err error) int {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(answer)
+	return 0
 }
 
 // probeAll runs every probe and returns the exit status.

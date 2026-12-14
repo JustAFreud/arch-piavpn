@@ -165,10 +165,13 @@ func TestParentKeepsTryingToStartTheCore(t *testing.T) {
 // useStatusReaders replaces the readers of wg0 and the firewall that
 // "piavpn status" uses.
 func useStatusReaders(t *testing.T, wg netcfg.Status, wgErr error, b firewall.Blocked, bErr error) {
-	oldWG, oldBlocked, oldRuntime := tunnelStatus, blockedEgress, coreRuntime
-	t.Cleanup(func() { tunnelStatus, blockedEgress, coreRuntime = oldWG, oldBlocked, oldRuntime })
+	oldWG, oldBlocked, oldRaw, oldRuntime := tunnelStatus, blockedEgress, rawFramesDropped, coreRuntime
+	t.Cleanup(func() {
+		tunnelStatus, blockedEgress, rawFramesDropped, coreRuntime = oldWG, oldBlocked, oldRaw, oldRuntime
+	})
 	tunnelStatus = func() (netcfg.Status, error) { return wg, wgErr }
 	blockedEgress = func(context.Context) (firewall.Blocked, error) { return b, bErr }
+	rawFramesDropped = func(context.Context) (uint64, error) { return 0, nil }
 	coreRuntime = func() (api.Runtime, error) { return api.Runtime{}, errors.New("no core") }
 }
 
@@ -278,6 +281,16 @@ func TestStatusShowsHandshakeAndBlocked(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "udp/1905") {
 		t.Errorf("more than %d destinations listed:\n%s", statusDestinations, out.String())
+	}
+	if strings.Contains(out.String(), "frames") {
+		t.Errorf("frames listed though none were dropped:\n%s", out.String())
+	}
+
+	rawFramesDropped = func(context.Context) (uint64, error) { return 3, nil }
+	out.Reset()
+	run([]string{"status"}, &out, &out)
+	if !strings.Contains(out.String(), "3 frames written directly to eth0 dropped: a container in the vpn network has NET_RAW") {
+		t.Errorf("dropped frames not shown:\n%s", out.String())
 	}
 
 	useStatusReaders(t, netcfg.Status{HasPeer: true}, nil, firewall.Blocked{}, nil)

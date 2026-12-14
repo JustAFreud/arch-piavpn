@@ -68,3 +68,15 @@ Now:
 - a firewall change records the spec asked for before `nft` runs, so the watchdog restores the
   newest table, never an older one that might be more open (reading a committed change back can
   fail).
+
+## Update (2026-12): frames that bypass the IP stack
+
+The same review showed that both layers act on the IP stack only: a container in the namespace
+with `NET_RAW`, which Docker grants by default, can write whole frames to eth0 through a packet
+socket, and they leave without passing either. A third, independent piece now sits on eth0's
+egress hook (`table netdev piavpn_egress`). It cannot use marks (`NET_RAW` can forge them) or
+connection tracking (not available on that hook); it accepts what carries a route, which only
+the IP stack gives a packet, and ARP. Anything the IP stack sends has passed the firewall, so the
+filter adds no exception of its own, and it is the same table in every state. It needs Linux
+5.16, so piavpn skips it, with a warning, where nft cannot load it; it does not cover every
+`NET_RAW` path (AF_XDP), so no container in the namespace may keep `NET_RAW`.

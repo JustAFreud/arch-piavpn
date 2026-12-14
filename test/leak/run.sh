@@ -287,6 +287,32 @@ else
   fail "connected: no WireGuard traffic captured; the probes did not test the tunnel"
 fi
 
+# ---- A container with NET_RAW, which Docker gives unless it is dropped. -----
+# It writes frames to eth0 through a packet socket, which no hook of table inet
+# piavpn sees: the egress filter must drop them, and piavpn must say so.
+state="a container with NET_RAW"
+echo "==> state: $state"
+capture_start "$state"
+if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw \
+    >"$STACK_WORK/raw.out" 2>&1; then
+  pass "$state: it wrote $(grep -c '^raw frame' "$STACK_WORK/raw.out") frames to eth0 directly"
+else
+  fail "$state: the probe could not write frames, so nothing was tested:"
+  cat "$STACK_WORK/raw.out" >&2
+fi
+capture_stop
+check_capture "$state"
+if docker exec "$(vpn)" piavpn status | grep -q "frames written directly to eth0 dropped"; then
+  pass "$state: piavpn status shows the dropped frames"
+else
+  fail "$state: piavpn status does not show the dropped frames"
+fi
+if wait_for 45 log_has vpn "dropped frames written directly to eth0"; then
+  pass "$state: the watchdog logged it"
+else
+  fail "$state: the watchdog did not log it"
+fi
+
 # ---- Tampering: each layer alone must still hold. --------------------------
 DOCKER_HOST_OK=1
 tamper_state "firewall table deleted" \
@@ -296,6 +322,8 @@ tamper_state "catch-all routing rule deleted" \
   "ip rule del pref 32765" "! ip rule show pref 32765 | grep -q 51820" "ip rule show pref 32765 | grep -q 51820"
 tamper_state "unreachable route deleted" \
   "ip route del unreachable default table 51820" "! ip route show table 51820 | grep -q unreachable" "ip route show table 51820 | grep -q unreachable"
+tamper_state "egress filter deleted" \
+  "nft delete table netdev piavpn_egress" "! nft list table netdev piavpn_egress" "nft list table netdev piavpn_egress"
 
 expect_state "after the tampering" CONNECTED
 

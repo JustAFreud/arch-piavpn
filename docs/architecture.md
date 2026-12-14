@@ -342,6 +342,18 @@ because Docker's DNS rules live in the same namespace.
 `Verify` checks the live table against invariants (default-drop policies, only known accept
 rules, IPv6 dropped first) independently of the template. The health check uses it.
 
+A second table, `netdev piavpn_egress` (`internal/firewall/egress.nft`), sits on eth0's egress
+hook, the last point before a frame reaches the device. Table inet piavpn sees only what the IP
+stack sends; a process with `NET_RAW` can also write frames to eth0 through a packet socket,
+which skip every IP hook. The egress filter accepts only packets that carry a route, which every
+packet the IP stack sends does and a frame written directly does not (`meta rtclassid`, the
+route's realm, matches nothing without a route), and ARP. It drops and counts the rest
+(`raw_frames`), queued or not (`PACKET_QDISC_BYPASS`). It is the same in every state, so it is
+applied in its own transaction, beside the inet table, on kernels that can load it (the egress
+hook needs Linux 5.16, and route realms `CONFIG_IP_ROUTE_CLASSID`); elsewhere piavpn warns at
+startup. Other ways for a `NET_RAW` holder to send (AF_XDP) are not covered, which is why no
+container in the namespace may keep it.
+
 ### Routing (`internal/netcfg`)
 
 | Priority | Rule | Why |
@@ -362,11 +374,12 @@ them, removing any rule that is neither piavpn's nor the kernel's (a second rule
 included). It also removes every route that could take unmarked traffic around the tunnel
 table: a unicast route in the local table, a route through a gateway in the main table (its
 default routes and the on-link routes of Docker's networks stay), and anything in the tunnel
-table but the tunnel's routes and the unreachable default. Each repair is logged as "drift
-detected" (see `docs/troubleshooting.md`).
+table but the tunnel's routes and the unreachable default. It restores the egress filter if it
+changed or went missing, and logs any frames the filter dropped since the last check. Each
+repair is logged as "drift detected" (see `docs/troubleshooting.md`).
 
 `piavpn health`, Docker's health check, is healthy only when the setup checks pass, the live
-firewall and routing hold the kill switch's rules, the supervisor reports `CONNECTED`, and `wg0`
+firewall, egress filter (where the kernel can load it) and routing hold the kill switch's rules, the supervisor reports `CONNECTED`, and `wg0`
 itself has a peer with a handshake under 3 minutes old (the status file alone could be left over
 from a core that died). qBittorrent starts only once the gateway is healthy, so it never starts
 without a tunnel; if the tunnel drops later, the kill switch keeps its traffic in.
