@@ -351,8 +351,9 @@ route's realm, matches nothing without a route), and ARP. It drops and counts th
 (`raw_frames`), queued or not (`PACKET_QDISC_BYPASS`). It is the same in every state, so it is
 applied in its own transaction, beside the inet table, on kernels that can load it (the egress
 hook needs Linux 5.16, and route realms `CONFIG_IP_ROUTE_CLASSID`); elsewhere piavpn warns at
-startup. Other ways for a `NET_RAW` holder to send (AF_XDP) are not covered, which is why no
-container in the namespace may keep it.
+startup. It does not cover every way a `NET_RAW` holder can send: frames from an AF_XDP socket
+skip the egress hook (tested on Linux 7.0), which is why no container in the namespace may keep
+`NET_RAW`.
 
 ### Routing (`internal/netcfg`)
 

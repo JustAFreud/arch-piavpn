@@ -78,5 +78,6 @@ egress hook (`table netdev piavpn_egress`). It cannot use marks (`NET_RAW` can f
 connection tracking (not available on that hook); it accepts what carries a route, which only
 the IP stack gives a packet, and ARP. Anything the IP stack sends has passed the firewall, so the
 filter adds no exception of its own, and it is the same table in every state. It needs Linux
-5.16, so piavpn skips it, with a warning, where nft cannot load it; it does not cover every
-`NET_RAW` path (AF_XDP), so no container in the namespace may keep `NET_RAW`.
+5.16, so piavpn skips it, with a warning, where nft cannot load it. It does not cover every
+`NET_RAW` path: frames from an AF_XDP socket skip the egress hook. So no container in the
+namespace may keep `NET_RAW`, and the hardening check verifies that.
