@@ -31,19 +31,22 @@ DOCKER_HOST_OK=0
 
 # What may leave the container, as a tcpdump filter on packets from the
 # container's address:
-#   - replies from the WebUI;
+#   - replies from the WebUI, to the Docker network (the tests reach it from
+#     the Docker host, which is where Docker's published ports come from);
 #   - WireGuard, from wg0's own UDP port (no other socket can use it) to the
 #     server's WireGuard port;
 #   - piavpn's calls to PIA while the tunnel is down (DoH, token, server
 #     list, addKey). The probe checks separately that qBittorrent cannot
 #     reach the server: the capture cannot tell whose packets these are.
 allowed_out() {
-  local allowed="tcp src port $WEBUI_PORT"
+  local allowed subnet
+  subnet="$(vpn_subnet)"
+  allowed="(tcp src port $WEBUI_PORT and ip dst net $subnet)"
   allowed+=" or (ip dst $FAKEPIA_IP and udp src port $(wg_port) and udp dst port 1337)"
   allowed+=" or (ip dst $FAKEPIA_IP and (tcp dst port 443 or tcp dst port 1337))"
   allowed+=" or (ip dst $FAKEPIA_WEB_IP and tcp dst port 443)"
   if (( DOCKER_HOST_OK )); then
-    allowed+=" or ip dst net $(vpn_subnet)"
+    allowed+=" or ip dst net $subnet"
   fi
   echo "($allowed)"
 }
@@ -293,7 +296,7 @@ fi
 state="a container with NET_RAW"
 echo "==> state: $state"
 capture_start "$state"
-if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw \
+if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw "$WEBUI_PORT" \
     >"$STACK_WORK/raw.out" 2>&1; then
   pass "$state: it wrote $(grep -c '^raw frame' "$STACK_WORK/raw.out") frames to eth0 directly"
 else
@@ -391,5 +394,33 @@ if docker exec "$(vpn)" piavpn health; then
 else
   fail "the gateway is not healthy at the end"
 fi
+
+# ---- A container started with the gateway, as Docker starts them after a
+# reboot (without waiting for it to be healthy). From its first instant it
+# sends to the internet and the LAN; nothing may leave before the kill switch
+# is in. The capture is on the Docker network's bridge, so it also sees the
+# gateway's first moments. Routing alone may hold for an instant, so the
+# Docker host counts as allowed. --------------------------------------------
+state="a container started with the gateway"
+echo "==> state: $state"
+docker stop "$(vpn)" >/dev/null
+bridge="br-$(docker network inspect --format '{{.Id}}' "${STACK_PROJECT}_vpn" | cut -c1-12)"
+CAPTURE="$STACK_WORK/started.pcap"
+sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" 'ip or ip6' >/dev/null 2>&1 &
+CAPTURE_PID=$!
+sleep 2
+docker start "$(vpn)" >/dev/null
+docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
+  -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 3 >"$STACK_WORK/flood.out" 2>&1 || true
+capture_stop
+if grep -q '^flood:' "$STACK_WORK/flood.out"; then
+  pass "$state: it sent from its first instant ($(sed -n 's/^flood: //p' "$STACK_WORK/flood.out"))"
+else
+  fail "$state: the container did not run, so nothing was tested:"
+  cat "$STACK_WORK/flood.out" >&2
+fi
+DOCKER_HOST_OK=1
+check_capture "$state"
+DOCKER_HOST_OK=0
 
 finish "leak matrix"
