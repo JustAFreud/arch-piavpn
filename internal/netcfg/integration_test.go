@@ -6,11 +6,13 @@ package netcfg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +80,10 @@ func TestLiveRoutingDecisions(t *testing.T) {
 		{"WireGuard packets use the normal route", "198.51.100.7", firewall.MarkWireGuard, "dev eth0"},
 		{"bootstrap calls use the normal route", "203.0.113.10", firewall.MarkBootstrap, "dev eth0"},
 		{"WebUI replies use the normal route", "192.168.1.50", firewall.MarkWebUI, "dev eth0"},
+		// Rule 110 does not look at the destination: a WebUI client
+		// anywhere is answered through eth0 (see the next test for which
+		// sockets carry the mark).
+		{"WebUI replies reach a client on the internet too", "8.8.8.8", firewall.MarkWebUI, "dev eth0"},
 		{"DNS forwarder traffic goes to the tunnel table", "9.9.9.9", firewall.MarkDNS, unreachable},
 		{"the Docker subnet stays reachable", "192.0.2.1", 0, "dev eth0"},
 		{"LAN addresses do not leak to the Docker gateway", "192.168.1.50", 0, unreachable},
@@ -98,6 +104,56 @@ func TestLiveRoutingDecisions(t *testing.T) {
 	sh(t, "ip link del wg0")
 	if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
 		t.Errorf("after the tunnel interface vanished: %q, want unreachable", got)
+	}
+}
+
+// With net.ipv4.tcp_fwmark_accept, which the setup checks require, a socket
+// accepted on a listening socket takes the mark of the connection's first
+// packet, and keeps it. With the firewall gone, nothing marks new
+// connections, so only WebUI connections accepted while it was in place
+// still route by the main table (rule 110), each to the client that opened
+// it: a connected socket has no other destination.
+func TestLiveAcceptedSocketKeepsTheMarkOfItsFirstPacket(t *testing.T) {
+	setup(t)
+	sh(t, "sysctl -qw net.ipv4.tcp_fwmark_accept=1")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	for _, mark := range []uint32{firewall.MarkWebUI, 0} {
+		d := net.Dialer{Timeout: 2 * time.Second, Control: func(_, _ string, c syscall.RawConn) error {
+			var serr error
+			err := c.Control(func(fd uintptr) {
+				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, int(mark))
+			})
+			return errors.Join(err, serr)
+		}}
+		client, err := d.DialContext(context.Background(), "tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := server.(*net.TCPConn).SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		var gerr error
+		if err := raw.Control(func(fd uintptr) {
+			got, gerr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK)
+		}); err != nil || gerr != nil {
+			t.Fatal(err, gerr)
+		}
+		if uint32(got) != mark { //nolint:gosec // a mark read back from the kernel
+			t.Errorf("a connection whose first packet had mark 0x%x was accepted with mark 0x%x", mark, got)
+		}
+		_ = client.Close()
+		_ = server.Close()
 	}
 }
 

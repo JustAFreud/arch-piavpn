@@ -31,7 +31,11 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
 
 ## Consequences
 - Deleting either layer alone still leaks nothing to the internet; the leak matrix
-  (`test/leak/run.sh`) removes each one in turn and captures what leaves.
+  (`test/leak/run.sh`) removes each one in turn and captures what leaves. With the firewall
+  removed, WebUI connections it accepted keep answering their clients, wherever they are: the
+  kernel gave each one's socket the connection's mark when it was accepted, and rule 110 routes
+  that mark by the main table. A connected socket reaches only its own client, and nothing marks
+  new connections without the firewall.
 - With the firewall removed, routing alone still lets unmarked traffic reach the Docker network
   (in practice, the Docker host). The kernel's reverse-path filter needs that route: it checks
   the sender of every incoming packet, ARP included, with an unmarked lookup, so without it the

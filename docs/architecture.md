@@ -287,7 +287,12 @@ In:
 ## The kill switch: two independent layers
 
 Either layer alone keeps traffic off the internet. The leak matrix (`make leak`) removes each
-one in turn and checks this.
+one in turn and checks this. One exception is by design: routing alone still lets a WebUI
+connection that was accepted while the firewall was in place answer its client. Its socket took
+the connection's mark `0x1` when it was accepted (`net.ipv4.tcp_fwmark_accept`) and keeps it, and
+rule 110 routes that mark by the main table, whatever the address. A connected socket can only
+send to the client that opened it, and with the firewall gone nothing marks new connections, so
+nothing else gets this route.
 
 ### Socket marks
 
