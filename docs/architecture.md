@@ -195,8 +195,10 @@ A forwarder on `127.0.0.1:53` (UDP and TCP) answers every DNS query in the names
   whatever server it was addressed to: Docker's resolver (`127.0.0.11`, which resolv.conf
   names), a hardcoded `8.8.8.8`, an edited resolv.conf. Nothing may reach Docker's resolver on
   its own port. The vpn service also sets `dns: [127.0.0.1]`, so that Docker's resolver would
-  forward to the forwarder even without the firewall; the setup checks fail without it
-  (otherwise, on a host whose resolver is on loopback, Docker forwards from the host's network).
+  forward to the forwarder even without the firewall (otherwise, on a host whose resolver is on
+  loopback, Docker forwards from the host's network); the setup checks warn without it. Only a
+  warning: containers sharing the namespace can edit its resolv.conf, and a check that stopped
+  startup would let them keep the tunnel down.
 - **Upstream (`DNS_MODE`):**
   - `doh` (default): DNS-over-HTTPS to the provider's fixed addresses (`DNS_PROVIDER`). HTTP/2
     connections are kept and reused, and checked with pings.

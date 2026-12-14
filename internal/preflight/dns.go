@@ -17,13 +17,19 @@ const forwarder = "127.0.0.1"
 // sees the queries.
 const dockerResolver = "127.0.0.11"
 
-// checkDNS makes sure the namespace's resolver ends at piavpn's forwarder:
-// either resolv.conf names it, or it names only Docker's resolver and Docker
-// forwards only to it. Containers sharing the namespace share this file.
+// checkDNS warns unless the namespace's resolver ends at piavpn's
+// forwarder: either resolv.conf names it, or it names only Docker's resolver
+// and Docker forwards only to it. The firewall sends every query to the
+// forwarder anyway; the setting is what keeps Docker's resolver inside the
+// namespace should the firewall be missing.
+//
+// It is a warning, not an error: containers sharing the namespace share this
+// file and can edit it (Docker then keeps the edit across restarts), so a
+// check that stopped startup would let any of them keep the tunnel down.
 func checkDNS(sys System) []Problem {
 	data, err := fs.ReadFile(sys.FS, "etc/resolv.conf")
 	if err != nil {
-		return []Problem{{Error, "dns", "cannot read /etc/resolv.conf: " + err.Error()}}
+		return []Problem{{Warning, "dns", "cannot read /etc/resolv.conf: " + err.Error()}}
 	}
 	var servers []string
 	upstreams := ""
@@ -52,6 +58,7 @@ func checkDNS(sys System) []Problem {
 	default:
 		where = "/etc/resolv.conf names " + strings.Join(servers, ", ")
 	}
-	return []Problem{{Error, "dns", where + ", not only to piavpn's forwarder (127.0.0.1), so lookups could leave " +
-		"outside the tunnel; set dns: [127.0.0.1] on the vpn service, and nothing else, then recreate it"}}
+	return []Problem{{Warning, "dns", where + ", not only to piavpn's forwarder (127.0.0.1); the firewall sends every " +
+		"query to the forwarder, but without it lookups could leave through the host; set dns: [127.0.0.1] on the vpn " +
+		"service, and nothing else, then recreate it"}}
 }

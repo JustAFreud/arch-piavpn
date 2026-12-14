@@ -67,11 +67,13 @@ and last error.
 - **Fix:** set `VPN_SUBNET` in `.env` to a range outside `10.0.0.0/8` (default `172.29.0.0/24`), then
   `docker compose down && docker compose up -d`. Pick a range no other Docker network or LAN uses.
 
-### "DNS does not go to piavpn's forwarder" or "… not only to piavpn's forwarder"
-- The `vpn` service lacks `dns: [127.0.0.1]`, or lists another server beside it. Without it,
-  Docker's resolver forwards to the host's resolvers, and if the host's resolver is on loopback
-  (systemd-resolved) it does so from the host's network, where the kill switch cannot see it.
-  piavpn keeps the network closed and the container unhealthy (`setup checks fail (dns)`).
+### "… not only to piavpn's forwarder" warning
+- The `vpn` service lacks `dns: [127.0.0.1]`, or lists another server beside it, or something in
+  the vpn container's network edited `/etc/resolv.conf` (containers sharing the network share the
+  file). The firewall still sends every query to piavpn's forwarder. But should the firewall be
+  missing, Docker's resolver would forward to the host's resolvers, and if the host's resolver is
+  on loopback (systemd-resolved) it does so from the host's network, where the kill switch cannot
+  see it.
 - **Fix:** set `dns: [127.0.0.1]`, and nothing else, on the `vpn` service as in the provided
   `compose.yaml`, then `docker compose up -d --force-recreate`. Check with
   `docker compose exec vpn grep ExtServers /etc/resolv.conf`: it shows `[127.0.0.1]`.

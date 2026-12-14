@@ -12,7 +12,7 @@ forwarded from the host's namespace, outside any kill switch.
 nftables rule redirects every other port-53 packet to it, including those for Docker's resolver
 (`127.0.0.11`), whose own port nothing in the namespace may reach. Both are needed: the setting
 keeps Docker's resolver inside the namespace should the firewall be missing, and the rule keeps
-DNS on the forwarder should the setting be missing. piavpn refuses to start without the setting. Upstream is DNS-over-HTTPS to fixed IPs
+DNS on the forwarder should the setting be missing. piavpn warns without the setting. Upstream is DNS-over-HTTPS to fixed IPs
 (Quad9 by default; Cloudflare, Mullvad, custom, plain-through-tunnel and PIA's DNS are options).
 When the tunnel is down it answers SERVFAIL immediately and never falls back to plaintext.
 
@@ -42,6 +42,11 @@ forwards to the forwarder. Without the setting, on a host whose own resolver is 
 (systemd-resolved), Docker forwards them from the host's network namespace, outside every rule
 here, and nothing reported it. Now the redirect sends queries for `127.0.0.11:53` to the
 forwarder too (it runs before Docker's own redirect of that address), the output chain drops
-anything else sent to `127.0.0.11`, and the setup checks fail, with the fix, when
+anything else sent to `127.0.0.11`, and the setup checks warn, with the fix, when
 `/etc/resolv.conf` does not end at the forwarder. Docker's resolver serves nothing in this
 namespace: container names are of no use where nothing may reach the Docker network.
+
+The check is a warning, not an error that stops startup: every container sharing the namespace
+shares its `/etc/resolv.conf` and can rewrite it, and Docker then keeps the edited file across
+restarts. Stopping on it would let any of them keep the tunnel down. With the redirect, the
+setting only matters when the firewall is missing, which the health check already reports.

@@ -84,28 +84,29 @@ func TestProblems(t *testing.T) {
 		}, Error, "network_mode: host"},
 		// Found by the security audit (A-010): without dns:, Docker's resolver
 		// forwards from the host's network when the host's resolver is on
-		// loopback, and no rule in the namespace sees it.
+		// loopback, and no rule in the namespace sees it. The firewall now
+		// keeps queries from it; the setting is a second line, so a warning.
 		{"no dns setting, host resolver on loopback", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte(dockerResolvConf("[host(127.0.0.53)]"))
-		}, Error, "forwards to [host(127.0.0.53)], not only to piavpn's forwarder (127.0.0.1), so lookups could leave outside the tunnel; set dns: [127.0.0.1]"},
+		}, Warning, "forwards to [host(127.0.0.53)], not only to piavpn's forwarder (127.0.0.1); the firewall sends every query to the forwarder, but without it lookups could leave through the host; set dns: [127.0.0.1]"},
 		{"no dns setting, host resolver on the LAN", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte(dockerResolvConf("[192.168.1.1]"))
-		}, Error, "dns: [127.0.0.1]"},
+		}, Warning, "dns: [127.0.0.1]"},
 		{"a second dns server", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte(dockerResolvConf("[127.0.0.1 9.9.9.9]"))
-		}, Error, "dns: [127.0.0.1]"},
+		}, Warning, "dns: [127.0.0.1]"},
 		{"Docker's comment missing", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte("nameserver 127.0.0.11\n")
-		}, Error, "does not say where it forwards"},
+		}, Warning, "does not say where it forwards"},
 		{"resolv.conf edited to another server", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte("nameserver 127.0.0.1\nnameserver 1.1.1.1\n")
-		}, Error, "names 127.0.0.1, 1.1.1.1"},
+		}, Warning, "names 127.0.0.1, 1.1.1.1"},
 		{"resolv.conf without a server", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte("search .\n")
-		}, Error, "names no server"},
+		}, Warning, "names no server"},
 		{"resolv.conf missing", func(f fstest.MapFS, _ *[]Interface) {
 			delete(f, "etc/resolv.conf")
-		}, Error, "cannot read /etc/resolv.conf"},
+		}, Warning, "cannot read /etc/resolv.conf"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
