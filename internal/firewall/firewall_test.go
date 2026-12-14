@@ -132,3 +132,65 @@ func TestVerifyLive(t *testing.T) {
 		t.Errorf("missing table: %v", p)
 	}
 }
+
+// kernelNFT models the kernel for one apply: "-f" commits the table, and the
+// listing shows whichever table is installed (the fixture, with the forwarded
+// port standing for which one). The next listing can be made to fail once.
+type kernelNFT struct {
+	fixture      []byte
+	installed    string
+	failNextList bool
+	commits      []string
+}
+
+func (k *kernelNFT) open() bool { return strings.Contains(k.installed, "elements = { 47000 }") }
+
+func (k *kernelNFT) Run(_ context.Context, stdin string, args ...string) ([]byte, error) {
+	switch {
+	case len(args) == 2 && args[0] == "-f":
+		k.installed = stdin
+		k.commits = append(k.commits, map[bool]string{true: "port 47000 open", false: "port closed"}[k.open()])
+		return nil, nil
+	case len(args) > 0 && args[0] == "-j":
+		if k.failNextList {
+			k.failNextList = false
+			return nil, errors.New("fork/exec /usr/sbin/nft: resource temporarily unavailable")
+		}
+		if k.open() {
+			return k.fixture, nil
+		}
+		return bytes.Replace(k.fixture, []byte("47000"), []byte("47999"), 1), nil
+	}
+	return nil, errors.New("unexpected nft call")
+}
+
+// The transaction commits, then reading it back fails: the kernel holds the
+// new table, and the watchdog must keep it, not go back to the older, more
+// open one (found by the security validation, V-01).
+func TestRepairNeverRestoresAnOlderSpec(t *testing.T) {
+	ctx := context.Background()
+	k := &kernelNFT{fixture: liveFixture(t)}
+	fw := New(k)
+	open := goldenSpecs["full"] // the endpoint, bootstrap addresses and forwarded port 47000
+	if err := fw.Apply(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := open
+	closed.ForwardedPort, closed.BootstrapIPs = 0, nil
+	k.failNextList = true
+	if err := fw.Apply(ctx, closed); err == nil {
+		t.Fatal("Apply reported success although reading the table back failed")
+	}
+	if got := fw.Spec(); got.ForwardedPort != 0 || len(got.BootstrapIPs) != 0 {
+		t.Errorf("Spec() = %+v, want the closed spec just asked for", got)
+	}
+
+	fw.Repair(ctx, discardLogger())
+	if k.open() {
+		t.Errorf("the watchdog re-opened the older table; commits: %v", k.commits)
+	}
+	if p := fw.Check(ctx); len(p) != 0 {
+		t.Errorf("problems after the repair: %v", p)
+	}
+}

@@ -278,11 +278,10 @@ func (s *Supervisor) setForwardedPort(ctx context.Context, port uint16) error {
 		return nil
 	}
 	s.spec.ForwardedPort = port
-	err := s.firewall.Apply(ctx, s.spec)
-	if err != nil {
-		s.spec.ForwardedPort = 0 // the apply was atomic: nothing changed, so retry next time
-	}
-	return err
+	// Even on error the firewall keeps this spec as the one its watchdog
+	// restores, so s.spec stays in step with it: a later close is never
+	// skipped because the record said the port was already closed.
+	return s.firewall.Apply(ctx, s.spec)
 }
 
 // Run drives the state machine until ctx ends. It never returns early on

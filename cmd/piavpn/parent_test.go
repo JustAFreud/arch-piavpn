@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -83,6 +84,47 @@ func TestParentRestartsTheCore(t *testing.T) {
 		t.Errorf("kill switch events %v; the network must be closed first", events)
 	}
 	waitFor(t, logs, "the firewall and routing stay in place")
+}
+
+// With neither layer of the kill switch in place the namespace is open; the
+// parent exits rather than run the core in it (Docker then removes the
+// namespace's interface).
+func TestParentExitsWhenTheNetworkCannotBeClosed(t *testing.T) {
+	ks := useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	ks.closeErr = fmt.Errorf("%w: routing: operation not permitted; firewall: operation not permitted", errNetworkOpen)
+	logs := &syncBuffer{}
+	if code := runParent(context.Background(), logs); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	if !strings.Contains(logs.String(), "cannot close the network") {
+		t.Errorf("log does not say why:\n%s", logs)
+	}
+	select {
+	case <-cores:
+		t.Error("the core was started in an open network")
+	default:
+	}
+}
+
+// When one layer is in place the parent keeps retrying the other.
+func TestParentRetriesAPartlyClosedNetwork(t *testing.T) {
+	ks := useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	defer retryDelayForTest(retryDelayForTest(time.Millisecond))
+	ks.closeErrs = 2
+	ctx, cancel := context.WithCancel(context.Background())
+	logs := &syncBuffer{}
+	done := make(chan int)
+	go func() { done <- runParent(ctx, logs) }()
+	<-cores
+	cancel()
+	if code := <-done; code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	if n := strings.Count(logs.String(), "closing the network failed; retrying"); n != 2 {
+		t.Errorf("%d retries logged, want 2:\n%s", n, logs)
+	}
 }
 
 func TestParentKillsACoreThatIgnoresSIGTERM(t *testing.T) {

@@ -1,0 +1,5 @@
+# Leak matrix: nft cannot load rules (a host kernel without nf_tables).
+services:
+  vpn:
+    volumes:
+      - ./test/leak/nft-fails.sh:/usr/sbin/nft:ro

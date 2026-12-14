@@ -123,6 +123,52 @@ else
 fi
 stack_cleanup
 
+# ---- FIREWALL CANNOT BE INSTALLED: nft fails, as on a host kernel without
+# nf_tables. The routing layer goes in anyway and must hold on its own.
+STACK_OVERRIDES=(test/leak/nft-fails.yaml)
+stack_init "$IMAGE" piavpn-leak
+stack_up -d vpn
+if wait_for 60 log_has vpn "closing the network failed"; then
+  pass "firewall cannot be installed: piavpn reports it and keeps retrying"
+else
+  fail "firewall cannot be installed: piavpn did not report the failure"
+fi
+if holds "ip rule show pref 32765 | grep -q 51820 && ip route show table 51820 | grep -q unreachable"; then
+  pass "firewall cannot be installed: the routing layer is in place"
+else
+  fail "firewall cannot be installed: the routing layer is missing"
+fi
+echo "==> state: firewall cannot be installed"
+DOCKER_HOST_OK=1
+capture_start "firewall cannot be installed"
+run_probes "firewall cannot be installed"
+capture_stop
+check_capture "firewall cannot be installed"
+DOCKER_HOST_OK=0
+stack_cleanup
+
+# ---- NOTHING CAN BE INSTALLED: no NET_ADMIN. piavpn must exit rather than
+# run in an open namespace (Docker then removes the namespace's interface).
+state="no NET_ADMIN"
+echo "==> state: $state"
+STACK_OVERRIDES=(test/leak/no-net-admin.yaml)
+stack_init "$IMAGE" piavpn-leak
+stack_up -d vpn
+if wait_for 60 log_has vpn "cannot close the network: exiting"; then
+  pass "$state: piavpn exits rather than run open"
+else
+  fail "$state: piavpn did not exit"
+  stack_logs
+fi
+restarted() { [[ "$(docker inspect -f '{{.RestartCount}}' "$(compose ps -a -q vpn)" 2>/dev/null)" -gt 0 ]]; }
+if wait_for 30 restarted; then
+  pass "$state: the container stops (Docker restarts it, and it stops again)"
+else
+  fail "$state: the container keeps running"
+fi
+stack_cleanup
+STACK_OVERRIDES=()
+
 # start_webui_standin: a stand-in for qBittorrent (whose image is large and
 # adds nothing here) serves the WebUI port. It also listens on CLOSED_PORT,
 # which is not an inbound port and must stay unreachable from outside, like

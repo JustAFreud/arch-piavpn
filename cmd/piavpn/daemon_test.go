@@ -38,7 +38,8 @@ func (s *syncBuffer) String() string {
 type fakeKillSwitch struct {
 	mu        sync.Mutex
 	events    []string
-	closeErrs int // fail Close this many times first
+	closeErrs int   // fail Close this many times first
+	closeErr  error // then, if set, fail every Close with it
 	problems  []string
 	opened    firewall.Spec
 }
@@ -57,7 +58,7 @@ func (f *fakeKillSwitch) Close(context.Context) error {
 		f.closeErrs--
 		return errors.New("nft: not ready")
 	}
-	return nil
+	return f.closeErr
 }
 
 func (f *fakeKillSwitch) Apply(_ context.Context, spec firewall.Spec) error {

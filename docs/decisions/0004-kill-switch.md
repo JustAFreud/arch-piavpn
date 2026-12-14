@@ -45,3 +45,17 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
   entries for an hour), for `piavpn status`. It is filled by its own rule before the drop, so a
   full set changes nothing (`TestLiveFullBlockedSetStillDrops`). The drift check ignores only
   that set's contents.
+
+## Update (2026-12): installing the layers independently
+
+A security review found that the two layers were not independent when they were installed:
+piavpn installed the firewall first and stopped at its error, so a host kernel that could not
+load it left the namespace with no kill switch at all, while piavpn kept the container running.
+Now:
+- the routing goes in first (it needs no `nft`), and each layer is attempted even if the other
+  fails, so either one alone closes the namespace;
+- if neither can be installed, the parent exits rather than keep an open namespace alive;
+  Docker then removes its interface;
+- a firewall change records the spec asked for before `nft` runs, so the watchdog restores the
+  newest table, never an older one that might be more open (reading a committed change back can
+  fail).

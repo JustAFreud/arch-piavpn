@@ -42,16 +42,19 @@ type Firewall struct {
 	nft Runner
 
 	mu       sync.Mutex
-	spec     Spec
-	expected string // normalized live table right after the last apply
+	spec     Spec   // the spec last asked for, which Repair restores
+	expected string // normalized live table right after the last apply; "" if unknown
 }
 
 // New returns a Firewall that uses nft to change the kernel's ruleset.
 func New(nft Runner) *Firewall { return &Firewall{nft: nft} }
 
 // Apply replaces the table with one rendered from spec, in one transaction,
-// then reads it back and checks the invariants. On error the previous table
-// stays in place (nft applies all or nothing).
+// then reads it back and checks the invariants. On error the kernel may hold
+// either table: nft applies all or nothing, but reading the result back can
+// fail after it committed. So the spec is recorded first, and the watchdog's
+// Repair brings the kernel to it; it never goes back to an older spec, which
+// might be more open than the one asked for.
 func (f *Firewall) Apply(ctx context.Context, spec Spec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -63,6 +66,7 @@ func (f *Firewall) applyLocked(ctx context.Context, spec Spec) error {
 	if err != nil {
 		return err
 	}
+	f.spec, f.expected = spec, ""
 	if _, err := f.nft.Run(ctx, script, "-f", "-"); err != nil {
 		return fmt.Errorf("applying firewall: %w", err)
 	}
@@ -73,12 +77,11 @@ func (f *Firewall) applyLocked(ctx context.Context, spec Spec) error {
 	if v := Verify(live); len(v) > 0 {
 		return fmt.Errorf("applied firewall fails its invariants: %s", strings.Join(v, "; "))
 	}
-	f.spec = spec
 	f.expected, err = normalize(live)
 	return err
 }
 
-// Spec returns the spec last applied.
+// Spec returns the spec last asked for.
 func (f *Firewall) Spec() Spec {
 	f.mu.Lock()
 	defer f.mu.Unlock()
