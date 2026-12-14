@@ -8,7 +8,7 @@
 # fails. The report job, the only one that can write issues, then keeps one
 # issue per check: it opens one on a failure, comments when the finding
 # changes, and closes it when the check passes again. How to act on each:
-# docs/development.md, "Nightly checks".
+# docs/maintenance.md, "Nightly checks".
 name: nightly
 
 on:
@@ -395,7 +395,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          advice="What to do: docs/development.md, \"Nightly checks\"."
+          advice="What to do: docs/maintenance.md, \"Nightly checks\"."
           # report CHECK TITLE [JOB...]: the check failed if any of its jobs did.
           report() {
             local check="$1" title="$2" result job file

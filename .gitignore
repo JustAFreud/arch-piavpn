@@ -22,3 +22,6 @@ coverage.html
 
 # Personal Claude Code settings (machine-specific)
 .claude/settings.local.json
+
+# Written by make soak (test/soak/run.sh)
+soak-metrics.tsv

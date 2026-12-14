@@ -351,6 +351,7 @@ new one: `docker tag arch-piavpn:dev arch-piavpn:previous`.
 | `docs/troubleshooting.md` | Known failure modes: symptom, how to confirm, fix |
 | `docs/security.md` | Threat model: what is protected, from whom, and the tests for each protection |
 | `docs/development.md` | Development environment, everyday commands, the test stack and fake PIA, adding a setting |
+| `docs/maintenance.md` | Looking after the repository: nightly issues, dependency updates, failed checks and releases |
 | `docs/decisions/` | Architecture decision records |
 | `SECURITY.md` | How to report a vulnerability |
 
