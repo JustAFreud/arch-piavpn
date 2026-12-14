@@ -37,41 +37,38 @@ func (e *BindError) Error() string { return "PIA refused to bind the port: " + e
 // PortForwardClient asks the server we are connected to for a forwarded
 // port, and keeps it bound. The calls go to the server's WireGuard address,
 // as in PIA's own scripts; with an unmarked socket that address is routed
-// through the tunnel. The certificate is checked as for addKey (serverTLS).
+// through the tunnel. The certificate is checked as for addKey: PIA's pinned
+// CA, under the server's name.
 type PortForwardClient struct {
-	Dial            DialFunc // unmarked, so the calls travel inside the tunnel
-	CA, PublicRoots *x509.CertPool
+	Dial DialFunc // unmarked, so the calls travel inside the tunnel
+	CA   *x509.CertPool
 }
 
 // GetSignature asks server s for a forwarded port.
-func (c *PortForwardClient) GetSignature(ctx context.Context, r Region, s Server, token config.Secret) (*Grant, error) {
+func (c *PortForwardClient) GetSignature(ctx context.Context, s Server, token config.Secret) (*Grant, error) {
 	op := fmt.Sprintf("getSignature from %s (%s)", s.CN, s.IP)
-	body, _, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
-		return serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), name, roots, "/getSignature", url.Values{"token": {token.Value()}}, op)
-	})
+	body, err := serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), s.CN, c.CA, "/getSignature", url.Values{"token": {token.Value()}}, op)
 	if err != nil {
 		return nil, err
 	}
 	g, err := parseSignature(body)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return nil, fmt.Errorf("%s: %w", op, redact(err, token))
 	}
 	return g, nil
 }
 
 // BindPort binds (or keeps bound) the grant's port on server s. PIA drops
 // a port that is not bound again within about 15 minutes.
-func (c *PortForwardClient) BindPort(ctx context.Context, r Region, s Server, g *Grant) error {
+func (c *PortForwardClient) BindPort(ctx context.Context, s Server, g *Grant) error {
 	op := fmt.Sprintf("bindPort %d on %s (%s)", g.Port, s.CN, s.IP)
 	q := url.Values{"payload": {g.Payload.Value()}, "signature": {g.Signature.Value()}}
-	body, _, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
-		return serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), name, roots, "/bindPort", q, op)
-	})
+	body, err := serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), s.CN, c.CA, "/bindPort", q, op)
 	if err != nil {
 		return err
 	}
 	if err := parseBind(body); err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		return fmt.Errorf("%s: %w", op, redact(err, g.Payload, g.Signature))
 	}
 	return nil
 }

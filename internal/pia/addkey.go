@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
@@ -31,15 +32,7 @@ type Peer struct {
 	PeerIP    netip.Addr   // our address inside the tunnel
 	ServerVIP netip.Addr   // the server's address inside the tunnel (port forwarding)
 	DNS       []netip.Addr // PIA's resolvers, reachable only through the tunnel
-	TLSMode   string       // how the server's certificate was verified, for the logs
 }
-
-// pinnedCA and publicCA are the two ways a server's API certificate is
-// trusted; see AddKey.
-const (
-	pinnedCA = "pinned PIA CA"
-	publicCA = "public CA (region name)"
-)
 
 // pia10 is PIA's in-tunnel network. Addresses for inside the tunnel must be
 // in it: anything else could steer traffic to the LAN or the internet.
@@ -48,45 +41,26 @@ var pia10 = netip.MustParsePrefix("10.0.0.0/8")
 // AddKeyClient registers WireGuard keys with PIA's servers.
 type AddKeyClient struct {
 	Dial DialFunc
-	// CA is PIA's own CA (assets.PIACAPool). PublicRoots are used for the
-	// fallback; nil means the system's roots.
-	CA, PublicRoots *x509.CertPool
+	// CA is PIA's own CA (assets.PIACAPool), the only one trusted for its
+	// servers' APIs.
+	CA *x509.CertPool
 }
 
-// AddKey registers our public key with a server of region r. The server's
-// certificate is checked as described in serverTLS; the mode used is
-// reported in Peer.TLSMode.
-func (c *AddKeyClient) AddKey(ctx context.Context, r Region, s Server, token config.Secret, pub Key) (*Peer, error) {
+// AddKey registers our public key with server s. Its certificate must be
+// issued by PIA's pinned CA to the server's own name.
+func (c *AddKeyClient) AddKey(ctx context.Context, s Server, token config.Secret, pub Key) (*Peer, error) {
 	addr := netip.AddrPortFrom(s.IP, apiPort)
 	q := url.Values{"pt": {token.Value()}, "pubkey": {pub.String()}}
 	op := fmt.Sprintf("addKey to %s (%s)", s.CN, s.IP)
-	body, mode, err := serverTLS(r, s, c.CA, c.PublicRoots, func(name string, roots *x509.CertPool) ([]byte, error) {
-		return serverGet(ctx, c.Dial, addr, name, roots, "/addKey", q, op)
-	})
+	body, err := serverGet(ctx, c.Dial, addr, s.CN, c.CA, "/addKey", q, op)
 	if err != nil {
 		return nil, err
 	}
 	peer, err := parseAddKey(body, s.IP)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return nil, fmt.Errorf("%s: %w", op, redact(err, token))
 	}
-	peer.TLSMode = mode
 	return peer, nil
-}
-
-// serverTLS runs call with the server's certificate checked against PIA's
-// pinned CA under the server's name. Only if that fails with a certificate
-// error is it tried once more under the region's public pvt.site name with
-// public CAs, which PIA's servers also present. It returns which mode
-// worked, for the logs.
-func serverTLS(r Region, s Server, ca, public *x509.CertPool, call func(name string, roots *x509.CertPool) ([]byte, error)) ([]byte, string, error) {
-	body, err := call(s.CN, ca)
-	var certErr *tls.CertificateVerificationError
-	if err != nil && errors.As(err, &certErr) && r.DNS != "" {
-		body, err = call(r.DNS, public)
-		return body, publicCA, err
-	}
-	return body, pinnedCA, err
 }
 
 // serverGet makes one GET request to a PIA server's HTTPS API at addr,
@@ -95,14 +69,14 @@ func serverTLS(r Region, s Server, ca, public *x509.CertPool, call func(name str
 func serverGet(ctx context.Context, dial DialFunc, addr netip.AddrPort, name string, roots *x509.CertPool, path string, q url.Values, op string) ([]byte, error) {
 	hc := &http.Client{
 		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
+		Transport: noRedirects{&http.Transport{
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return dial(ctx, network, addr.String())
 			},
 			TLSClientConfig:   &tls.Config{RootCAs: roots, ServerName: name, MinVersion: tls.VersionTLS12},
 			DisableKeepAlives: true,
 			Proxy:             nil,
-		},
+		}},
 	}
 	u := url.URL{Scheme: "https", Host: net.JoinHostPort(name, strconv.Itoa(int(addr.Port()))), Path: path, RawQuery: q.Encode()}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -181,4 +155,30 @@ func tunnelAddr(field, s string) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("%s %q is not an address in PIA's 10.0.0.0/8", field, truncate(s))
 	}
 	return a, nil
+}
+
+// redact returns err with the value of each secret, and of each secret's
+// first 16 characters, replaced. The errors of PIA's answers quote the
+// server's text, which could echo what was sent, and errors go to the log.
+func redact(err error, secrets ...config.Secret) error {
+	var be *BindError
+	if errors.As(err, &be) {
+		return &BindError{Message: redactText(be.Message, secrets)}
+	}
+	if text := redactText(err.Error(), secrets); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
+
+func redactText(text string, secrets []config.Secret) string {
+	for _, s := range secrets {
+		v := s.Value()
+		if len(v) < 8 {
+			continue
+		}
+		text = strings.ReplaceAll(text, v, "<redacted>")
+		text = strings.ReplaceAll(text, v[:min(len(v), 16)], "<redacted>")
+	}
+	return text
 }

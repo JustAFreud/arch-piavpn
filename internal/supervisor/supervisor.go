@@ -82,7 +82,7 @@ type PIA interface {
 	ServerList(ctx context.Context) (list *pia.ServerList, fromCache bool, err error)
 	Token(ctx context.Context) (config.Secret, error)
 	InvalidateToken()
-	AddKey(ctx context.Context, r pia.Region, s pia.Server, token config.Secret, pub pia.Key) (*pia.Peer, error)
+	AddKey(ctx context.Context, s pia.Server, token config.Secret, pub pia.Key) (*pia.Peer, error)
 }
 
 // PortForwarder keeps a forwarded port on the connected server
@@ -104,7 +104,6 @@ type Status struct {
 	Endpoint  netip.AddrPort `json:"endpoint,omitzero"`
 	PeerIP    netip.Addr     `json:"peer_ip,omitzero"`
 	ServerVIP netip.Addr     `json:"server_vip,omitzero"`
-	TLSMode   string         `json:"tls_mode,omitempty"`
 	DNS       []netip.Addr   `json:"dns,omitempty"` // PIA's resolvers, reachable only through the tunnel
 	LastError string         `json:"last_error,omitempty"`
 	// PortForwarding is on; Port is the forwarded port while connected,
@@ -342,10 +341,10 @@ func (s *Supervisor) connect(ctx context.Context) {
 	case err == nil:
 		s.failed, s.staleN, s.avoid = 0, 0, ""
 		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region.ID, attempt.server.CN, attempt.peer.Endpoint
-		s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = attempt.peer.PeerIP, attempt.peer.ServerVIP, attempt.peer.TLSMode
+		s.status.PeerIP, s.status.ServerVIP = attempt.peer.PeerIP, attempt.peer.ServerVIP
 		s.status.DNS = attempt.peer.DNS
 		s.set(Connected, nil)
-		s.log.Info("connected", "region", attempt.region.ID, "server", attempt.server.CN, "endpoint", attempt.peer.Endpoint.String(), "tls", attempt.peer.TLSMode)
+		s.log.Info("connected", "region", attempt.region.ID, "server", attempt.server.CN, "endpoint", attempt.peer.Endpoint.String())
 		if s.pf != nil {
 			s.pf.Connected(attempt.region, attempt.server)
 			s.forwardPort(ctx)
@@ -390,7 +389,7 @@ func (s *Supervisor) attempt(ctx context.Context) (attemptResult, error) {
 	if err != nil {
 		return res, err
 	}
-	key, peer, err := s.register(ctx, res.region, res.server)
+	key, peer, err := s.register(ctx, res.server)
 	if err != nil {
 		return res, err
 	}
@@ -463,7 +462,7 @@ func (s *Supervisor) lastServer(r pia.Region) (pia.Server, bool) {
 
 // register creates a new key pair (in memory only, new for every
 // connection) and registers its public half with the server.
-func (s *Supervisor) register(ctx context.Context, region pia.Region, server pia.Server) (wgtypes.Key, *pia.Peer, error) {
+func (s *Supervisor) register(ctx context.Context, server pia.Server) (wgtypes.Key, *pia.Peer, error) {
 	token, err := s.pia.Token(ctx)
 	if err != nil {
 		return wgtypes.Key{}, nil, err
@@ -472,7 +471,7 @@ func (s *Supervisor) register(ctx context.Context, region pia.Region, server pia
 	if err != nil {
 		return wgtypes.Key{}, nil, err
 	}
-	peer, err := s.pia.AddKey(ctx, region, server, token, pia.Key(key.PublicKey()))
+	peer, err := s.pia.AddKey(ctx, server, token, pia.Key(key.PublicKey()))
 	var se *pia.StatusError
 	if errors.As(err, &se) && (se.Status == 401 || se.Status == 403) {
 		s.pia.InvalidateToken() // the next attempt gets a new one
@@ -721,7 +720,7 @@ func (s *Supervisor) set(st State, err error) {
 		s.status.Since = s.now()
 		if st != Connected {
 			s.status.Region, s.status.Server, s.status.Endpoint = "", "", netip.AddrPort{}
-			s.status.PeerIP, s.status.ServerVIP, s.status.TLSMode = netip.Addr{}, netip.Addr{}, ""
+			s.status.PeerIP, s.status.ServerVIP = netip.Addr{}, netip.Addr{}
 			s.status.DNS, s.status.Port = nil, nil
 		}
 	}

@@ -209,13 +209,13 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
   is harmless unless it persists for days: after 7 days without a fresh list piavpn cannot
   connect. Check the host's access to `serverlist.piaservers.net`.
 
-### "server list signature is invalid", "certificate signed by unknown authority", or `tls: public CA (region name)`
+### "server list signature is invalid" or "certificate signed by unknown authority"
 - piavpn checks PIA's server list against PIA's signing key, and each server's certificate
-  against PIA's CA. Both are pinned in the image (`assets/`).
-- `tls: public CA (region name)` in `piavpn status`: the server's certificate did not verify
-  against the pinned CA. piavpn checked it instead under the region's public `pvt.site` name
-  with public CAs, which PIA's servers also present. The connection is verified either way. If
-  it shows on every server, PIA has probably changed its CA; a newer image follows.
+  against PIA's CA. Both are pinned in the image (`assets/`). No other CA is trusted for PIA's
+  servers.
+- `certificate signed by unknown authority` for `addKey`, `getSignature` or `bindPort`, on every
+  server: PIA has probably changed its CA; a newer image follows. On one server only: piavpn
+  tries another.
 - `server list signature is invalid: not signed by PIA's key`: piavpn ignores the list and uses
   its last verified copy (see above). Either PIA changed its key, which affects every user and
   needs a newer image, or something on the way altered the list.

@@ -617,3 +617,18 @@ func TestCacheKeyFoldsASCIIOnly(t *testing.T) {
 		}
 	}
 }
+
+// DNS names compare without case for ASCII letters only (RFC 4343): an
+// answer for a name that is equal only by Unicode case folding is for
+// another name (found by the security validation).
+func TestSameQuestionFoldsASCIIOnly(t *testing.T) {
+	q := func(name string) dnsmessage.Question {
+		return dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
+	}
+	if !sameQuestion(q("Example.COM."), q("example.com.")) {
+		t.Error("ASCII case is not ignored")
+	}
+	if sameQuestion(q("example.com."), q("example.Kom.")) || sameQuestion(q("k.example."), q("K.example.")) {
+		t.Error("a name equal only by Unicode case folding matched")
+	}
+}

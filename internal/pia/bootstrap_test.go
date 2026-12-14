@@ -2,11 +2,9 @@ package pia
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
-	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
@@ -139,6 +137,15 @@ func TestParseAnswer(t *testing.T) {
 			t.Errorf("%s: accepted", n)
 		}
 	}
+
+	// "\u212a" (the Kelvin sign) lowercases to "k" by Unicode rules, not by
+	// DNS's: an answer for it is for another name.
+	kelvin := answer(t, resp, func(b *dnsmessage.Builder) {
+		_ = b.AResource(rh(dnsmessage.MustNewName("\u212aey.example.")), dnsmessage.AResource{A: [4]byte{6, 6, 6, 6}})
+	})
+	if got, err := parseAnswer(kelvin, "key.example"); err == nil {
+		t.Errorf("a name equal only by Unicode case folding: accepted %v", got)
+	}
 }
 
 func FuzzParseAnswer(f *testing.F) {
@@ -155,7 +162,7 @@ func FuzzParseAnswer(f *testing.F) {
 			t.Fatalf("%d addresses", len(addrs))
 		}
 		for _, a := range addrs {
-			if !isPublic(a) {
+			if !IsPublicIPv4(a) {
 				t.Fatalf("accepted %s", a)
 			}
 		}
@@ -189,10 +196,9 @@ func TestBootstrapHTTP(t *testing.T) {
 		}
 		return p.Dial(ctx, network, addr)
 	}
-	hc := BootstrapHTTP(res, dial, nil)
 	roots := x509.NewCertPool()
 	roots.AddCert(p.Web.Certificate())
-	hc.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	hc := BootstrapHTTP(res, dial, roots)
 
 	list, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey)
 	if err != nil {

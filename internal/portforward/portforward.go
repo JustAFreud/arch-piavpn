@@ -41,8 +41,8 @@ var (
 
 // API is PIA's port-forwarding calls (pia.PortForwardClient).
 type API interface {
-	GetSignature(ctx context.Context, r pia.Region, s pia.Server, token config.Secret) (*pia.Grant, error)
-	BindPort(ctx context.Context, r pia.Region, s pia.Server, g *pia.Grant) error
+	GetSignature(ctx context.Context, s pia.Server, token config.Secret) (*pia.Grant, error)
+	BindPort(ctx context.Context, s pia.Server, g *pia.Grant) error
 }
 
 // Tokens hands out PIA's token (pia.Service).
@@ -110,7 +110,11 @@ func (m *Manager) LastServer() (region string, server pia.Server) {
 	if err != nil || !st.Lease.IsSet() {
 		return "", pia.Server{}
 	}
-	return st.Lease.Region, pia.Server{CN: st.Lease.Server, IP: st.Lease.ServerIP}
+	s := pia.Server{CN: st.Lease.Server, IP: st.Lease.ServerIP}
+	if pia.CheckServer(s) != nil {
+		return "", pia.Server{} // the state file is not trusted more than the server list
+	}
+	return st.Lease.Region, s
 }
 
 // Status returns the current port.
@@ -155,7 +159,7 @@ func (m *Manager) step(ctx context.Context) error {
 			return err
 		}
 	}
-	err := m.API.BindPort(ctx, m.region, m.server, m.grant)
+	err := m.API.BindPort(ctx, m.server, m.grant)
 	if refused(err) {
 		m.drop() // the next try asks for a new port
 		return err
@@ -202,7 +206,7 @@ func (m *Manager) newGrant(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("getting a PIA token: %w", err)
 	}
-	g, err := m.API.GetSignature(ctx, m.region, m.server, token)
+	g, err := m.API.GetSignature(ctx, m.server, token)
 	var se *pia.StatusError
 	if errors.As(err, &se) && (se.Status == 401 || se.Status == 403) {
 		m.Tokens.InvalidateToken() // the next try gets a new one

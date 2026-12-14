@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/state"
@@ -33,7 +34,7 @@ type Resolver interface {
 func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool) *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
+		Transport: noRedirects{&http.Transport{
 			Proxy: nil,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				host, port, err := net.SplitHostPort(addr)
@@ -57,8 +58,24 @@ func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool) *http.Client
 			TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			ForceAttemptHTTP2: true,
 			DisableKeepAlives: true, // with HTTP/2 too: one request per connection
-		},
+		}},
 	}
+}
+
+// noRedirects removes the Location header from every answer, so http.Client
+// returns a redirect as it is and the caller reports its status as an error.
+// PIA's APIs do not redirect. Following one would send the request, with the
+// login or the token, somewhere else; and the header's text, which the
+// server chooses, would end up in the error and the log. (CheckRedirect
+// cannot do this: the client parses the header before it asks.)
+type noRedirects struct{ http.RoundTripper }
+
+func (t noRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if resp != nil {
+		resp.Header.Del("Location")
+	}
+	return resp, err
 }
 
 // ResolvedMaxAge is how long a remembered address is used when DoH fails.
@@ -87,8 +104,11 @@ func (c *CachedResolver) LookupIPv4(ctx context.Context, name string) ([]netip.A
 		return addrs, nil
 	}
 	st, _ := c.State.Load()
-	if r, ok := st.Resolved[name]; ok && len(r.Addrs) > 0 && now.Sub(r.At) < ResolvedMaxAge && !r.At.After(now) {
-		return r.Addrs, nil
+	if r, ok := st.Resolved[name]; ok && now.Sub(r.At) < ResolvedMaxAge && !r.At.After(now) {
+		// The state file is not trusted more than a DoH answer.
+		if saved := slices.DeleteFunc(slices.Clone(r.Addrs), func(ip netip.Addr) bool { return !IsPublicIPv4(ip) }); len(saved) > 0 {
+			return saved, nil
+		}
 	}
 	return nil, err
 }

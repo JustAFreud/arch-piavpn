@@ -69,7 +69,6 @@ start
 expect "connected" "$(vpn_status state)" CONNECTED
 expect "to the first region in PIA_REGIONS" "$(vpn_status region)" uk
 expect "to the server's WireGuard endpoint" "$(vpn_status endpoint)" "$FAKEPIA_IP:1337"
-expect "addKey verified with the pinned PIA CA" "$(vpn_status tls)" "pinned PIA CA"
 tunnel_ip="$(vpn_status "tunnel ip")"
 expect "traffic goes through the tunnel" "$(through_tunnel)" "$tunnel_ip"
 expect "health" "$(healthy)" healthy

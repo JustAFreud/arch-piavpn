@@ -73,7 +73,7 @@ func TestServiceTokenAndAddKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := region(t, p)
-	if _, err := s.AddKey(context.Background(), r, r.Servers.WireGuard[0], tok, Key{}); err != nil {
+	if _, err := s.AddKey(context.Background(), r.Servers.WireGuard[0], tok, Key{}); err != nil {
 		t.Fatal(err)
 	}
 	s.InvalidateToken()

@@ -27,7 +27,7 @@ type fakeAPI struct {
 	lastToken string
 }
 
-func (f *fakeAPI) GetSignature(_ context.Context, _ pia.Region, _ pia.Server, token config.Secret) (*pia.Grant, error) {
+func (f *fakeAPI) GetSignature(_ context.Context, _ pia.Server, token config.Secret) (*pia.Grant, error) {
 	f.lastToken = token.Value()
 	if f.sigErr != nil {
 		return nil, f.sigErr
@@ -41,7 +41,7 @@ func (f *fakeAPI) GetSignature(_ context.Context, _ pia.Region, _ pia.Server, to
 	return &pia.Grant{Port: port, Expires: f.now().Add(f.lifetime), Payload: config.NewSecret(payload), Signature: config.NewSecret("sig")}, nil
 }
 
-func (f *fakeAPI) BindPort(_ context.Context, _ pia.Region, _ pia.Server, g *pia.Grant) error {
+func (f *fakeAPI) BindPort(_ context.Context, _ pia.Server, g *pia.Grant) error {
 	if f.bindErr != nil {
 		return f.bindErr
 	}
@@ -58,7 +58,7 @@ func (t *fakeTokens) InvalidateToken() { t.invalidated++ }
 
 var (
 	region  = pia.Region{ID: "ca_vancouver"}
-	server  = pia.Server{CN: "vancouver420", IP: netip.MustParseAddr("192.0.2.10")}
+	server  = pia.Server{CN: "vancouver420", IP: netip.MustParseAddr("212.102.35.10")}
 	server2 = pia.Server{CN: "vancouver421", IP: netip.MustParseAddr("192.0.2.11")}
 )
 
@@ -114,6 +114,24 @@ func TestGetsBindsAndKeepsBinding(t *testing.T) {
 	m.Tick(context.Background())
 	if len(w.api.bound) != 2 || w.api.signed != 1 {
 		t.Errorf("after the interval: bound %d times, signed %d", len(w.api.bound), w.api.signed)
+	}
+}
+
+// The saved lease's server is used to connect to, outside the tunnel: the
+// state file is not trusted more than the server list.
+func TestLastServerIgnoresAnInvalidSavedServer(t *testing.T) {
+	for name, bad := range map[string]pia.Server{
+		"private address": {CN: server.CN, IP: netip.MustParseAddr("192.168.1.1")},
+		"CGNAT address":   {CN: server.CN, IP: netip.MustParseAddr("100.64.0.1")},
+		"name with a /":   {CN: "a/b", IP: server.IP},
+	} {
+		w := newWorld(t)
+		first := w.manager()
+		first.Connected(region, bad)
+		first.Tick(context.Background())
+		if r, s := w.manager().LastServer(); r != "" || s != (pia.Server{}) {
+			t.Errorf("%s: LastServer = %s %+v", name, r, s)
+		}
 	}
 }
 
