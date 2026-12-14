@@ -305,7 +305,7 @@ else
 fi
 capture_stop
 check_capture "$state"
-if docker exec "$(vpn)" piavpn status | grep -q "frames written directly to eth0 dropped"; then
+if [[ "$(docker exec "$(vpn)" piavpn status)" == *"frames written directly to eth0 dropped"* ]]; then
   pass "$state: piavpn status shows the dropped frames"
 else
   fail "$state: piavpn status does not show the dropped frames"
@@ -403,14 +403,15 @@ fi
 # Docker host counts as allowed. --------------------------------------------
 state="a container started with the gateway"
 echo "==> state: $state"
-docker stop "$(vpn)" >/dev/null
+gateway="$(vpn)" # a stopped container is not listed by "compose ps"
+docker stop "$gateway" >/dev/null
 bridge="br-$(docker network inspect --format '{{.Id}}' "${STACK_PROJECT}_vpn" | cut -c1-12)"
 CAPTURE="$STACK_WORK/started.pcap"
 sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" 'ip or ip6' >/dev/null 2>&1 &
 CAPTURE_PID=$!
 sleep 2
-docker start "$(vpn)" >/dev/null
-docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
+docker start "$gateway" >/dev/null
+docker run --rm --network "container:$gateway" --cap-drop NET_RAW --security-opt no-new-privileges:true \
   -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 3 >"$STACK_WORK/flood.out" 2>&1 || true
 capture_stop
 if grep -q '^flood:' "$STACK_WORK/flood.out"; then
