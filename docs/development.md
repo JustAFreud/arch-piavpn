@@ -2,7 +2,8 @@
 
 This guide is for engineers working on arch-piavpn: the development machine, the commands and
 test layers, a tour of the code, and the conventions. How the gateway works is in
-`docs/architecture.md`, and why it works that way is in `docs/decisions/`.
+`docs/architecture.md`, and why it works that way is in `docs/decisions/`. What to do when a
+nightly check, a pull request's checks or a release fail is in `docs/maintenance.md`.
 
 ## Development environment
 
@@ -231,47 +232,6 @@ How it works and why: `docs/decisions/0010-release-pipeline.md`.
 - **The image's tools:** BuildKit and its SBOM scanner are pinned by digest in `tools.env`
   (`BUILDKIT_IMAGE`, `SYFT_SCANNER_IMAGE`), and Renovate updates them.
 - **Check a published image** with `scripts/verify-release.sh IMAGE`, as users do.
-
-## Nightly checks
-
-`.github/workflows/nightly.yml` runs every night (and by hand: Actions, nightly, Run workflow).
-Each check keeps one issue, labelled `nightly`, open while it fails. The issue gets a comment
-only when the finding changes, and is closed when the check passes again. The issue links the
-run; the output is in the issue.
-
-| Issue | What it means | What to do |
-|---|---|---|
-| Nightly: fuzzing found a failing input | 15 minutes per fuzz target found an input that crashes a parser or breaks one of its checks. | Download the run's `finding-fuzz-*` artifact, copy the input into the package's `testdata/fuzz/FuzzX/`, and `go test -run FuzzX/<name> ./internal/...` reproduces it. Fix the parser; the input stays as a regression test. |
-| Nightly: govulncheck found a reachable vulnerability | A newly published Go vulnerability affects code piavpn calls. | Update the module (or Go, in `go.mod` and `tools.env`) to the fixed version; `make vuln` confirms it. |
-| Nightly: the published image failed its checks | `latest` has a fixable HIGH or CRITICAL vulnerability, or its signature or attestations do not verify. | A vulnerability: merge Renovate's pending Arch base update (Renovate's Dependency Dashboard issue lists it; ticking it creates it at once), or bump `BASE_IMAGE`; the release follows. A signature failure: treat it as a possible compromise, and compare the digest with the release run's summary. |
-| Nightly: PIA's servers no longer pass the live checks | PIA changed its server list, signing key or certificates. | Run `make live` to see it; update `assets/` (the pinned key or CA) only after checking the change is genuine (`docs/security.md`, T15). |
-| Nightly: the newest qBittorrent image changed or broke | Its scripts ask something new of the control API (the issue shows the difference), or the end-to-end test failed with it. | Read what changed in the image's scripts; make piavpn serve it; rewrite the fixture with `scripts/qbt-contract.sh binhex/arch-qbittorrent:latest --write internal/api/testdata/qbittorrent-contract.txt`. Until then, Compose's pinned image keeps working. |
-| Nightly: the soak test found a leak, a stuck state or growing memory | Five hours of random faults found traffic outside the tunnel, a fault piavpn did not recover from within 5 minutes, or resources growing. | The issue names the fault and what failed. Reproduce with `make soak SOAK_DURATION=1h`; the run's `soak-metrics` artifact shows each fault's recovery time and resource use, for a trend. |
-| Nightly: the published image no longer works with PIA (canary) | With a real PIA account, the published image did not connect, forward a port, pass its health check, or send traffic out through PIA. Only when the canary is set up (below). | The issue has the failed steps and the log. Try `make live`, then the README's quick start with your own account; PIA may have changed its API (compare with `docs/troubleshooting.md`, "Tunnel"). |
-| Weekly: the published binary does not rebuild identically | `piavpn` in `latest` differs from what its commit builds. | `scripts/check-reproducible.sh ghcr.io/justafreud/arch-piavpn:latest` locally. Different build information points at the toolchain or flags; identical information means the code differs, which may mean tampering. |
-
-**Drills.** To check that a failing check really opens an issue, run the workflow by hand
-with `drill` set:
-- `contract-drift` adds a request to the contract fixture that the image does not send;
-- `vulnerable-image` has Trivy scan an old Alpine release with known, fixable vulnerabilities.
-
-The issue opens with `DRILL:` in its text. The next run without a drill closes it. Untick
-`soak` for drills: the report waits for every check, and the soak test takes 5 hours.
-
-### Live PIA canary
-
-Optional: a nightly connection to PIA's real servers with a PIA account, which catches changes
-to the token, addKey and port forwarding APIs, the parts `make live` cannot reach without
-credentials. It is off until set up. Use a **dedicated** PIA account for it, never your own: its
-password is stored in GitHub, and CI connects with it every night. To set it up, in the
-repository's Settings:
-1. Environments: create `pia-canary`, and limit its deployment branches to `main`.
-2. In that environment, add the secrets `PIA_CANARY_USERNAME` and `PIA_CANARY_PASSWORD`.
-3. Variables (Actions): add `PIA_CANARY` = `true`. Optionally `PIA_CANARY_REGIONS`, a
-   `PIA_REGIONS` list (default `ca_vancouver,ca_toronto,ca_montreal`).
-
-It runs `test/canary/run.sh` on the published image. Locally, with secret files made by
-`make secrets`: `CANARY_SECRETS_DIR=./secrets test/canary/run.sh ghcr.io/justafreud/arch-piavpn:latest`.
 
 ## Security changes and the threat model
 

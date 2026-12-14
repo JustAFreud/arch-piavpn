@@ -203,22 +203,22 @@ func run() error {
 		return fmt.Errorf("WireGuard server: %w", err)
 	}
 	var mu sync.Mutex
-	next := 2
+	next := netip.MustParseAddr("10.13.1.2")
 	addPeer := func(pub string) (string, string, error) {
 		key, err := wgtypes.ParseKey(pub)
 		if err != nil {
 			return "", "", err
 		}
 		mu.Lock()
-		ip := fmt.Sprintf("10.13.1.%d", next)
-		next++
+		ip := next
+		next = nextPeerAddr(next)
 		mu.Unlock()
 		err = wg.ConfigureDevice(wgName, wgtypes.Config{Peers: []wgtypes.PeerConfig{{
 			PublicKey: key, ReplaceAllowedIPs: true,
-			AllowedIPs: []net.IPNet{{IP: net.ParseIP(ip).To4(), Mask: net.CIDRMask(32, 32)}},
+			AllowedIPs: []net.IPNet{{IP: ip.AsSlice(), Mask: net.CIDRMask(32, 32)}},
 		}}})
 		log.Printf("addKey: peer %s gets %s (err %v)", pub, ip, err)
-		return ip, priv.PublicKey().String(), err
+		return ip.String(), priv.PublicKey().String(), err
 	}
 
 	p, err := fakepia.Build(fakepia.Options{
@@ -337,6 +337,26 @@ func addLocalAddress(ip string) error {
 		return err
 	}
 	return netlink.AddrReplace(lo, addr)
+}
+
+// nextPeerAddr returns the tunnel address addKey hands out after ip: the next
+// one in 10.13.0.0/16, skipping the server's and the subnet's first and last,
+// and starting again at the bottom after 10.13.255.254. An address comes
+// round again only after 65,531 keys, and WireGuard then moves it to the new
+// peer. (A counter that stopped at 10.13.1.255 failed every addKey after 254
+// keys, which the nightly soak test reaches in about five hours.)
+func nextPeerAddr(ip netip.Addr) netip.Addr {
+	subnet := netip.MustParsePrefix(tunnelIP + "/16").Masked()
+	first, last := subnet.Addr(), netip.MustParseAddr("10.13.255.255")
+	for {
+		ip = ip.Next()
+		if !subnet.Contains(ip) {
+			ip = first
+		}
+		if ip != first && ip != last && ip.String() != tunnelIP {
+			return ip
+		}
+	}
 }
 
 // startWireGuard creates the server interface: UDP 1337, tunnel address
