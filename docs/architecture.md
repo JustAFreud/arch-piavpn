@@ -347,8 +347,12 @@ Table 51820 holds `default dev wg0` once the tunnel is up, and always a permanen
 
 Every 30 seconds the watchdog compares the live firewall table with the expected one and
 re-applies it if they differ. It checks the routing rules and the unreachable route and restores
-them, removing any rule that is neither piavpn's nor the kernel's. Each repair is logged as
-"drift detected" (see `docs/troubleshooting.md`).
+them, removing any rule that is neither piavpn's nor the kernel's (a second rule at priority 0
+included). It also removes every route that could take unmarked traffic around the tunnel
+table: a unicast route in the local table, a route through a gateway in the main table (its
+default routes and the on-link routes of Docker's networks stay), and anything in the tunnel
+table but the tunnel's routes and the unreachable default. Each repair is logged as "drift
+detected" (see `docs/troubleshooting.md`).
 
 `piavpn health`, Docker's health check, is healthy only when the setup checks pass, the live
 firewall and routing hold the kill switch's rules, the supervisor reports `CONNECTED`, and `wg0`

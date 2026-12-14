@@ -63,6 +63,12 @@ func (n *recordingNetlink) RouteListFiltered(int, *netlink.Route, uint64) ([]net
 	return n.routes, n.change("netlink RouteListFiltered")
 }
 
+func (n *recordingNetlink) RouteDel(*netlink.Route) error { return n.change("netlink RouteDel") }
+
+func (n *recordingNetlink) LinkByName(string) (netlink.Link, error) {
+	return nil, netlink.LinkNotFoundError{}
+}
+
 func (n *recordingNetlink) RouteReplace(r *netlink.Route) error {
 	if err := n.change("netlink RouteReplace"); err != nil {
 		return err
