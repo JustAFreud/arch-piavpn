@@ -2,6 +2,8 @@ package netcfg
 
 import (
 	"errors"
+	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +19,7 @@ type fakeNetlink struct {
 	failList  error
 	failRoute error
 	failDel   error
+	wgIndex   int // wg0's index; 0: no wg0
 }
 
 func (f *fakeNetlink) RuleList(int) ([]netlink.Rule, error) {
@@ -31,14 +34,14 @@ func (f *fakeNetlink) RuleAdd(r *netlink.Rule) error {
 	return nil
 }
 
-// RuleDel deletes the first rule at the given priority, like the kernel does
-// when only the priority is specified.
+// RuleDel deletes the first rule matching the attributes given, like the
+// kernel: the priority, and the table and goto target when set.
 func (f *fakeNetlink) RuleDel(r *netlink.Rule) error {
 	if f.failDel != nil {
 		return f.failDel
 	}
 	for i, k := range f.rules {
-		if k.Priority == r.Priority {
+		if k.Priority == r.Priority && (r.Table == 0 || k.Table == r.Table) && (r.Goto <= 0 || k.Goto == r.Goto) {
 			f.rules = append(f.rules[:i], f.rules[i+1:]...)
 			return nil
 		}
@@ -46,16 +49,53 @@ func (f *fakeNetlink) RuleDel(r *netlink.Rule) error {
 	return unix.ENOENT
 }
 
-func (f *fakeNetlink) RouteListFiltered(int, *netlink.Route, uint64) ([]netlink.Route, error) {
-	return f.routes, f.failRoute
+func (f *fakeNetlink) RouteListFiltered(_ int, filter *netlink.Route, _ uint64) ([]netlink.Route, error) {
+	var out []netlink.Route
+	for _, r := range f.routes {
+		if r.Table == filter.Table {
+			out = append(out, r)
+		}
+	}
+	return out, f.failRoute
 }
 
+func sameRoute(a, b netlink.Route) bool {
+	return a.Table == b.Table && a.Priority == b.Priority && a.Type == b.Type && prefixLen(a) == prefixLen(b) &&
+		(a.Dst == nil) == (b.Dst == nil) && (a.Dst == nil || a.Dst.String() == b.Dst.String())
+}
+
+// RouteReplace replaces the route with the same table, destination, metric
+// and type, or adds it.
 func (f *fakeNetlink) RouteReplace(r *netlink.Route) error {
 	if f.failRoute != nil {
 		return f.failRoute
 	}
-	f.routes = []netlink.Route{*r}
+	for i, k := range f.routes {
+		if sameRoute(k, *r) {
+			f.routes[i] = *r
+			return nil
+		}
+	}
+	f.routes = append(f.routes, *r)
 	return nil
+}
+
+func (f *fakeNetlink) RouteDel(r *netlink.Route) error {
+	for i, k := range f.routes {
+		if sameRoute(k, *r) {
+			f.routes = append(f.routes[:i], f.routes[i+1:]...)
+			return nil
+		}
+	}
+	return unix.ESRCH
+}
+
+// LinkByName knows wg0 when wgIndex is set.
+func (f *fakeNetlink) LinkByName(name string) (netlink.Link, error) {
+	if name == Interface && f.wgIndex > 0 {
+		return &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: name, Index: f.wgIndex}}, nil
+	}
+	return nil, netlink.LinkNotFoundError{}
 }
 
 // kernelDefaults are the rules every namespace starts with.
@@ -186,5 +226,73 @@ func TestForeignRulesAreRemoved(t *testing.T) {
 	}
 	if len(nl.rules) != len(kernelDefaults())+len(Rules) {
 		t.Errorf("%d rules left, want only the kernel's and ours: %v", len(nl.rules), nl.rules)
+	}
+}
+
+// Rules and routes that unmarked traffic could take around the tunnel table
+// are reported and removed; the kernel's and Docker's are not (the kernel
+// tests in integration_test.go check the same on a real kernel).
+func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
+	_, all, _ := net.ParseCIDR("0.0.0.0/0")
+	_, google, _ := net.ParseCIDR("8.8.8.0/24")
+	_, docker, _ := net.ParseCIDR("172.17.0.0/16")
+	_, lo, _ := net.ParseCIDR("127.0.0.0/8")
+	gw := net.ParseIP("172.17.0.1")
+	expected := []netlink.Route{
+		{Table: unix.RT_TABLE_MAIN, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_UNIVERSE}, // Docker's default
+		{Table: unix.RT_TABLE_MAIN, Dst: docker, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},          // Docker's network
+		{Table: unix.RT_TABLE_LOCAL, Dst: lo, Type: unix.RTN_LOCAL, Scope: netlink.SCOPE_HOST},               // the kernel's
+		{Table: TunnelTable, Dst: all, LinkIndex: 7, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},      // the tunnel's
+		{Table: TunnelTable, Dst: all, Type: unix.RTN_UNREACHABLE, Priority: unreachableMetric},              // ours
+	}
+	stray := []netlink.Route{
+		{Table: unix.RT_TABLE_LOCAL, Dst: google, Gw: gw, Type: unix.RTN_UNICAST},
+		{Table: unix.RT_TABLE_MAIN, Dst: google, Gw: gw, Type: unix.RTN_UNICAST},
+		{Table: TunnelTable, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Priority: 1},
+		{Table: TunnelTable, Dst: all, Type: unix.RTN_THROW, Priority: 2},
+	}
+	rogue := netlink.NewRule()
+	rogue.Priority, rogue.Table = 0, unix.RT_TABLE_MAIN
+
+	nl := &fakeNetlink{rules: kernelDefaults(), wgIndex: 7}
+	if err := Ensure(nl); err != nil {
+		t.Fatal(err)
+	}
+	nl.routes = append(append([]netlink.Route(nil), expected...), stray...)
+	nl.rules = append(nl.rules, *rogue)
+	if p := Check(nl); len(p) != len(stray)+1 {
+		t.Errorf("Check = %d problems, want %d: %v", len(p), len(stray)+1, p)
+	}
+	if err := Ensure(nl); err != nil {
+		t.Fatal(err)
+	}
+	if p := Check(nl); len(p) != 0 {
+		t.Errorf("after Ensure: %v", p)
+	}
+	if len(nl.routes) != len(expected) {
+		t.Errorf("routes left: %v, want only the expected ones", nl.routes)
+	}
+	if !slices.ContainsFunc(nl.rules, func(r netlink.Rule) bool { return r.Priority == 0 && r.Table == unix.RT_TABLE_LOCAL }) {
+		t.Errorf("the kernel's local rule was removed: %v", nl.rules)
+	}
+
+	// Without wg0, a route out of its old index is not the tunnel's.
+	nl.wgIndex = 0
+	if p := Check(nl); len(p) != 1 {
+		t.Errorf("without wg0: %v, want the old tunnel route reported", p)
+	}
+}
+
+func TestStrayRoutesListingFails(t *testing.T) {
+	nl := &fakeNetlink{rules: kernelDefaults()}
+	if err := Ensure(nl); err != nil {
+		t.Fatal(err)
+	}
+	nl.failRoute = errors.New("netlink: busy")
+	if err := removeStrays(nl, nil); err == nil {
+		t.Error("removeStrays ignored the error")
+	}
+	if p := strayProblems(nl, nil); len(p) != 1 {
+		t.Errorf("strayProblems = %v", p)
 	}
 }

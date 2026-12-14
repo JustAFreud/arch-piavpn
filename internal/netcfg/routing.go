@@ -52,6 +52,8 @@ type Netlink interface {
 	RuleDel(rule *netlink.Rule) error
 	RouteListFiltered(family int, filter *netlink.Route, mask uint64) ([]netlink.Route, error)
 	RouteReplace(route *netlink.Route) error
+	RouteDel(route *netlink.Route) error
+	LinkByName(name string) (netlink.Link, error)
 }
 
 // SystemNetlink uses the current network namespace.
@@ -73,6 +75,12 @@ func (SystemNetlink) RouteListFiltered(family int, filter *netlink.Route, mask u
 
 // RouteReplace implements Netlink.
 func (SystemNetlink) RouteReplace(r *netlink.Route) error { return netlink.RouteReplace(r) }
+
+// RouteDel implements Netlink.
+func (SystemNetlink) RouteDel(r *netlink.Route) error { return netlink.RouteDel(r) }
+
+// LinkByName implements Netlink.
+func (SystemNetlink) LinkByName(name string) (netlink.Link, error) { return netlink.LinkByName(name) }
 
 func (r Rule) netlink() *netlink.Rule {
 	n := netlink.NewRule()
@@ -152,7 +160,106 @@ func Ensure(nl Netlink) error {
 			return fmt.Errorf("adding rule %d (%s): %w", want.Priority, want.Why, err)
 		}
 	}
+	return removeStrays(nl, existing)
+}
+
+// removeStrays deletes the rules at priority 0 and the routes that could
+// take unmarked traffic around the tunnel table.
+func removeStrays(nl Netlink, rules []netlink.Rule) error {
+	for _, r := range strayRulesAtZero(rules) {
+		// Deleted with every attribute as listed: the kernel then cannot
+		// take the local rule, which shares the priority, instead.
+		if err := nl.RuleDel(&r); err != nil && !errors.Is(err, syscall.ENOENT) {
+			return fmt.Errorf("deleting routing rule %v: %w", r, err)
+		}
+	}
+	stray, err := strayRoutes(nl)
+	if err != nil {
+		return err
+	}
+	for _, r := range stray {
+		if err := nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return fmt.Errorf("deleting route %v: %w", r, err)
+		}
+	}
 	return nil
+}
+
+// strayRulesAtZero lists the rules at priority 0, before all of ours, other
+// than the kernel's lookup in the local table. One that looks up another
+// table, or jumps past rule 32765 (goto), would take unmarked traffic around
+// the tunnel table.
+func strayRulesAtZero(rules []netlink.Rule) []netlink.Rule {
+	var out []netlink.Rule
+	for _, r := range rules {
+		if r.Priority == 0 && (r.Table != unix.RT_TABLE_LOCAL || r.Goto > 0) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// strayRoutes lists the routes that could take unmarked traffic out of
+// anything but the tunnel. Unmarked traffic looks up three tables:
+//   - local (rule 0): the kernel puts only local and broadcast routes there,
+//     so any unicast route is stray;
+//   - main (rule 32764), all but its default routes: a route there may reach
+//     only what is on a link already (Docker's network, the connected
+//     routes), never through a gateway;
+//   - the tunnel table (rule 32765): only the tunnel's routes, out of wg0,
+//     and the unreachable default; anything else, a "throw" included, could
+//     send traffic on to the main table's default route.
+func strayRoutes(nl Netlink) ([]netlink.Route, error) {
+	wg := -1
+	if link, err := nl.LinkByName(Interface); err == nil {
+		wg = link.Attrs().Index
+	}
+	var out []netlink.Route
+	for _, table := range []int{unix.RT_TABLE_LOCAL, unix.RT_TABLE_MAIN, TunnelTable} {
+		routes, err := nl.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: table}, netlink.RT_FILTER_TABLE)
+		if err != nil {
+			return nil, fmt.Errorf("listing routing table %d: %w", table, err)
+		}
+		for _, r := range routes {
+			if r.Table == table && isStray(r, wg) { // the filter is a request: check the table
+				out = append(out, r)
+			}
+		}
+	}
+	return out, nil
+}
+
+// isStray applies strayRoutes' rule for r's table; wg is wg0's index (-1:
+// none).
+func isStray(r netlink.Route, wg int) bool {
+	switch r.Table {
+	case unix.RT_TABLE_LOCAL:
+		return r.Type == unix.RTN_UNICAST
+	case unix.RT_TABLE_MAIN:
+		return r.Type == unix.RTN_UNICAST && prefixLen(r) > 0 && !onLink(r)
+	case TunnelTable:
+		tunnel := wg > 0 && r.LinkIndex == wg && r.Type == unix.RTN_UNICAST && onLink(r)
+		return !tunnel && !isUnreachableDefault(r)
+	}
+	return false
+}
+
+func prefixLen(r netlink.Route) int {
+	if r.Dst == nil {
+		return 0
+	}
+	ones, _ := r.Dst.Mask.Size()
+	return ones
+}
+
+// onLink reports whether r sends packets straight out of its interface, to
+// hosts on that link, with no gateway, multipath or encapsulation.
+func onLink(r netlink.Route) bool {
+	return r.Scope == netlink.SCOPE_LINK && r.Gw == nil && len(r.MultiPath) == 0 && r.Via == nil && r.Encap == nil
+}
+
+func isUnreachableDefault(r netlink.Route) bool {
+	return r.Type == unix.RTN_UNREACHABLE && prefixLen(r) == 0 && r.Priority == unreachableMetric
 }
 
 // kernelPriorities hold the rules every namespace starts with (local, main,
@@ -241,6 +348,22 @@ func Check(nl Netlink) []string {
 	}
 	if !hasUnreachable {
 		problems = append(problems, fmt.Sprintf("table %d has no unreachable default route", TunnelTable))
+	}
+	return append(problems, strayProblems(nl, existing)...)
+}
+
+// strayProblems reports what removeStrays would delete.
+func strayProblems(nl Netlink, rules []netlink.Rule) []string {
+	var problems []string
+	for _, r := range strayRulesAtZero(rules) {
+		problems = append(problems, fmt.Sprintf("unexpected routing rule at priority 0 (before all of piavpn's): %v", r))
+	}
+	stray, err := strayRoutes(nl)
+	if err != nil {
+		return append(problems, err.Error())
+	}
+	for _, r := range stray {
+		problems = append(problems, fmt.Sprintf("unexpected route in table %d (it could bypass the tunnel): %v", r.Table, r))
 	}
 	return problems
 }

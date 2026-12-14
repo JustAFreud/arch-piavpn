@@ -144,6 +144,65 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 	}
 }
 
+// Changes that piavpn did not make but that take unmarked traffic around
+// the tunnel table: each must route 8.8.8.8 out of eth0 through the gateway
+// (so the case is real), be reported by Check, and be undone by Ensure,
+// without touching the kernel's local rule or Docker's routes (found by the
+// security validation, A-007).
+func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
+	bypasses := map[string]string{
+		"rule at priority 0 looking up main":    "ip rule add pref 0 lookup main",
+		"rule at priority 0 jumping past 32765": "ip rule add pref 0 goto 32766",
+		"lower-metric default in table 51820":   "ip route add default via 192.0.2.1 dev eth0 table 51820 metric 1",
+		"two half-defaults in table 51820":      "ip route add 0.0.0.0/1 via 192.0.2.1 dev eth0 table 51820 && ip route add 128.0.0.0/1 via 192.0.2.1 dev eth0 table 51820",
+		"throw in table 51820":                  "ip route add throw default table 51820 metric 1",
+		"specific route in the main table":      "ip route add 8.8.8.0/24 via 192.0.2.1 dev eth0",
+		"route in the local table":              "ip route add 8.8.8.0/24 via 192.0.2.1 dev eth0 table local",
+	}
+	for name, cmd := range bypasses {
+		t.Run(name, func(t *testing.T) {
+			setup(t)
+			sh(t, cmd)
+			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, "via 192.0.2.1") {
+				t.Fatalf("the change does not route around the tunnel table (%q); the case is wrong", got)
+			}
+			if p := Check(SystemNetlink{}); len(p) == 0 {
+				t.Fatal("not detected")
+			}
+			if err := Ensure(SystemNetlink{}); err != nil {
+				t.Fatal(err)
+			}
+			if p := Check(SystemNetlink{}); len(p) != 0 {
+				t.Errorf("still wrong after Ensure: %v", p)
+			}
+			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
+				t.Errorf("after repair: %q, want unreachable", got)
+			}
+			if got := sh(t, "ip rule show pref 0"); !strings.Contains(got, "lookup local") {
+				t.Errorf("the kernel's local rule is gone: %q", got)
+			}
+			if got := sh(t, "ip route show table main"); !strings.Contains(got, "default via 192.0.2.1") || !strings.Contains(got, "192.0.2.0/24 dev eth0") {
+				t.Errorf("Docker's routes are gone: %q", got)
+			}
+			if got := routeGet(t, "127.0.0.1", 0); !strings.Contains(got, "local 127.0.0.1") {
+				t.Errorf("local delivery is broken: %q", got)
+			}
+		})
+	}
+}
+
+// The tunnel's own route and Docker's are not drift.
+func TestLiveExpectedRoutesAreNotDrift(t *testing.T) {
+	setup(t)
+	sh(t, "ip link add wg0 type dummy && ip link set wg0 up && ip route add default dev wg0 table 51820")
+	t.Cleanup(func() { _, _ = run("ip link del wg0") })
+	sh(t, "ip link add eth1 type dummy && ip addr add 198.18.5.2/24 dev eth1 && ip link set eth1 up") // a second Docker network
+	t.Cleanup(func() { _, _ = run("ip link del eth1") })
+	if p := Check(SystemNetlink{}); len(p) != 0 {
+		t.Errorf("reported: %v", p)
+	}
+}
+
 // startPeer creates a WireGuard peer for ours at 127.0.0.1:51821, with the
 // address 10.13.128.1. It is created here and moved to its own namespace:
 // WireGuard keeps an interface's UDP socket in the namespace it was created

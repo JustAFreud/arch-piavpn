@@ -159,7 +159,8 @@ and last error.
   `docker compose up -d`.
 
 ### "firewall drift detected; restoring it" or "routing drift detected; restoring it"
-- Something changed piavpn's firewall table or routing rules. Only a process with `NET_ADMIN` in
+- Something changed piavpn's firewall table, routing rules, or a route that could get around the
+  tunnel (in the local, main or tunnel table). Only a process with `NET_ADMIN` in
   the vpn container can do that (qBittorrent cannot), so this means someone ran `nft` or `ip`
   inside the container, or another tool shares its network namespace with extra privileges.
 - piavpn restores them within 30 seconds; meanwhile the other layer still blocks traffic (the
