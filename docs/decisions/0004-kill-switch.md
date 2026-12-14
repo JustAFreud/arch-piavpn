@@ -42,7 +42,10 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
 - Rules that are not ours or the kernel's are removed by the watchdog, wherever they are, and
   so are routes that unmarked traffic could use to get around the tunnel table (in the local,
   main and tunnel tables; Docker's own routes stay).
-- The qBittorrent container must not have `NET_RAW` or `NET_ADMIN`, so it cannot forge marks.
+- No container in the namespace may have `NET_RAW` or `NET_ADMIN`: with `NET_RAW` it can forge
+  marks and send raw frames (packet sockets) that no rule in the namespace's IP hooks sees.
+  Docker grants `NET_RAW` by default, so every container added to the namespace must drop it;
+  `make hardening` checks all of them.
 - The kernel records where blocked TCP and UDP packets were going (`blocked_dst`, at most 64
   entries for an hour), for `piavpn status`. It is filled by its own rule before the drop, so a
   full set changes nothing (`TestLiveFullBlockedSetStillDrops`). The drift check ignores only

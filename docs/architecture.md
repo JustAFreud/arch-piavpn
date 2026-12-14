@@ -191,10 +191,12 @@ taken, they keep trying to listen, every 30 s; the tunnel is not affected.
 
 A forwarder on `127.0.0.1:53` (UDP and TCP) answers every DNS query in the namespace:
 
-- **Who uses it:** the vpn service sets `dns: [127.0.0.1]`, so Docker's resolver
-  (`127.0.0.11`, which qBittorrent and its libraries use through resolv.conf) forwards to it.
-  The firewall's `dns_redirect` sends any other port-53 query there too, whatever server it
-  was addressed to (a hardcoded `8.8.8.8`, an edited resolv.conf).
+- **Who uses it:** every query on port 53. The firewall's `dns_redirect` sends each one there,
+  whatever server it was addressed to: Docker's resolver (`127.0.0.11`, which resolv.conf
+  names), a hardcoded `8.8.8.8`, an edited resolv.conf. Nothing may reach Docker's resolver on
+  its own port. The vpn service also sets `dns: [127.0.0.1]`, so that Docker's resolver would
+  forward to the forwarder even without the firewall; the setup checks fail without it
+  (otherwise, on a host whose resolver is on loopback, Docker forwards from the host's network).
 - **Upstream (`DNS_MODE`):**
   - `doh` (default): DNS-over-HTTPS to the provider's fixed addresses (`DNS_PROVIDER`). HTTP/2
     connections are kept and reused, and checked with pings.
@@ -312,6 +314,7 @@ because Docker's DNS rules live in the same namespace.
 
 - **output:**
   - default drop, and IPv6 dropped;
+  - Docker's resolver (`127.0.0.11`) dropped and counted: DNS goes to the forwarder instead;
   - allowed: loopback, the tunnel interface, marked WireGuard packets to the endpoint, marked
     bootstrap calls to PIA's addresses, and replies on marked WebUI connections;
   - everything else is counted (`blocked_egress`) and dropped. For TCP and UDP, the kernel
@@ -368,7 +371,7 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `cmd/piavpn` | the binary: `run` (parent), `core`, and the commands (`status`, `reconnect`, `stop`, `start`, `regions`, `health`, `check`, `version`) |
 | `assets` | PIA's pinned CA and server-list key, with checksums |
 | `internal/config` | settings from the environment and secret files, with validation |
-| `internal/preflight` | container checks: capabilities, sysctls, WireGuard, subnet |
+| `internal/preflight` | container checks: capabilities, sysctls, WireGuard, subnet, DNS setting |
 | `internal/firewall` | the nftables template, `Verify`, apply and repair |
 | `internal/netcfg` | policy routing and the `wg0` interface, over netlink and wgctrl |
 | `internal/pia` | PIA's API: signed server list, token, addKey, bootstrap DoH |

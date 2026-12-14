@@ -245,6 +245,53 @@ func TestLiveDNSRedirect(t *testing.T) {
 	}
 }
 
+// Found by the security audit (A-010): queries to Docker's resolver
+// (127.0.0.11) were left alone, and without a dns: setting it answers from
+// the host's network. Docker's own redirect of 127.0.0.11:53 runs after ours
+// (nat output at -100), so a socket on 127.0.0.11:53 stands for it here.
+func TestLiveQueriesToDockersResolverReachTheForwarder(t *testing.T) {
+	setup(t)
+	sh(t, "ip addr add 127.0.0.11/8 dev lo")
+	var lc net.ListenConfig
+	forwarder, err := lc.ListenPacket(context.Background(), "udp4", "127.0.0.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forwarder.Close()
+	docker, err := lc.ListenPacket(context.Background(), "udp4", "127.0.0.11:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docker.Close()
+	received := func(pc net.PacketConn) bool {
+		_ = pc.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 64)
+		n, _, err := pc.ReadFrom(buf)
+		return err == nil && string(buf[:n]) == "leak-test"
+	}
+	for _, dst := range []string{"127.0.0.11:53", "127.0.0.1:53"} {
+		if err := sendUDP(t, 0, dst); err != nil {
+			t.Fatalf("sending to %s: %v", dst, err)
+		}
+		if atForwarder, atDocker := received(forwarder), received(docker); !atForwarder || atDocker {
+			t.Errorf("query to %s: reached the forwarder %t, Docker's resolver %t", dst, atForwarder, atDocker)
+		}
+	}
+	// Docker's resolver really listens on a random port, which Docker's
+	// rules redirect port 53 to; nothing may reach it there either.
+	if err := sendUDP(t, 0, "127.0.0.11:40053"); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("a query to Docker's resolver on its own port was not dropped: %v", err)
+	}
+	ln, err := lc.Listen(context.Background(), "tcp4", "127.0.0.11:40053")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := connectTCP(t, 0, "127.0.0.11:40053"); err == nil {
+		t.Error("a TCP connection to Docker's resolver on its own port was not dropped")
+	}
+}
+
 func TestLiveIPv6Dropped(t *testing.T) {
 	setup(t)
 	if out, err := run("ip -6 addr add 2001:db8::2/64 dev eth0 nodad && ip -6 route add default via 2001:db8::1 dev eth0"); err != nil {

@@ -32,6 +32,7 @@ func fakeSystem(capEff string) func() preflight.System {
 				"proc/sys/net/ipv4/conf/all/rp_filter":      {Data: []byte("2")},
 				"proc/sys/net/ipv4/tcp_fwmark_accept":       {Data: []byte("1")},
 				"sys/module/wireguard":                      {Mode: 0o555 | 1<<31},
+				"etc/resolv.conf":                           {Data: []byte("nameserver 127.0.0.11\n# ExtServers: [127.0.0.1]\n")},
 			},
 			Interfaces: func() ([]preflight.Interface, error) {
 				return []preflight.Interface{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("172.29.0.2/24")}}}, nil

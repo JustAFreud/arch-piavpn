@@ -31,8 +31,8 @@ func TestHealth(t *testing.T) {
 		want     string // "" means healthy
 	}{
 		{"healthy", good, "0000000000001000", nil, connected, fresh, nil, ""},
-		{"bad config", nil, "0000000000001000", nil, connected, fresh, nil, "setup checks fail"},
-		{"no NET_ADMIN", good, "0000000000000000", nil, connected, fresh, nil, "setup checks fail"},
+		{"bad config", nil, "0000000000001000", nil, connected, fresh, nil, "setup checks fail (configuration)"},
+		{"no NET_ADMIN", good, "0000000000000000", nil, connected, fresh, nil, "setup checks fail (capabilities)"},
 		{"firewall broken", good, "0000000000001000", []string{"chain output must be ..."}, connected, fresh, nil, "chain output"},
 		{"starting", good, "0000000000001000", nil, nil, fresh, nil, "no status yet"},
 		{"connecting", good, "0000000000001000", nil, &supervisor.Status{State: supervisor.Connecting, LastError: "addKey: 503"}, fresh, nil, "CONNECTING: addKey: 503"},
