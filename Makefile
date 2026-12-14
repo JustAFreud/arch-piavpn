@@ -79,7 +79,7 @@ secrets: ## Create the PIA secret files (root-owned, mode 0400), and copy the co
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check
-check: lint test vuln secrets-scan shellcheck docker-lint tool-pins threat-check ## Run every local gate (what CI runs on a pull request)
+check: lint test vuln secrets-scan shellcheck docker-lint tool-pins renovate-check threat-check ## Run every local gate (what CI runs on a pull request)
 
 .PHONY: fmt
 fmt: ## Format Go code
@@ -137,6 +137,9 @@ threat-check: ## Check every threat in docs/security.md links to tests that exis
 .PHONY: tool-pins
 tool-pins: ## Check tools.env SHA-256 pins match the official release checksums
 	scripts/update-tool-pins.sh --check
+
+renovate-check: ## Check Renovate never automerges what builds or signs the release
+	scripts/renovate-check.sh
 
 .PHONY: clean
 clean: ## Remove build and test output

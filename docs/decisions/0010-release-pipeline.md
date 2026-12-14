@@ -31,9 +31,13 @@ them without breaking what they run, and an old image must stay available to rol
 - **Provenance:** BuildKit attaches an SBOM and SLSA provenance (`mode=max`) to the image index,
   so the signature on the index covers them. BuildKit and its SBOM scanner are pinned by digest
   in `tools.env`.
-- **No third-party actions in the release job.** With `id-token: write`, every step could ask
-  for the token that signs as this workflow. Tools are binaries checked against `tools.env`; the
-  only actions are GitHub's own `checkout` and `setup-go`, pinned by commit.
+- **No third-party actions and no caches in the release job.** With `id-token: write`, every
+  step could ask for the token that signs as this workflow. Tools, Go included, are binaries
+  checked against `tools.env`; the only action is GitHub's own `checkout`, pinned by commit.
+  Nothing is restored from the Actions cache, which other workflows on `main` write.
+- **What reaches a release without a person:** Renovate automerges patch and digest updates
+  after 3 days, and the signature-checked Arch base image weekly; never the GitHub Actions or
+  the build images (BuildKit, the SBOM scanner). `scripts/renovate-check.sh` enforces this.
 
 ## Alternatives considered
 - **A signing key in a repository secret.** It could leak or need rotating, and users would
