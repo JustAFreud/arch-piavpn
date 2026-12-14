@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -123,5 +125,146 @@ func TestCloseWithAnEarlierTableIsNotOpen(t *testing.T) {
 	err = ks.Close(context.Background())
 	if err == nil || errors.Is(err, errNetworkOpen) {
 		t.Errorf("Close = %v; want an error that is not errNetworkOpen", err)
+	}
+}
+
+// egressNFT is a kernel that cannot load table inet piavpn but, unless
+// unsupported, can load the egress filter, whose listing is live.
+type egressNFT struct {
+	calls       *[]string
+	unsupported bool
+	applyErr    error
+	live        string
+}
+
+func (n *egressNFT) Run(_ context.Context, stdin string, args ...string) ([]byte, error) {
+	call := strings.Join(args, " ")
+	egress := strings.Contains(stdin, "table netdev piavpn_egress") || strings.HasSuffix(call, "netdev piavpn_egress")
+	*n.calls = append(*n.calls, map[bool]string{true: "egress ", false: "inet "}[egress]+call)
+	switch {
+	case !egress:
+		return nil, errors.New("Error: Could not process rule: Operation not supported")
+	case n.unsupported:
+		return nil, errors.New("Error: Could not process rule: No such file or directory")
+	case call == "-c -f -":
+		return nil, nil
+	case call == "-f -":
+		return nil, n.applyErr
+	}
+	return []byte(n.live), nil
+}
+
+func liveEgressListing(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../internal/firewall/testdata/egress-live.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The egress filter goes in with the two layers, and its failure is reported
+// like theirs, without calling the network open: the routing holds here.
+func TestCloseInstallsTheEgressFilter(t *testing.T) {
+	var calls []string
+	nft := &egressNFT{calls: &calls, live: liveEgressListing(t)}
+	ks := newSystemKillSwitch(nft, &recordingNetlink{calls: &calls})
+	err := ks.Close(context.Background())
+	if err == nil || strings.Contains(err.Error(), "egress filter") {
+		t.Errorf("err = %v; want only the firewall's", err)
+	}
+	if !slices.Contains(calls, "egress -f -") {
+		t.Errorf("the egress filter was not applied: %q", calls)
+	}
+
+	calls = nil
+	nft.applyErr = errors.New("Error: Could not process rule: Device or resource busy")
+	err = ks.Close(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "egress filter: applying the egress filter") || errors.Is(err, errNetworkOpen) {
+		t.Errorf("err = %v; want the egress filter's failure, network not open", err)
+	}
+
+	calls = nil
+	nft.unsupported = true
+	err = ks.Close(context.Background())
+	if slices.Contains(calls, "egress -f -") || (err != nil && strings.Contains(err.Error(), "egress filter")) {
+		t.Errorf("a kernel without the egress hook: calls %q, err %v", calls, err)
+	}
+}
+
+func TestRepairEgress(t *testing.T) {
+	var calls []string
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	live := liveEgressListing(t)
+	nft := &egressNFT{calls: &calls, live: live}
+	ks := newSystemKillSwitch(nft, &recordingNetlink{calls: &calls})
+
+	ks.repairEgress(context.Background(), log)
+	if slices.Contains(calls, "egress -f -") || logs.Len() > 0 {
+		t.Errorf("an intact filter was touched: %q %s", calls, logs.String())
+	}
+	if p := ks.Problems(context.Background()); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress") }) {
+		t.Errorf("intact filter reported: %v", p)
+	}
+
+	nft.live = strings.Replace(live, `"policy": "drop"`, `"policy": "accept"`, 1)
+	if p := ks.Problems(context.Background()); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress filter: chain eth0") }) {
+		t.Errorf("a changed filter is not a problem: %v", p)
+	}
+	ks.repairEgress(context.Background(), log)
+	if !slices.Contains(calls, "egress -f -") || !strings.Contains(logs.String(), "egress filter drift detected") ||
+		!strings.Contains(logs.String(), "restoring the egress filter failed") { // the fake still lists the changed table
+		t.Errorf("a changed filter was not restored: %q %s", calls, logs.String())
+	}
+
+	calls, logs = nil, bytes.Buffer{}
+	nft.live = live
+	ks.repairEgress(context.Background(), log)
+	if slices.Contains(calls, "egress -f -") || logs.Len() > 0 {
+		t.Errorf("restored filter touched again: %q %s", calls, logs.String())
+	}
+
+	calls = nil
+	nft.unsupported = true
+	ks.repairEgress(context.Background(), log)
+	if slices.Contains(calls, "egress -f -") {
+		t.Errorf("tried to restore a filter this kernel cannot load: %q", calls)
+	}
+	if p := ks.Problems(context.Background()); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress") }) {
+		t.Errorf("a kernel without the egress hook is reported as a problem: %v", p)
+	}
+}
+
+func TestWatchRawFrames(t *testing.T) {
+	var calls []string
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	live := liveEgressListing(t)
+	nft := &egressNFT{calls: &calls, live: live}
+	ks := newSystemKillSwitch(nft, &recordingNetlink{calls: &calls})
+	counted := func(n string) string {
+		return strings.Replace(live, `"raw_frames", "table": "piavpn_egress", "handle": 2, "packets": 0`,
+			`"raw_frames", "table": "piavpn_egress", "handle": 2, "packets": `+n, 1)
+	}
+
+	if n := ks.watchRawFrames(context.Background(), log, 0); n != 0 || logs.Len() > 0 {
+		t.Errorf("nothing dropped: %d, logged %s", n, logs.String())
+	}
+	nft.live = counted("3")
+	if n := ks.watchRawFrames(context.Background(), log, 0); n != 3 || !strings.Contains(logs.String(), "frames=3") {
+		t.Errorf("three dropped: %d, logged %s", n, logs.String())
+	}
+	logs.Reset()
+	if n := ks.watchRawFrames(context.Background(), log, 3); n != 3 || logs.Len() > 0 {
+		t.Errorf("none since: %d, logged %s", n, logs.String())
+	}
+	nft.live = live // reloaded: the counter starts again
+	if n := ks.watchRawFrames(context.Background(), log, 3); n != 0 || logs.Len() > 0 {
+		t.Errorf("after a reload: %d, logged %s", n, logs.String())
+	}
+	nft.unsupported = true
+	if n := ks.watchRawFrames(context.Background(), log, 2); n != 2 {
+		t.Errorf("unreadable: %d; want the last count", n)
 	}
 }

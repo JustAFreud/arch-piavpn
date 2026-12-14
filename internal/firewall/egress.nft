@@ -1,0 +1,29 @@
+# piavpn's egress filter on eth0: a second line beside table inet piavpn,
+# applied as is ("nft -f -") in its own transaction, on kernels with the
+# netdev egress hook (Linux 5.16 and later). It is the same in every state.
+#
+# Table inet piavpn filters what the IP stack sends. A process with NET_RAW in
+# this network namespace (Docker gives it to every container that does not
+# drop it) can also write whole frames to eth0 through a packet socket, and
+# those never pass the IP stack's hooks. They do pass this one, just before
+# the frame reaches the device. What tells them apart: every packet the IP
+# stack sends carries its route, and a frame written directly has none.
+# "meta rtclassid" reads the route's realm (0 here: nothing sets realms) and
+# does not match at all when there is no route.
+
+table netdev piavpn_egress
+delete table netdev piavpn_egress
+
+table netdev piavpn_egress {
+	# Frames that were written to eth0 directly, bypassing the IP stack.
+	counter raw_frames {}
+
+	chain eth0 {
+		type filter hook egress device "eth0" priority filter; policy drop;
+		# Packets the IP stack routed: they went through table inet piavpn.
+		meta rtclassid 0 accept
+		# Address resolution on the Docker network, which has no route.
+		ether type arp accept
+		counter name "raw_frames" drop
+	}
+}

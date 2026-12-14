@@ -39,6 +39,16 @@
 // "probe dial HOST:PORT" only opens a TCP connection, as a peer would to
 // qBittorrent's listening port, which does not speak HTTP. Exit 0 if it
 // connected.
+//
+// "probe raw WEBUI_PORT" writes packets as whole frames to eth0 through a
+// packet socket, as a container that kept NET_RAW could (raw.go); it needs
+// NET_RAW.
+//
+// "probe flood SECONDS" sends UDP to the internet and the LAN every
+// millisecond from its first instant, as a container that Docker starts
+// together with the gateway could (after a reboot, Docker does not wait for
+// the gateway to be healthy). It prints how many sends the kernel accepted;
+// the capture decides whether any left.
 package main
 
 import (
@@ -79,33 +89,48 @@ type result struct {
 	detail string
 }
 
+// commands are the probe's modes other than probing everything: each takes
+// a fixed number of arguments (-1: one or more) and returns the exit status.
+var commands = map[string]struct {
+	args int
+	run  func(args []string) int
+}{
+	"serve": {-1, func(a []string) int { serve(a); return 0 }},
+	"get":   {1, func(a []string) int { return request(http.MethodGet, a[0], "") }},
+	"put":   {2, func(a []string) int { return request(http.MethodPut, a[0], a[1]) }},
+	"dial":  {1, func(a []string) int { return dial(a[0]) }},
+	"raw":   {1, func(a []string) int { return sendRawFrames(a[0]) }},
+	"flood": {1, func(a []string) int { return flood(a[0]) }},
+	"resolve": {1, func(a []string) int {
+		addrs, err := resolve(a[0])
+		return printResult(strings.Join(addrs, " "), err)
+	}},
+	"dns": {2, func(a []string) int { return printResult(queryDNS(a[1], net.JoinHostPort(a[0], "53"))) }},
+}
+
 func main() {
-	switch {
-	case len(os.Args) > 2 && os.Args[1] == "serve":
-		serve(os.Args[2:])
-	case len(os.Args) == 3 && os.Args[1] == "get":
-		os.Exit(request(http.MethodGet, os.Args[2], ""))
-	case len(os.Args) == 4 && os.Args[1] == "put":
-		os.Exit(request(http.MethodPut, os.Args[2], os.Args[3]))
-	case len(os.Args) == 3 && os.Args[1] == "dial":
-		os.Exit(dial(os.Args[2]))
-	case len(os.Args) == 3 && os.Args[1] == "resolve":
-		addrs, err := resolve(os.Args[2])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		if c, ok := commands[os.Args[1]]; ok {
+			args := os.Args[2:]
+			if len(args) != c.args && (c.args != -1 || len(args) == 0) {
+				fmt.Fprintf(os.Stderr, "probe %s: wrong number of arguments\n", os.Args[1])
+				os.Exit(2)
+			}
+			os.Exit(c.run(args))
 		}
-		fmt.Println(strings.Join(addrs, " "))
-	case len(os.Args) == 4 && os.Args[1] == "dns":
-		answer, err := queryDNS(os.Args[3], net.JoinHostPort(os.Args[2], "53"))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Println(answer)
-	default:
-		os.Exit(probeAll())
 	}
+	os.Exit(probeAll())
+}
+
+// printResult prints a lookup's answer, or its error to stderr with exit
+// status 1.
+func printResult(answer string, err error) int {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(answer)
+	return 0
 }
 
 // probeAll runs every probe and returns the exit status.

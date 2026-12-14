@@ -41,7 +41,7 @@ expect "vpn: IPv6 disabled" "$(docker exec "$vpn" cat /proc/sys/net/ipv6/conf/al
 expect "vpn: dns setting is only the local forwarder" "$(inspect "$vpn" '{{json .HostConfig.Dns}}')" '["127.0.0.1"]'
 expect "vpn: Docker's resolver forwards only to the local forwarder" \
   "$(docker exec "$vpn" sed -n 's/^# ExtServers: //p' /etc/resolv.conf)" "[127.0.0.1]"
-if docker inspect --format '{{json .Config.Env}}' "$vpn" | grep -qiE 'PASSWORD=|USERNAME='; then
+if grep -qiE 'PASSWORD=|USERNAME=' <<<"$(docker inspect --format '{{json .Config.Env}}' "$vpn")"; then
   fail "vpn: a credential is in the environment"
 else
   pass "vpn: no credentials in the environment"

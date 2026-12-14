@@ -101,6 +101,11 @@ var blockedEgress = func(ctx context.Context) (firewall.Blocked, error) {
 	return firewall.BlockedEgress(ctx, firewall.ExecRunner{})
 }
 
+// rawFramesDropped reads what the egress filter dropped; tests replace it.
+var rawFramesDropped = func(ctx context.Context) (uint64, error) {
+	return firewall.RawFramesDropped(ctx, firewall.ExecRunner{})
+}
+
 // statusDestinations is how many blocked destinations status lists.
 const statusDestinations = 5
 
@@ -128,5 +133,9 @@ func printBlocked(w io.Writer) {
 			break
 		}
 		fmt.Fprintf(w, "%-11s %s %s/%d: %d\n", "", d.Addr, d.Proto, d.Port, d.Packets)
+	}
+	// Frames written to eth0 directly: only a container with NET_RAW can.
+	if n, err := rawFramesDropped(ctx); err == nil && n > 0 {
+		fmt.Fprintf(w, "%-11s %d frames written directly to eth0 dropped: a container in the vpn network has NET_RAW\n", "", n)
 	}
 }

@@ -19,7 +19,9 @@ qBittorrent folder carries over unchanged: see
 ## Requirements
 
 - A Linux host (x86-64) with the WireGuard kernel module: built into Linux 5.6 and later. Check
-  with `sudo modprobe wireguard && lsmod | grep wireguard`.
+  with `sudo modprobe wireguard && lsmod | grep wireguard`. Linux 5.16 or later also gets the
+  egress filter, which drops frames that containers with `NET_RAW` write to the network
+  directly; on older kernels piavpn warns that it is off.
 - Docker Engine 25 or later, with the Compose plugin 2.17 or later.
 - `make` and `sudo`, for the secret files.
 - A Private Internet Access subscription: the username (like `p1234567`) and password.
@@ -121,9 +123,11 @@ in the network reach each other, and qBittorrent, on `localhost`.
 
 Give every such container `cap_drop: [NET_RAW]` (or `[ALL]` if the app runs without
 capabilities) and `security_opt: [no-new-privileges:true]`. Docker gives each container
-`NET_RAW` unless it is dropped, and with it a container can send raw frames that leave the
-network without passing piavpn's firewall: the kill switch cannot hold for it. `make hardening`
-checks every container in the network. In `compose.override.yaml`,
+`NET_RAW` unless it is dropped, and with it a container can write frames to the network
+directly, without passing piavpn's firewall. piavpn's egress filter drops the frames written
+through packet sockets, and says so in the log and in `piavpn status`, but `NET_RAW` opens other
+ways that no rule in the namespace can close. `make hardening` checks every container in the
+network. In `compose.override.yaml`,
 which Compose reads together with `compose.yaml` (add it to `COMPOSE_FILE` if `.env` sets that),
 with `INBOUND_PORTS=9117` in `.env`:
 

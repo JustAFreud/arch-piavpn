@@ -72,6 +72,7 @@ type ruleset struct {
 
 type chainInfo struct {
 	Name, Type, Hook, Policy string
+	Dev                      json.RawMessage // netdev chains: the device(s)
 }
 
 type rule struct {
@@ -103,7 +104,7 @@ func parseRuleset(data []byte) (ruleset, error) {
 		}
 	}
 	if len(rs.chains) == 0 {
-		return ruleset{}, fmt.Errorf("table inet piavpn has no chains (is it loaded?)")
+		return ruleset{}, fmt.Errorf("the table has no chains (is it loaded?)")
 	}
 	return rs, nil
 }

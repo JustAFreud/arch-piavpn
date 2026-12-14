@@ -7,6 +7,7 @@ package firewall
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -387,5 +388,113 @@ func TestLiveFullBlockedSetStillDrops(t *testing.T) {
 	}
 	if b.Packets < sent || len(b.To) > 64 {
 		t.Errorf("%d packets counted, %d destinations recorded; want at least %d and at most 64", b.Packets, len(b.To), sent)
+	}
+}
+
+// txPackets is how many frames reached eth0 (a dummy device counts and
+// discards what it is given).
+func txPackets(t *testing.T) int {
+	t.Helper()
+	var n int
+	if _, err := fmt.Sscan(sh(t, "cat /sys/class/net/eth0/statistics/tx_packets"), &n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// sendFrame writes one Ethernet frame to eth0 through a packet socket, as a
+// container with NET_RAW can, optionally past the queueing layer
+// (PACKET_QDISC_BYPASS). The frame is UDP to otherHost, or an ARP request.
+func sendFrame(t *testing.T, bypass bool, etherType uint16) error {
+	t.Helper()
+	ifc, err := net.InterfaceByName("eth0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if bypass {
+		const packetQdiscBypass = 20 // linux/if_packet.h
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_PACKET, packetQdiscBypass, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frame := make([]byte, 60)
+	copy(frame, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	binary.BigEndian.PutUint16(frame[12:], etherType)
+	if etherType == syscall.ETH_P_IP {
+		ip := frame[14:]
+		ip[0], ip[8], ip[9] = 0x45, 64, syscall.IPPROTO_UDP
+		ip[3] = 46 // total length
+		copy(ip[12:16], netip.MustParsePrefix(ethAddr).Addr().AsSlice())
+		copy(ip[16:20], netip.MustParseAddr(otherHost).AsSlice())
+		ip[22], ip[23] = 0x04, 0xd2 // UDP to port 1234
+	}
+	ll := &syscall.SockaddrLinklayer{Ifindex: ifc.Index, Halen: 6, Addr: [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}}
+	return syscall.Sendto(fd, frame, 0, ll)
+}
+
+// Found by the security audit (A-002): frames a container with NET_RAW
+// writes to eth0 through a packet socket pass no hook of table inet piavpn.
+// The egress filter drops them, queued or not, and lets through what the IP
+// stack routed (here, WireGuard to its endpoint) and ARP.
+func TestLiveEgressFilterDropsRawFrames(t *testing.T) {
+	setup(t)
+	ctx := context.Background()
+	nft := ExecRunner{}
+	if err := EgressSupported(ctx, nft); err != nil {
+		t.Fatalf("this kernel cannot load the egress filter: %v", err)
+	}
+	if err := ApplyEgress(ctx, nft); err != nil {
+		t.Fatal(err)
+	}
+
+	before := txPackets(t)
+	if err := sendUDP(t, MarkWireGuard, endpoint+":1337"); err != nil {
+		t.Fatalf("WireGuard to its endpoint: %v", err)
+	}
+	if got := txPackets(t) - before; got != 1 {
+		t.Errorf("a routed packet: %d frames reached eth0, want 1", got)
+	}
+
+	for _, bypass := range []bool{false, true} {
+		before = txPackets(t)
+		err := sendFrame(t, bypass, syscall.ETH_P_IP)
+		if got := txPackets(t) - before; got != 0 {
+			t.Errorf("a raw frame (qdisc bypass %t) reached eth0 (send: %v)", bypass, err)
+		}
+	}
+	if n, err := RawFramesDropped(ctx, nft); err != nil || n != 2 {
+		t.Errorf("raw_frames = %d, %v; want 2", n, err)
+	}
+
+	before = txPackets(t)
+	if err := sendFrame(t, false, syscall.ETH_P_ARP); err != nil {
+		t.Fatalf("ARP: %v", err)
+	}
+	if got := txPackets(t) - before; got != 1 {
+		t.Errorf("ARP: %d frames reached eth0, want 1", got)
+	}
+	if p := VerifyEgressLive(ctx, nft); len(p) > 0 {
+		t.Errorf("the applied filter fails its check: %v", p)
+	}
+
+	// If eth0 goes away and comes back, older kernels delete the chain with
+	// the device, and the check reports it; Linux 6.16 and later keep the
+	// chain and bind it to the new eth0 by name. Either way the check never
+	// passes while raw frames get through.
+	sh(t, "ip link del eth0 && ip link add eth0 type dummy && ip link set eth0 up")
+	if p := VerifyEgressLive(ctx, nft); len(p) == 0 {
+		before = txPackets(t)
+		err := sendFrame(t, false, syscall.ETH_P_IP)
+		if got := txPackets(t) - before; got != 0 {
+			t.Errorf("after eth0 was replaced the filter passes its check, yet a raw frame reached eth0 (send: %v)", err)
+		}
+	}
+	if err := ApplyEgress(ctx, nft); err != nil {
+		t.Errorf("re-applying on the new eth0: %v", err)
 	}
 }

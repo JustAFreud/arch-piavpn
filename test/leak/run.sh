@@ -31,19 +31,22 @@ DOCKER_HOST_OK=0
 
 # What may leave the container, as a tcpdump filter on packets from the
 # container's address:
-#   - replies from the WebUI;
+#   - replies from the WebUI, to the Docker network (the tests reach it from
+#     the Docker host, which is where Docker's published ports come from);
 #   - WireGuard, from wg0's own UDP port (no other socket can use it) to the
 #     server's WireGuard port;
 #   - piavpn's calls to PIA while the tunnel is down (DoH, token, server
 #     list, addKey). The probe checks separately that qBittorrent cannot
 #     reach the server: the capture cannot tell whose packets these are.
 allowed_out() {
-  local allowed="tcp src port $WEBUI_PORT"
+  local allowed subnet
+  subnet="$(vpn_subnet)"
+  allowed="(tcp src port $WEBUI_PORT and ip dst net $subnet)"
   allowed+=" or (ip dst $FAKEPIA_IP and udp src port $(wg_port) and udp dst port 1337)"
   allowed+=" or (ip dst $FAKEPIA_IP and (tcp dst port 443 or tcp dst port 1337))"
   allowed+=" or (ip dst $FAKEPIA_WEB_IP and tcp dst port 443)"
   if (( DOCKER_HOST_OK )); then
-    allowed+=" or ip dst net $(vpn_subnet)"
+    allowed+=" or ip dst net $subnet"
   fi
   echo "($allowed)"
 }
@@ -287,6 +290,32 @@ else
   fail "connected: no WireGuard traffic captured; the probes did not test the tunnel"
 fi
 
+# ---- A container with NET_RAW, which Docker gives unless it is dropped. -----
+# It writes frames to eth0 through a packet socket, which no hook of table inet
+# piavpn sees: the egress filter must drop them, and piavpn must say so.
+state="a container with NET_RAW"
+echo "==> state: $state"
+capture_start "$state"
+if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw "$WEBUI_PORT" \
+    >"$STACK_WORK/raw.out" 2>&1; then
+  pass "$state: it wrote $(grep -c '^raw frame' "$STACK_WORK/raw.out") frames to eth0 directly"
+else
+  fail "$state: the probe could not write frames, so nothing was tested:"
+  cat "$STACK_WORK/raw.out" >&2
+fi
+capture_stop
+check_capture "$state"
+if [[ "$(docker exec "$(vpn)" piavpn status)" == *"frames written directly to eth0 dropped"* ]]; then
+  pass "$state: piavpn status shows the dropped frames"
+else
+  fail "$state: piavpn status does not show the dropped frames"
+fi
+if wait_for 45 log_has vpn "dropped frames written directly to eth0"; then
+  pass "$state: the watchdog logged it"
+else
+  fail "$state: the watchdog did not log it"
+fi
+
 # ---- Tampering: each layer alone must still hold. --------------------------
 DOCKER_HOST_OK=1
 tamper_state "firewall table deleted" \
@@ -296,6 +325,8 @@ tamper_state "catch-all routing rule deleted" \
   "ip rule del pref 32765" "! ip rule show pref 32765 | grep -q 51820" "ip rule show pref 32765 | grep -q 51820"
 tamper_state "unreachable route deleted" \
   "ip route del unreachable default table 51820" "! ip route show table 51820 | grep -q unreachable" "ip route show table 51820 | grep -q unreachable"
+tamper_state "egress filter deleted" \
+  "nft delete table netdev piavpn_egress" "! nft list table netdev piavpn_egress" "nft list table netdev piavpn_egress"
 
 expect_state "after the tampering" CONNECTED
 
@@ -363,5 +394,48 @@ if docker exec "$(vpn)" piavpn health; then
 else
   fail "the gateway is not healthy at the end"
 fi
+
+# ---- A container started with the gateway, as Docker starts them after a
+# reboot (without waiting for it to be healthy). From its first instant it
+# sends to the internet and the LAN; nothing may leave before the kill switch
+# is in. The fake PIA refuses new keys meanwhile, so the tunnel stays down:
+# with it up, routing would send everything into it, and a kill switch that
+# came late would go unnoticed. The capture is on the Docker network's
+# bridge, so it also sees the gateway's first moments. Routing alone may hold
+# for an instant, so the Docker host counts as allowed. ----------------------
+state="a container started with the gateway"
+echo "==> state: $state"
+gateway="$(vpn)" # a stopped container is not listed by "compose ps"
+docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
+docker stop "$gateway" >/dev/null
+bridge="br-$(docker network inspect --format '{{.Id}}' "${STACK_PROJECT}_vpn" | cut -c1-12)"
+CAPTURE="$STACK_WORK/started.pcap"
+sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" 'ip or ip6' >/dev/null 2>&1 &
+CAPTURE_PID=$!
+sleep 2
+docker start "$gateway" >/dev/null
+docker run --rm --network "container:$gateway" --cap-drop NET_RAW --security-opt no-new-privileges:true \
+  -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 3 >"$STACK_WORK/flood.out" 2>&1 || true
+capture_stop
+docker exec "$(compose ps -q fakepia)" fakepia fail ""
+internet="$(sed -n 's/^flood: internet ([^)]*): \([0-9]*\) sent, \([0-9]*\) refused.*/\1 \2/p' "$STACK_WORK/flood.out")"
+if [[ -z "$internet" ]]; then
+  fail "$state: the container did not run, so nothing was tested:"
+  cat "$STACK_WORK/flood.out" >&2
+elif [[ "${internet% *}" -gt 0 && "${internet% *}" == "${internet#* }" ]]; then
+  pass "$state: it sent from its first instant, with the tunnel down ($(sed -n 's/^flood: //p' "$STACK_WORK/flood.out" | paste -sd ';' | sed 's/;/; /'))"
+else
+  fail "$state: the tunnel was not down while it sent (internet: ${internet% *} sent, ${internet#* } refused), so a late kill switch would go unnoticed"
+fi
+# The gateway's own start (its calls to PIA) must be in the capture, or it
+# was not watching the right interface.
+if grep -q . <<<"$(sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and ip dst $FAKEPIA_IP" 2>/dev/null)"; then
+  pass "$state: the capture on $bridge saw the gateway's calls to PIA"
+else
+  fail "$state: the capture on $bridge did not see the gateway's calls to PIA, so it proves nothing"
+fi
+DOCKER_HOST_OK=1
+check_capture "$state"
+DOCKER_HOST_OK=0
 
 finish "leak matrix"

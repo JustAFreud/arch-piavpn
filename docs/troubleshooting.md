@@ -169,9 +169,25 @@ and last error.
 - **Fix:** keep `cap_add: [NET_ADMIN]` in the vpn service of `compose.yaml`, then
   `docker compose up -d`.
 
-### "firewall drift detected; restoring it" or "routing drift detected; restoring it"
-- Something changed piavpn's firewall table, routing rules, or a route that could get around the
-  tunnel (in the local, main or tunnel table). Only a process with `NET_ADMIN` in
+### "dropped frames written directly to eth0, around the kill switch"
+- A container in the vpn container's network has `NET_RAW` and used it to write frames to the
+  network directly, around the firewall. piavpn's egress filter dropped them (`frames` in the
+  log line; `piavpn status` shows the total). Nothing left, but the container could try other
+  ways that need `NET_RAW`.
+- **Fix:** give every container with `network_mode: service:vpn` `cap_drop: [NET_RAW]` and
+  `security_opt: [no-new-privileges:true]`, then `docker compose up -d`; `make hardening` checks
+  them. If none should send such frames, find out why one did: it may be compromised.
+
+### "this kernel cannot load the egress filter" warning
+- The host's kernel has no netdev egress hook (Linux before 5.16) or no route realms
+  (`CONFIG_IP_ROUTE_CLASSID`), so frames that a container with `NET_RAW` writes to the network
+  directly are not dropped. The firewall and routing work as before.
+- **Fix:** keep `NET_RAW` from every container in the vpn container's network (README), or run
+  on a newer kernel. `err=` says what nft refused.
+
+### "firewall drift detected; restoring it", "routing drift detected; restoring it" or "egress filter drift detected; restoring it"
+- Something changed piavpn's firewall table, routing rules, egress filter, or a route that could
+  get around the tunnel (in the local, main or tunnel table). Only a process with `NET_ADMIN` in
   the vpn container can do that (qBittorrent cannot), so this means someone ran `nft` or `ip`
   inside the container, or another tool shares its network namespace with extra privileges.
 - piavpn restores them within 30 seconds; meanwhile the other layer still blocks traffic (the
