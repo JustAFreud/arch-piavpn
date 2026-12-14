@@ -88,7 +88,7 @@ fi
 # The check itself: a container added with Docker's defaults must fail it.
 added="$(docker run -d --rm --network "container:$vpn" --entrypoint sleep "$IMAGE" 120)"
 problems="$(member_problems "$added")"
-docker rm -f "$added" >/dev/null
+docker rm -f -v "$added" >/dev/null # -v: the image declares VOLUME /state
 expect "the member check catches a container with Docker's defaults" "$problems" "has NET_RAW; no-new-privileges is off; "
 
 finish hardening
