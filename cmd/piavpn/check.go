@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/preflight"
@@ -25,6 +27,21 @@ type setupReport struct {
 }
 
 func (r setupReport) ok() bool { return r.cfg != nil && !preflight.HasErrors(r.container) }
+
+// failing names what stops startup: "configuration" and the failing
+// container checks, e.g. "configuration, dns".
+func (r setupReport) failing() string {
+	var names []string
+	if r.cfg == nil {
+		names = append(names, "configuration")
+	}
+	for _, p := range r.container {
+		if p.Severity == preflight.Error && !slices.Contains(names, p.Check) {
+			names = append(names, p.Check)
+		}
+	}
+	return strings.Join(names, ", ")
+}
 
 // checkSetup loads the configuration and runs the preflight checks.
 func checkSetup() setupReport {

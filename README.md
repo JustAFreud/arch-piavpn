@@ -117,7 +117,13 @@ through the tunnel can join the vpn container's network, as qBittorrent does. Do
 let it publish ports of its own: publish them on the vpn service, and list them in
 `INBOUND_PORTS` so the firewall lets the LAN in. Nothing in this network can open a connection
 to your LAN, so an app that must reach other machines at home does not belong here. Containers
-in the network reach each other, and qBittorrent, on `localhost`. In `compose.override.yaml`,
+in the network reach each other, and qBittorrent, on `localhost`.
+
+Give every such container `cap_drop: [NET_RAW]` (or `[ALL]` if the app runs without
+capabilities) and `security_opt: [no-new-privileges:true]`. Docker gives each container
+`NET_RAW` unless it is dropped, and with it a container can send raw frames that leave the
+network without passing piavpn's firewall: the kill switch cannot hold for it. `make hardening`
+checks every container in the network. In `compose.override.yaml`,
 which Compose reads together with `compose.yaml` (add it to `COMPOSE_FILE` if `.env` sets that),
 with `INBOUND_PORTS=9117` in `.env`:
 
@@ -130,6 +136,8 @@ services:
     image: example/indexer:latest   # your app's image
     restart: unless-stopped
     network_mode: service:vpn
+    cap_drop: [NET_RAW]             # required: see above
+    security_opt: [no-new-privileges:true]
     depends_on:
       vpn:
         condition: service_healthy

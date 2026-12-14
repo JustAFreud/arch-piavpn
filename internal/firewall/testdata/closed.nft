@@ -82,6 +82,11 @@ table inet piavpn {
 
 	chain output {
 		type filter hook output priority filter; policy drop;
+		# Docker's resolver. dns_redirect sends its queries on port 53 to
+		# piavpn's forwarder before Docker's own rules see them, so nothing
+		# here needs it; this rule keeps anything from finding its real port,
+		# from which, without a dns: setting, it answers from the host.
+		ip daddr 127.0.0.11 counter name "blocked_egress" drop
 		oifname "lo" accept
 		meta nfproto ipv6 drop
 		ct state invalid drop
@@ -117,8 +122,10 @@ table inet piavpn {
 	chain dns_redirect {
 		type nat hook output priority -150; policy accept;
 		# Send every DNS query to piavpn's forwarder, whatever server it was
-		# addressed to; the forwarder's own upstream traffic (0x5153) and
-		# local addresses (Docker's resolver, the forwarder) are left alone.
-		meta mark != 0x00005153 ip daddr != 127.0.0.0/8 meta l4proto { tcp, udp } th dport 53 redirect to :53
+		# addressed to, Docker's resolver (127.0.0.11) included: without a dns:
+		# setting, that one forwards from the host's network, where no rule
+		# here sees the queries. Only the forwarder's own upstream traffic
+		# (0x5153) and queries already going to it are left alone.
+		meta mark != 0x00005153 ip daddr != 127.0.0.1 meta l4proto { tcp, udp } th dport 53 redirect to :53
 	}
 }

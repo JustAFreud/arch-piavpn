@@ -39,8 +39,8 @@ const healthyBind = supervisor.StaleBind
 // file alone could be left over from a core that died), the port is bound,
 // and DNS answers through the tunnel.
 func healthProblem(ctx context.Context) string {
-	if !checkSetup().ok() {
-		return "setup checks fail; run 'piavpn check'"
+	if r := checkSetup(); !r.ok() {
+		return "setup checks fail (" + r.failing() + "); run 'piavpn check'"
 	}
 	if p := newKillSwitch().Problems(ctx); len(p) > 0 {
 		return strings.Join(p, "; ")

@@ -61,4 +61,34 @@ expect "qbittorrent: shares the vpn network namespace" "$(inspect "$qbt" '{{.Hos
 expect "qbittorrent: publishes no ports of its own" "$(inspect "$qbt" '{{len .HostConfig.PortBindings}}')" "0"
 expect "qbittorrent: no-new-privileges is on" "$(status_field "$qbt" NoNewPrivs)" "1"
 
+# Docker gives every container NET_RAW unless it is dropped, and with it a
+# container in the vpn container's network can send raw frames that no rule
+# in the namespace sees (README, "Other containers in the vpn container's
+# network"). So every container there is checked, not only qBittorrent.
+member_problems() { # member_problems CONTAINER: what is wrong with a container in the vpn network
+  local caps
+  caps="$(status_field "$1" CapEff)"
+  if (( (16#$caps >> 12) & 1 )); then echo -n "has NET_ADMIN; "; fi
+  if (( (16#$caps >> 13) & 1 )); then echo -n "has NET_RAW; "; fi
+  if [[ "$(status_field "$1" NoNewPrivs)" != 1 ]]; then echo -n "no-new-privileges is off; "; fi
+  if [[ "$(inspect "$1" '{{.HostConfig.Privileged}}')" != false ]]; then echo -n "privileged; "; fi
+}
+members=0 bad=""
+for c in $(docker ps -q); do
+  [[ "$(inspect "$c" '{{.HostConfig.NetworkMode}}')" == "container:$vpn" ]] || continue
+  members=$((members + 1))
+  problems="$(member_problems "$c")"
+  [[ -z "$problems" ]] || bad+="$(inspect "$c" '{{.Name}}'): $problems"
+done
+if (( members > 0 )) && [[ -z "$bad" ]]; then
+  pass "every container in the vpn network: no NET_RAW, no NET_ADMIN, no-new-privileges ($members checked)"
+else
+  fail "every container in the vpn network: no NET_RAW, no NET_ADMIN, no-new-privileges ($members checked; ${bad:-none found})"
+fi
+# The check itself: a container added with Docker's defaults must fail it.
+added="$(docker run -d --rm --network "container:$vpn" --entrypoint sleep "$IMAGE" 120)"
+problems="$(member_problems "$added")"
+docker rm -f "$added" >/dev/null
+expect "the member check catches a container with Docker's defaults" "$problems" "has NET_RAW; no-new-privileges is off; "
+
 finish hardening

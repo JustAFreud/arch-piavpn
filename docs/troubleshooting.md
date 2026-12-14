@@ -67,6 +67,17 @@ and last error.
 - **Fix:** set `VPN_SUBNET` in `.env` to a range outside `10.0.0.0/8` (default `172.29.0.0/24`), then
   `docker compose down && docker compose up -d`. Pick a range no other Docker network or LAN uses.
 
+### "… not only to piavpn's forwarder" warning
+- The `vpn` service lacks `dns: [127.0.0.1]`, or lists another server beside it, or something in
+  the vpn container's network edited `/etc/resolv.conf` (containers sharing the network share the
+  file). The firewall still sends every query to piavpn's forwarder. But should the firewall be
+  missing, Docker's resolver would forward to the host's resolvers, and if the host's resolver is
+  on loopback (systemd-resolved) it does so from the host's network, where the kill switch cannot
+  see it.
+- **Fix:** set `dns: [127.0.0.1]`, and nothing else, on the `vpn` service as in the provided
+  `compose.yaml`, then `docker compose up -d --force-recreate`. Check with
+  `docker compose exec vpn grep ExtServers /etc/resolv.conf`: it shows `[127.0.0.1]`.
+
 ### "no eth0 interface"
 - The `vpn` service was started with `network_mode: host` or without a network. Use the provided
   `compose.yaml`; the firewall and routes must live in the container's own namespace.
@@ -325,9 +336,11 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   every 30 s and DNS works once the port is free.
 
 ### A program in qBittorrent's container uses its own DNS server
-- It still goes through the forwarder: the firewall redirects every port-53 query to it. DNS
-  over HTTPS or TLS to a server of its own choosing is ordinary encrypted traffic, which goes
-  through the tunnel like everything else.
+- It still goes through the forwarder: the firewall redirects every port-53 query to it,
+  Docker's resolver's included. DNS over HTTPS or TLS to a server of its own choosing is
+  ordinary encrypted traffic, which goes through the tunnel like everything else.
+- Container names (Docker's DNS) do not resolve in this network. Nothing in it may reach the
+  Docker network anyway; containers sharing it reach each other on `localhost`.
 
 ## Control API and commands
 
