@@ -118,9 +118,31 @@ type Status struct {
 // the VPN) still reconnects, even if Run was busy in between.
 type requests struct {
 	mu        sync.Mutex
-	stopped   bool          // the tunnel should be down
-	reconnect bool          // connect once more, to another server
-	wake      chan struct{} // capacity 1: wakes Run when it waits
+	stopped   bool               // the tunnel should be down
+	reconnect bool               // connect once more, to another server
+	wake      chan struct{}      // capacity 1: wakes Run when it waits
+	cancel    context.CancelFunc // ends the step in progress on Stop (nil: none)
+}
+
+// cancellable returns a context for one step (a connection attempt, a
+// port-forwarding round) that Stop cancels, so a stop takes effect at once
+// rather than after the step's own timeouts. done must be called when the
+// step ends. A stop already requested cancels it at once.
+func (r *requests) cancellable(ctx context.Context) (stepCtx context.Context, done func()) {
+	c, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	if r.stopped {
+		cancel()
+	} else {
+		r.cancel = cancel
+	}
+	r.mu.Unlock()
+	return c, func() {
+		r.mu.Lock()
+		r.cancel = nil
+		r.mu.Unlock()
+		cancel()
+	}
 }
 
 // update changes the requests under the lock, then wakes Run.
@@ -201,7 +223,12 @@ func New(cfg *config.Config, base firewall.Spec, fw Firewall, tun Tunnel, p PIA,
 // another server now. They return at once, and Run acts on them. Requested
 // connections are at least a minute apart.
 func (s *Supervisor) Stop() {
-	s.req.update(func() { s.req.stopped, s.req.reconnect = true, false })
+	s.req.update(func() {
+		s.req.stopped, s.req.reconnect = true, false
+		if s.req.cancel != nil {
+			s.req.cancel() // the attempt or port round in progress ends now
+		}
+	})
 }
 
 // Start undoes Stop (see Stop).
@@ -336,7 +363,20 @@ func (s *Supervisor) connect(ctx context.Context) {
 		s.wait(ctx, backoffMin)
 		return
 	}
-	attempt, err := s.attempt(ctx)
+	actx, done := s.req.cancellable(ctx)
+	attempt, err := s.attempt(actx)
+	cancelled := actx.Err() != nil
+	done()
+	if ctx.Err() == nil && (cancelled || !s.Running()) {
+		// A stop came during the attempt: none of the rest happens (no
+		// CONNECTED, no port), and Stopped takes the peer down. After a
+		// stop and a start, the next attempt avoids this server.
+		s.applyRequests()
+		if attempt.server.CN != "" {
+			s.avoid = attempt.server.CN
+		}
+		return
+	}
 	switch {
 	case err == nil:
 		s.failed, s.staleN, s.avoid = 0, 0, ""
@@ -600,8 +640,13 @@ func (s *Supervisor) forwardPort(ctx context.Context) {
 		return
 	}
 	tctx, cancel := context.WithTimeout(ctx, portTimeout)
-	s.pf.Tick(tctx)
+	sctx, done := s.req.cancellable(tctx)
+	s.pf.Tick(sctx)
+	done()
 	cancel()
+	if !s.Running() {
+		return // stopping: Stopped closes the port with the endpoint
+	}
 	st := s.pf.Status()
 	if err := s.setForwardedPort(ctx, st.Port); err != nil {
 		s.log.Error("opening the forwarded port in the firewall failed", "port", st.Port, "err", err)
