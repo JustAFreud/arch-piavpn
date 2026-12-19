@@ -58,7 +58,9 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
 **Requests** (from the control API and the CLI) are acted on between steps:
 
 - **Stop** takes the tunnel down; the firewall stays closed, so nothing leaves. It lasts until
-  Start, or until the container restarts.
+  Start, or until the container restarts. It does not wait for the step in progress: a
+  connection attempt or a port-forwarding round is cancelled, and an attempt that a stop
+  interrupted never reaches `CONNECTED` or asks for a port.
 - **Start** (after Stop) and **Reconnect** connect again, to *another* server of the region: a
   reconnect is asked for when something is wrong with the current one. The forwarded port
   then changes. (A container restart, by contrast, returns to the same server and port.)
