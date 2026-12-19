@@ -76,6 +76,14 @@ func removeRules(doc map[string]any, chain string, contains string) {
 	doc["nftables"] = kept
 }
 
+func setTable(doc map[string]any, key string, value any) {
+	for _, it := range items(doc) {
+		if tb, ok := it.(map[string]any)["table"].(map[string]any); ok {
+			tb[key] = value
+		}
+	}
+}
+
 func setChain(doc map[string]any, name, key, value string) {
 	for _, it := range items(doc) {
 		if c, ok := it.(map[string]any)["chain"].(map[string]any); ok && c["name"] == name {
@@ -132,6 +140,23 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 			addRule(d, "input", 99, `[{"match":{"op":"==","left":{"meta":{"key":"nfproto"}},"right":"ipv6"}},{"drop":null}]`)
 		}, "chain input: an accept rule comes before the IPv6 drop"},
 		{"dns redirect removed", func(d map[string]any) { removeRules(d, "dns_redirect", "redirect") }, "DNS redirect rule"},
+		// Verdict maps hide what they accept (found by the security
+		// validation, B-004): "meta l4proto vmap { udp : accept }", and the
+		// same with a named map.
+		{"accept in an anonymous verdict map", func(d map[string]any) {
+			addRule(d, "output", 2, `[{"vmap":{"key":{"meta":{"key":"l4proto"}},"data":{"set":[["udp",{"accept":null}]]}}}]`)
+		}, "verdict map"},
+		{"named verdict map", func(d map[string]any) {
+			addRule(d, "output", 2, `[{"vmap":{"key":{"meta":{"key":"l4proto"}},"data":"@vm"}}]`)
+		}, "verdict map"},
+		{"verdict map in input", func(d map[string]any) {
+			addRule(d, "input", 2, `[{"vmap":{"key":{"meta":{"key":"iifname"}},"data":{"set":[["eth0",{"accept":null}]]}}}]`)
+		}, "chain input: rule decides by a verdict map"},
+		{"verdict inside another expression", func(d map[string]any) {
+			addRule(d, "output", 2, `[{"map":{"key":{"meta":{"key":"l4proto"}},"data":{"set":[["udp",{"accept":null}]]}}}]`)
+		}, "verdict map"},
+		{"table owned by another process", func(d map[string]any) { setTable(d, "flags", []any{"owner"}) }, `"owner" flag`},
+		{"table owned, flag as a string", func(d map[string]any) { setTable(d, "flags", "owner") }, `"owner" flag`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

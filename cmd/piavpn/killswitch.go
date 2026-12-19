@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
@@ -33,7 +37,8 @@ type killSwitch interface {
 	// drift, and logs frames the egress filter dropped.
 	Watch(ctx context.Context, log *slog.Logger)
 	// Problems checks the live firewall and routing against their
-	// invariants, without needing state (used by the health check).
+	// invariants, without needing state (used by the health check), and
+	// reports a repair the watchdog could not make in its last round.
 	Problems(ctx context.Context) []string
 }
 
@@ -41,14 +46,20 @@ var newKillSwitch = func() killSwitch {
 	return newSystemKillSwitch(firewall.ExecRunner{}, netcfg.SystemNetlink{})
 }
 
+// repairFailedFile holds why the watchdog's last round could not restore a
+// layer, while it keeps failing; the health check (another process) reports
+// it. /run is a tmpfs, so a restarted container starts without it.
+const repairFailedFile = "/run/piavpn/repair-failed"
+
 func newSystemKillSwitch(nft firewall.Runner, nl netcfg.Netlink) *systemKillSwitch {
-	return &systemKillSwitch{fw: firewall.New(nft), nft: nft, nl: nl}
+	return &systemKillSwitch{fw: firewall.New(nft), nft: nft, nl: nl, repairFile: repairFailedFile}
 }
 
 type systemKillSwitch struct {
-	fw  *firewall.Firewall
-	nft firewall.Runner
-	nl  netcfg.Netlink
+	fw         *firewall.Firewall
+	nft        firewall.Runner
+	nl         netcfg.Netlink
+	repairFile string
 }
 
 // Close installs both layers, each even if the other fails. Routing goes
@@ -97,6 +108,7 @@ func (k *systemKillSwitch) Watch(ctx context.Context, log *slog.Logger) {
 		log.Warn("this kernel cannot load the egress filter, so frames written directly to eth0 are not dropped; "+
 			"no container in the vpn network may have NET_RAW (see README)", "err", err)
 	}
+	k.recordRepairs(log, nil) // a new watchdog: nothing has failed yet
 	t := time.NewTicker(watchInterval)
 	defer t.Stop()
 	var rawFrames uint64
@@ -105,32 +117,85 @@ func (k *systemKillSwitch) Watch(ctx context.Context, log *slog.Logger) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			k.fw.Repair(ctx, log)
-			k.repairEgress(ctx, log)
-			rawFrames = k.watchRawFrames(ctx, log, rawFrames)
-			if p := netcfg.Check(k.nl); len(p) > 0 {
-				log.Error("routing drift detected; restoring it", "problems", p)
-				if err := netcfg.Ensure(k.nl); err != nil {
-					log.Error("restoring routing failed; will retry", "err", err)
-				}
-			}
+			rawFrames = k.watchRound(ctx, log, rawFrames)
 		}
 	}
 }
 
+// watchRound is one round of the watchdog: it restores each layer that
+// drifted, logs raw frames dropped since the last round (rawFrames is their
+// count then; the new count is returned), and records the repairs that
+// failed, for the health check.
+func (k *systemKillSwitch) watchRound(ctx context.Context, log *slog.Logger, rawFrames uint64) uint64 {
+	var failed []error
+	if _, err := k.fw.Repair(ctx, log); err != nil {
+		failed = append(failed, fmt.Errorf("firewall: %w", err))
+	}
+	if err := k.repairEgress(ctx, log); err != nil {
+		failed = append(failed, fmt.Errorf("egress filter: %w", err))
+	}
+	rawFrames = k.watchRawFrames(ctx, log, rawFrames)
+	if p := netcfg.Check(k.nl); len(p) > 0 {
+		log.Error("routing drift detected; restoring it", "problems", p)
+		if err := netcfg.Ensure(k.nl); err != nil {
+			log.Error("restoring routing failed; will retry", "err", err)
+			failed = append(failed, fmt.Errorf("routing: %w", err))
+		}
+	}
+	k.recordRepairs(log, failed)
+	return rawFrames
+}
+
+// recordRepairs writes the failed repairs of a round to repairFile, or
+// removes it when there were none. A repair that succeeds within its round
+// never reaches the file, so health does not flap on drift that is fixed.
+func (k *systemKillSwitch) recordRepairs(log *slog.Logger, failed []error) {
+	if len(failed) == 0 {
+		if err := os.Remove(k.repairFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Warn("could not remove the repair status file", "path", k.repairFile, "err", err)
+		}
+		return
+	}
+	err := os.MkdirAll(filepath.Dir(k.repairFile), 0o755) //nolint:gosec // readable status, no secrets
+	if err == nil {
+		tmp := k.repairFile + ".tmp"
+		if err = os.WriteFile(tmp, []byte(errors.Join(failed...).Error()), 0o644); err == nil { //nolint:gosec // readable status, no secrets
+			err = os.Rename(tmp, k.repairFile)
+		}
+	}
+	if err != nil {
+		log.Warn("could not write the repair status file", "path", k.repairFile, "err", err)
+	}
+}
+
+// repairProblem is the watchdog's last failed repair, if any.
+func (k *systemKillSwitch) repairProblem() string {
+	data, err := os.ReadFile(k.repairFile)
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	const max = 500
+	msg := strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", "; ")
+	if len(msg) > max {
+		msg = msg[:max] + "..."
+	}
+	return "the watchdog cannot restore the kill switch: " + msg
+}
+
 // repairEgress restores the egress filter if it changed or went missing,
-// on kernels that can load it.
-func (k *systemKillSwitch) repairEgress(ctx context.Context, log *slog.Logger) {
+// on kernels that can load it, and returns the error if that failed.
+func (k *systemKillSwitch) repairEgress(ctx context.Context, log *slog.Logger) error {
 	problems := firewall.VerifyEgressLive(ctx, k.nft)
 	if len(problems) == 0 || firewall.EgressSupported(ctx, k.nft) != nil {
-		return
+		return nil
 	}
 	log.Error("egress filter drift detected; restoring it", "problems", problems)
 	if err := firewall.ApplyEgress(ctx, k.nft); err != nil {
 		log.Error("restoring the egress filter failed; will retry", "err", err)
-		return
+		return err
 	}
 	log.Info("egress filter restored")
+	return nil
 }
 
 // watchRawFrames logs when the egress filter has dropped frames since the
@@ -152,6 +217,9 @@ func (k *systemKillSwitch) Problems(ctx context.Context) []string {
 	problems := append(firewall.VerifyLive(ctx, k.nft), netcfg.Check(k.nl)...)
 	if p := firewall.VerifyEgressLive(ctx, k.nft); len(p) > 0 && firewall.EgressSupported(ctx, k.nft) == nil {
 		problems = append(problems, p...)
+	}
+	if p := k.repairProblem(); p != "" {
+		problems = append(problems, p)
 	}
 	return problems
 }

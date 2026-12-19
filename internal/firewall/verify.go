@@ -21,7 +21,11 @@ import (
 //   - forward accepts nothing;
 //   - in input and output, IPv6 is dropped before anything but loopback is accepted;
 //   - the DNS redirect exists;
-//   - no rule jumps elsewhere, which would hide what it accepts.
+//   - no rule jumps elsewhere, or decides by a verdict map, which would hide
+//     what it accepts;
+//   - the table has no "owner" flag: piavpn never sets it, and a table
+//     owned by another process cannot be replaced, so it could not be
+//     repaired.
 func Verify(liveJSON []byte) []string {
 	rs, err := parseRuleset(liveJSON)
 	if err != nil {
@@ -43,6 +47,9 @@ func Verify(liveJSON []byte) []string {
 	v = append(v, checkIPv6First(rs, "input", `meta iifname == "lo"`)...)
 	v = append(v, checkIPv6First(rs, "output", `meta oifname == "lo"`)...)
 	v = append(v, checkDNSRedirect(rs)...)
+	if rs.owned {
+		v = append(v, `the table has the "owner" flag, which piavpn never sets: another process holds it, and piavpn cannot replace it`)
+	}
 	return v
 }
 
@@ -68,6 +75,7 @@ var inputShapes = [][]string{
 type ruleset struct {
 	chains map[string]chainInfo
 	rules  map[string][]rule // by chain, in order
+	owned  bool              // the table has the "owner" flag
 }
 
 type chainInfo struct {
@@ -77,13 +85,16 @@ type chainInfo struct {
 
 type rule struct {
 	conds   []string // canonical conditions, e.g. `meta oifname == "lo"`
-	verdict string   // accept, drop, redirect, jump, ... ("" if none)
+	verdict string   // accept, drop, redirect, jump, ..., or "vmap" for a verdict inside a map ("" if none)
 	text    string   // for messages
 }
 
 func parseRuleset(data []byte) (ruleset, error) {
 	var doc struct {
 		Nftables []struct {
+			Table *struct {
+				Flags json.RawMessage `json:"flags"`
+			} `json:"table"`
 			Chain *chainInfo `json:"chain"`
 			Rule  *struct {
 				Chain string            `json:"chain"`
@@ -96,6 +107,9 @@ func parseRuleset(data []byte) (ruleset, error) {
 	}
 	rs := ruleset{chains: map[string]chainInfo{}, rules: map[string][]rule{}}
 	for _, item := range doc.Nftables {
+		if item.Table != nil && hasFlag(item.Table.Flags, "owner") {
+			rs.owned = true
+		}
 		if item.Chain != nil {
 			rs.chains[item.Chain.Name] = *item.Chain
 		}
@@ -109,9 +123,35 @@ func parseRuleset(data []byte) (ruleset, error) {
 	return rs, nil
 }
 
+// hasFlag reports whether nft's "flags" (a string, or a list of strings)
+// holds flag.
+func hasFlag(raw json.RawMessage, flag string) bool {
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return one == flag
+	}
+	var many []string
+	_ = json.Unmarshal(raw, &many) // anything else holds no flag
+	for _, f := range many {
+		if f == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// verdicts are the statements that decide a packet's fate or send it on.
+var verdicts = map[string]bool{
+	"accept": true, "drop": true, "reject": true, "redirect": true, "jump": true, "goto": true, "return": true,
+	"queue": true, "continue": true, "dnat": true, "snat": true, "masquerade": true,
+}
+
 // parseRule turns nft JSON expressions into canonical condition strings and
 // a verdict. Statements it does not know (counter, mangle) are ignored;
-// verdicts are always recognised.
+// verdicts are always recognised. A verdict map ("vmap"), or a verdict
+// anywhere inside an expression (a map's elements), gives the verdict
+// "vmap": what it accepts depends on data no shape describes. piavpn's own
+// table has none.
 func parseRule(exprs []json.RawMessage) rule {
 	var r rule
 	var texts []string
@@ -122,16 +162,54 @@ func parseRule(exprs []json.RawMessage) rule {
 		}
 		texts = append(texts, string(raw))
 		for key, val := range e {
-			switch key {
-			case "match":
+			switch {
+			case key == "match":
 				r.conds = append(r.conds, describeMatch(val))
-			case "accept", "drop", "reject", "redirect", "jump", "goto", "return", "queue", "continue", "dnat", "snat", "masquerade":
+			case verdicts[key]:
 				r.verdict = key
+			}
+		}
+	}
+	for _, raw := range exprs {
+		var e map[string]json.RawMessage
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		for key, val := range e {
+			if key == "vmap" || (!verdicts[key] && holdsVerdict(val)) {
+				r.verdict = "vmap"
 			}
 		}
 	}
 	r.text = strings.Join(texts, " ")
 	return r
+}
+
+// holdsVerdict reports whether a verdict appears anywhere inside raw.
+func holdsVerdict(raw json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	var walk func(any) bool
+	walk = func(v any) bool {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				if verdicts[k] || k == "vmap" || walk(val) {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range x {
+				if walk(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(v)
 }
 
 func describeMatch(raw json.RawMessage) string {
@@ -208,6 +286,8 @@ func checkAccepts(rs ruleset, chain string, shapes [][]string) []string {
 		switch r.verdict {
 		case "jump", "goto", "queue", "continue":
 			v = append(v, fmt.Sprintf("chain %s: rule passes packets on (%s), which cannot be verified: %s", chain, r.verdict, r.text))
+		case "vmap":
+			v = append(v, fmt.Sprintf("chain %s: rule decides by a verdict map, which cannot be verified: %s", chain, r.text))
 		case "accept":
 			ok := false
 			for _, s := range shapes {

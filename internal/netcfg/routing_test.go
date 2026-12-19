@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vishvananda/netlink"
+	rawnl "github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
 
@@ -20,6 +21,12 @@ type fakeNetlink struct {
 	failRoute error
 	failDel   error
 	wgIndex   int // wg0's index; 0: no wg0
+	addrs     []netlink.Addr
+	failAddr  error
+}
+
+func (f *fakeNetlink) AddrList(netlink.Link, int) ([]netlink.Addr, error) {
+	return f.addrs, f.failAddr
 }
 
 func (f *fakeNetlink) RuleList(int) ([]netlink.Rule, error) {
@@ -60,7 +67,7 @@ func (f *fakeNetlink) RouteListFiltered(_ int, filter *netlink.Route, _ uint64) 
 }
 
 func sameRoute(a, b netlink.Route) bool {
-	return a.Table == b.Table && a.Priority == b.Priority && a.Type == b.Type && prefixLen(a) == prefixLen(b) &&
+	return a.Table == b.Table && a.Priority == b.Priority && a.Type == b.Type && a.LinkIndex == b.LinkIndex && prefixLen(a) == prefixLen(b) &&
 		(a.Dst == nil) == (b.Dst == nil) && (a.Dst == nil || a.Dst.String() == b.Dst.String())
 }
 
@@ -237,24 +244,36 @@ func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
 	_, google, _ := net.ParseCIDR("8.8.8.0/24")
 	_, docker, _ := net.ParseCIDR("172.17.0.0/16")
 	_, lo, _ := net.ParseCIDR("127.0.0.0/8")
+	_, dns, _ := net.ParseCIDR("8.8.8.8/32")
+	_, half, _ := net.ParseCIDR("0.0.0.0/1")
 	gw := net.ParseIP("172.17.0.1")
+	eth0, _ := netlink.ParseAddr("172.17.0.2/16")
+	eth0.LinkIndex = 3
 	expected := []netlink.Route{
-		{Table: unix.RT_TABLE_MAIN, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_UNIVERSE}, // Docker's default
-		{Table: unix.RT_TABLE_MAIN, Dst: docker, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},          // Docker's network
-		{Table: unix.RT_TABLE_LOCAL, Dst: lo, Type: unix.RTN_LOCAL, Scope: netlink.SCOPE_HOST},               // the kernel's
-		{Table: TunnelTable, Dst: all, LinkIndex: 7, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},      // the tunnel's
-		{Table: TunnelTable, Dst: all, Type: unix.RTN_UNREACHABLE, Priority: unreachableMetric},              // ours
+		{Table: unix.RT_TABLE_MAIN, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_UNIVERSE},                                    // Docker's default
+		{Table: unix.RT_TABLE_MAIN, Dst: docker, LinkIndex: 3, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK, Protocol: unix.RTPROT_KERNEL}, // Docker's network
+		{Table: unix.RT_TABLE_LOCAL, Dst: lo, Type: unix.RTN_LOCAL, Scope: netlink.SCOPE_HOST},                                                  // the kernel's
+		{Table: TunnelTable, Dst: all, LinkIndex: 7, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},                                         // the tunnel's
+		{Table: TunnelTable, Dst: all, Type: unix.RTN_UNREACHABLE, Priority: unreachableMetric},                                                 // ours
 	}
 	stray := []netlink.Route{
 		{Table: unix.RT_TABLE_LOCAL, Dst: google, Gw: gw, Type: unix.RTN_UNICAST},
 		{Table: unix.RT_TABLE_MAIN, Dst: google, Gw: gw, Type: unix.RTN_UNICAST},
+		// On link, no gateway: with a neighbour entry for the gateway's
+		// MAC, these reach the internet too.
+		{Table: unix.RT_TABLE_MAIN, Dst: dns, LinkIndex: 3, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},
+		{Table: unix.RT_TABLE_MAIN, Dst: half, LinkIndex: 3, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},
+		// "proto kernel" can be given by hand; no address has this prefix.
+		{Table: unix.RT_TABLE_MAIN, Dst: google, LinkIndex: 3, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK, Protocol: unix.RTPROT_KERNEL},
+		// Docker's prefix, but on a link without that address.
+		{Table: unix.RT_TABLE_MAIN, Dst: docker, LinkIndex: 4, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK, Protocol: unix.RTPROT_KERNEL},
 		{Table: TunnelTable, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Priority: 1},
 		{Table: TunnelTable, Dst: all, Type: unix.RTN_THROW, Priority: 2},
 	}
 	rogue := netlink.NewRule()
 	rogue.Priority, rogue.Table = 0, unix.RT_TABLE_MAIN
 
-	nl := &fakeNetlink{rules: kernelDefaults(), wgIndex: 7}
+	nl := &fakeNetlink{rules: kernelDefaults(), wgIndex: 7, addrs: []netlink.Addr{*eth0}}
 	if err := Ensure(nl); err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +302,47 @@ func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
 	}
 }
 
+// A rule at one of piavpn's priorities that looks right but does not look
+// up its table (nop), or that discards the tunnel route (suppress_ifgroup:
+// wg0 is in group 0), lets traffic fall through to the main table.
+func TestRuleActionsAndSuppressorsAreChecked(t *testing.T) {
+	tampers := map[string]func(*netlink.Rule){
+		"nop":                func(r *netlink.Rule) { r.Type = unix.FR_ACT_NOP },
+		"goto action":        func(r *netlink.Rule) { r.Type = unix.FR_ACT_GOTO },
+		"unspecified action": func(r *netlink.Rule) { r.Type = 0 },
+		"suppress_ifgroup 0": func(r *netlink.Rule) { r.SuppressIfgroup = 0 },
+	}
+	for name, tamper := range tampers {
+		t.Run(name, func(t *testing.T) {
+			nl := &fakeNetlink{rules: kernelDefaults()}
+			if err := Ensure(nl); err != nil {
+				t.Fatal(err)
+			}
+			for i := range nl.rules {
+				if nl.rules[i].Priority == 32765 {
+					tamper(&nl.rules[i])
+				}
+			}
+			if p := Check(nl); !strings.Contains(strings.Join(p, "\n"), "unexpected routing rule at priority 32765") {
+				t.Errorf("not reported: %v", p)
+			}
+			if err := Ensure(nl); err != nil {
+				t.Fatal(err)
+			}
+			if p := Check(nl); len(p) != 0 {
+				t.Errorf("after Ensure: %v", p)
+			}
+		})
+	}
+}
+
+func TestAddressListingFails(t *testing.T) {
+	nl := &fakeNetlink{rules: kernelDefaults(), failAddr: errors.New("netlink: busy")}
+	if err := Ensure(nl); err == nil || !strings.Contains(err.Error(), "listing addresses") {
+		t.Errorf("Ensure err = %v", err)
+	}
+}
+
 func TestStrayRoutesListingFails(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults()}
 	if err := Ensure(nl); err != nil {
@@ -294,5 +354,86 @@ func TestStrayRoutesListingFails(t *testing.T) {
 	}
 	if p := strayProblems(nl, nil); len(p) != 1 {
 		t.Errorf("strayProblems = %v", p)
+	}
+}
+
+// ruleMessage builds a raw rule message as the kernel dumps it: the header,
+// then the priority attribute unless prio is negative.
+func ruleMessage(action uint8, prio int) []byte {
+	h := rawnl.RtMsg{RtMsg: unix.RtMsg{Family: unix.AF_INET, Type: action}}
+	m := append([]byte(nil), h.Serialize()...)
+	if prio >= 0 {
+		b := make([]byte, 4)
+		rawnl.NativeEndian().PutUint32(b, uint32(prio)) //nolint:gosec // a test priority
+		m = append(m, rawnl.NewRtAttr(rawnl.FRA_PRIORITY, b).Serialize()...)
+	}
+	return m
+}
+
+func TestParseRuleActions(t *testing.T) {
+	got, err := parseRuleActions([][]byte{
+		ruleMessage(unix.FR_ACT_TO_TBL, -1), // the local rule: no priority attribute
+		ruleMessage(unix.FR_ACT_NOP, 32765),
+	})
+	want := []ruleAction{{0, unix.FR_ACT_TO_TBL}, {32765, unix.FR_ACT_NOP}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("parseRuleActions = %v, %v; want %v", got, err, want)
+	}
+	if _, err := parseRuleActions([][]byte{{1, 2}}); err == nil {
+		t.Error("a short message was accepted")
+	}
+	bad := append(ruleMessage(unix.FR_ACT_TO_TBL, -1), 0xff, 0xff, 0, 0, 0) // an attribute longer than the message
+	if _, err := parseRuleActions([][]byte{bad}); err == nil {
+		t.Error("a malformed attribute was accepted")
+	}
+}
+
+func TestWithActions(t *testing.T) {
+	rules := func() []netlink.Rule {
+		a, b := netlink.NewRule(), netlink.NewRule()
+		a.Priority, b.Priority = 0, 32765
+		return []netlink.Rule{*a, *b}
+	}
+	r := rules()
+	if !withActions(r, []ruleAction{{0, 1}, {32765, 3}}) || r[0].Type != 1 || r[1].Type != 3 {
+		t.Errorf("matching dumps: %v", r)
+	}
+	for name, actions := range map[string][]ruleAction{
+		"a rule added in between":    {{0, 1}, {100, 1}, {32765, 1}},
+		"a rule replaced in between": {{0, 1}, {32764, 1}},
+	} {
+		r := rules()
+		if withActions(r, actions) || r[0].Type != 0 || r[1].Type != 0 {
+			t.Errorf("%s: accepted, or the rules changed: %v", name, r)
+		}
+	}
+}
+
+func TestListRulesWithActions(t *testing.T) {
+	local := netlink.NewRule()
+	local.Priority, local.Table = 0, unix.RT_TABLE_LOCAL
+	list := func(int) ([]netlink.Rule, error) { return []netlink.Rule{*local}, nil }
+	dump := func(msgs ...[]byte) func(int) ([][]byte, error) {
+		return func(int) ([][]byte, error) { return msgs, nil }
+	}
+	failed := errors.New("netlink: busy")
+
+	got, err := listRulesWithActions(unix.AF_INET, list, dump(ruleMessage(unix.FR_ACT_TO_TBL, -1)))
+	if err != nil || len(got) != 1 || got[0].Type != unix.FR_ACT_TO_TBL {
+		t.Errorf("got %v, %v", got, err)
+	}
+	if _, err := listRulesWithActions(unix.AF_INET, func(int) ([]netlink.Rule, error) { return nil, failed }, dump()); !errors.Is(err, failed) {
+		t.Errorf("list error: %v", err)
+	}
+	if _, err := listRulesWithActions(unix.AF_INET, list, func(int) ([][]byte, error) { return nil, failed }); !errors.Is(err, failed) {
+		t.Errorf("dump error: %v", err)
+	}
+	if _, err := listRulesWithActions(unix.AF_INET, list, dump([]byte{1})); err == nil {
+		t.Error("a malformed dump was accepted")
+	}
+	// The second dump never matches the first: the rules keep changing.
+	changing := dump(ruleMessage(unix.FR_ACT_TO_TBL, -1), ruleMessage(unix.FR_ACT_NOP, 200))
+	if _, err := listRulesWithActions(unix.AF_INET, list, changing); err == nil || !strings.Contains(err.Error(), "kept changing") {
+		t.Errorf("changing rules: %v", err)
 	}
 }
