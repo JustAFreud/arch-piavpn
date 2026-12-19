@@ -68,9 +68,25 @@ func (c *PortForwardClient) BindPort(ctx context.Context, s Server, g *Grant) er
 		return err
 	}
 	if err := parseBind(body); err != nil {
-		return fmt.Errorf("%s: %w", op, redact(err, g.Payload, g.Signature))
+		return fmt.Errorf("%s: %w", op, redact(err, g.Payload, g.Signature, payloadToken(g.Payload)))
 	}
 	return nil
+}
+
+// payloadToken is the token inside a grant's payload (PIA puts it there),
+// only so that BindPort's errors can redact it too; empty if there is none.
+func payloadToken(payload config.Secret) config.Secret {
+	raw, err := base64.StdEncoding.DecodeString(payload.Value())
+	if err != nil {
+		return config.Secret{}
+	}
+	var p struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return config.Secret{}
+	}
+	return config.NewSecret(p.Token)
 }
 
 // base64Chars is what a base64 string is made of; isBase64Text also limits

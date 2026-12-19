@@ -53,6 +53,9 @@ func (d *DoH) init() {
 		for _, u := range d.Upstreams {
 			addr := net.JoinHostPort(u.Addr.String(), "443")
 			d.clients = append(d.clients, &http.Client{
+				// A redirect is a failed upstream, never followed: it could
+				// send the query elsewhere, or in clear text (http://).
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 				Transport: &http.Transport{
 					DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 						return d.Dial(ctx, network, addr)

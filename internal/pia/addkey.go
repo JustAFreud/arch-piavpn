@@ -157,9 +157,9 @@ func tunnelAddr(field, s string) (netip.Addr, error) {
 	return a, nil
 }
 
-// redact returns err with the value of each secret, and of each secret's
-// first 16 characters, replaced. The errors of PIA's answers quote the
-// server's text, which could echo what was sent, and errors go to the log.
+// redact returns err with every part of a secret replaced. The errors of
+// PIA's answers quote the server's text, which could echo what was sent,
+// and errors go to the log.
 func redact(err error, secrets ...config.Secret) error {
 	var be *BindError
 	if errors.As(err, &be) {
@@ -171,14 +171,42 @@ func redact(err error, secrets ...config.Secret) error {
 	return err
 }
 
+// minSecretPart is the shortest stretch of a secret that redactText
+// replaces. Shorter ones are too likely to be ordinary text.
+const minSecretPart = 8
+
+// redactText replaces every stretch of text, minSecretPart characters or
+// longer, that occurs in one of the secrets. So the secret is gone even if
+// the text quotes it in part: cut short by truncate, or from the middle (a
+// payload quoting the token). Error texts are short, so a plain scan does.
 func redactText(text string, secrets []config.Secret) string {
+	hidden := make([]bool, len(text))
 	for _, s := range secrets {
 		v := s.Value()
-		if len(v) < 8 {
+		if len(v) < minSecretPart {
 			continue
 		}
-		text = strings.ReplaceAll(text, v, "<redacted>")
-		text = strings.ReplaceAll(text, v[:min(len(v), 16)], "<redacted>")
+		for i := 0; i+minSecretPart <= len(text); i++ {
+			n := minSecretPart
+			if !strings.Contains(v, text[i:i+n]) {
+				continue
+			}
+			for i+n < len(text) && strings.Contains(v, text[i:i+n+1]) {
+				n++
+			}
+			for j := i; j < i+n; j++ {
+				hidden[j] = true
+			}
+		}
 	}
-	return text
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		switch {
+		case !hidden[i]:
+			b.WriteByte(text[i])
+		case i == 0 || !hidden[i-1]:
+			b.WriteString("<redacted>")
+		}
+	}
+	return b.String()
 }

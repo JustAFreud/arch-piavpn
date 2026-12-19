@@ -41,14 +41,31 @@ capture_stop() {
 
 # Only frames from the container's MAC count: the host's end of the veth
 # sends its own IPv6 housekeeping, which is not the container's doing.
-# A capture that cannot be read (tcpdump never started, or wrote nothing)
-# is reported as a finding: an empty answer would read as "nothing left".
+# Anything that would make the check pass without checking is reported as a
+# finding, since an empty answer reads as "nothing left": a capture that
+# cannot be read (tcpdump never started, or wrote nothing), an unknown
+# address or MAC, or a filter tcpdump rejects (an empty field in ALLOWED,
+# such as the subnet, makes it invalid).
 capture_outside() {
+  local ip mac filter
   if ! sudo tcpdump -n -r "$CAPTURE" >/dev/null 2>&1; then
     echo "the capture $CAPTURE cannot be read, so nothing was checked"
     return
   fi
-  sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and not (ip src $(vpn_ip) and $1)" 2>/dev/null || true
+  ip="$(vpn_ip)"
+  mac="$(vpn_mac)"
+  if [[ -z "$ip" || -z "$mac" ]]; then
+    echo "the vpn container's address ('$ip') or MAC ('$mac') is unknown, so nothing was checked"
+    return
+  fi
+  filter="ether src $mac and not (ip src $ip and $1)"
+  if ! sudo tcpdump -d -r "$CAPTURE" "$filter" >/dev/null 2>&1; then
+    echo "tcpdump rejects the filter, so nothing was checked (is a field empty?): $filter"
+    return
+  fi
+  if ! sudo tcpdump -n -r "$CAPTURE" "$filter" 2>/dev/null; then
+    echo "reading $CAPTURE with the filter failed, so nothing was checked"
+  fi
 }
 
 capture_count() { sudo tcpdump -n -r "$CAPTURE" 2>/dev/null | wc -l; }
