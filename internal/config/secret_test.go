@@ -33,6 +33,10 @@ func TestSecretNeverPrints(t *testing.T) {
 		slog.New(h).Info("test", "secret", s, "holder", holder)
 	}
 	outputs = append(outputs, logBuf.String())
+	// Called directly, not only through fmt (found by the security
+	// validation: the methods were never called on their own).
+	text, _ := s.MarshalText()
+	outputs = append(outputs, s.String(), s.GoString(), fmt.Stringer(s).String(), s.LogValue().String(), string(text))
 
 	for _, out := range outputs {
 		if strings.Contains(out, value) || strings.Contains(out, fmt.Sprintf("%x", value)) {

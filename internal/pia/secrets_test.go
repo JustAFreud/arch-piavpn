@@ -2,7 +2,11 @@ package pia
 
 import (
 	"context"
+	"crypto/sha512"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,15 +18,40 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 )
 
+// secretPart returns the longest stretch of secret, minSecretPart
+// characters or more, that text contains ("" if none).
+func secretPart(text, secret string) string {
+	best := ""
+	for i := range secret {
+		for j := len(secret); j-i > len(best) && j-i >= minSecretPart; j-- {
+			if strings.Contains(text, secret[i:j]) {
+				best = secret[i:j]
+				break
+			}
+		}
+	}
+	return best
+}
+
 // Errors go to the log, so they must not carry the token or the port
-// forwarding payload, even when a server echoes them back: in a redirect's
-// Location header, or in an answer's status or message (found by the
-// security validation).
+// forwarding payload, or any part of them, even when a server echoes them
+// back: in a redirect's Location header, or in an answer's status or
+// message, whole or cut short (found by the security validations, V-01 of
+// both). The secrets are as long as real ones: errors cut quoted text at
+// 64 characters, and a short test secret would always be quoted whole.
 func TestServerCallErrorsNeverCarrySecrets(t *testing.T) {
-	const token, payload, signature = "faketokenfaketokenfaketoken", "fakepayloadfakepayload", "fakesignaturefakesignature"
+	sum := sha512.Sum512([]byte("piavpn test token"))
+	token := hex.EncodeToString(sum[:]) // 128 characters, not periodic
+	body, _ := json.Marshal(map[string]any{"token": token, "port": 40001, "expires_at": "2027-02-01T00:00:00Z"})
+	payload := base64.StdEncoding.EncodeToString(body) // PIA's payload carries the token
+	signature := base64.StdEncoding.EncodeToString(sum[:])
 	echo := func(r *http.Request) string {
 		q := r.URL.Query()
 		return q.Get("pt") + q.Get("token") + q.Get("payload") + q.Get("signature")
+	}
+	fromOffset := func(r *http.Request, n int) string {
+		e := echo(r)
+		return e[min(n, len(e)):]
 	}
 	handlers := map[string]http.HandlerFunc{
 		"HTTP 500 echoing the query": func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +77,18 @@ func TestServerCallErrorsNeverCarrySecrets(t *testing.T) {
 		"message echoing the secret": func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"status":"ERROR","message":"bad ` + echo(r) + `"}`))
 		},
+		"status echoing the secret from its 16th character": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"` + fromOffset(r, 16) + `"}`))
+		},
+		"message echoing the secret from its 16th character": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"ERROR","message":"` + fromOffset(r, 16) + `"}`))
+		},
+		"bind refusal quoting the token from the payload": func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := base64.StdEncoding.DecodeString(r.URL.Query().Get("payload"))
+			var p struct{ Token string }
+			_ = json.Unmarshal(raw, &p) // addKey and getSignature send no payload: no token
+			_, _ = w.Write([]byte(`{"status":"ERROR","message":"token ` + p.Token[min(20, len(p.Token)):] + ` expired"}`))
+		},
 	}
 	for name, h := range handlers {
 		t.Run(name, func(t *testing.T) {
@@ -70,12 +111,31 @@ func TestServerCallErrorsNeverCarrySecrets(t *testing.T) {
 					t.Errorf("call %d succeeded", i)
 					continue
 				}
-				for _, secret := range []string{token, payload, signature} {
-					if strings.Contains(err.Error(), secret[:12]) {
-						t.Errorf("call %d: the error carries a secret: %v", i, err)
+				for name, secret := range map[string]string{"token": token, "payload": payload, "signature": signature} {
+					if part := secretPart(err.Error(), secret); part != "" {
+						t.Errorf("call %d: %d characters of the %s in the error: %v", i, len(part), name, err)
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestRedactText(t *testing.T) {
+	secret := config.NewSecret("0123456789abcdefghijklmnopqrstuvwxyz")
+	tests := map[string]struct{ in, want string }{
+		"whole":              {"bad 0123456789abcdefghijklmnopqrstuvwxyz!", "bad <redacted>!"},
+		"from the middle":    {"token 456789abcdefgh expired", "token <redacted> expired"},
+		"cut short":          {`status "ghijklmnopqrstuvwxyz..."`, `status "<redacted>..."`},
+		"twice":              {"0123456789 and klmnopqrst", "<redacted> and <redacted>"},
+		"shorter than 8":     {"01234567 is 8, 0123456 is not", "<redacted> is 8, 0123456 is not"},
+		"no secret":          {"HTTP 503", "HTTP 503"},
+		"secret at the end":  {"x uvwxyz0123", "x uvwxyz0123"}, // not a stretch of the secret
+		"adjacent stretches": {"0123456789abcdefghij", "<redacted>"},
+	}
+	for name, tt := range tests {
+		if got := redactText(tt.in, []config.Secret{secret, config.NewSecret("short"), {}}); got != tt.want {
+			t.Errorf("%s: redactText(%q) = %q, want %q", name, tt.in, got, tt.want)
+		}
 	}
 }

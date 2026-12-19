@@ -251,3 +251,37 @@ func TestPlainWithoutServers(t *testing.T) {
 		t.Error("Exchange without servers succeeded")
 	}
 }
+
+// A redirect is never followed, to http:// above all, which would send the
+// query in clear text: it counts as a failed upstream (found by the
+// security validation, V-02).
+func TestDoHNeverFollowsRedirects(t *testing.T) {
+	var followed atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Add(1) }))
+	t.Cleanup(plain.Close)
+	for _, to := range []string{plain.URL + "/dns-query", "https://example.com/elsewhere"} {
+		srv, roots, _ := dohServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, to, http.StatusTemporaryRedirect) // 307 keeps the method and body
+		})
+		var dialled []string
+		var mu sync.Mutex
+		d := &DoH{
+			Upstreams: []config.Upstream{upstream("9.9.9.9", "example.com")},
+			Dial:      dialTo(srv.Listener.Addr().String(), &dialled, &mu),
+			Roots:     roots,
+		}
+		msg, _ := query{id: 1, question: questionFor("example.com.")}.upstreamQuery(77)
+		if _, err := d.Exchange(context.Background(), msg); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+			t.Errorf("redirect to %s: err = %v, want a failed upstream (HTTP 307)", to, err)
+		}
+		mu.Lock()
+		n := len(dialled)
+		mu.Unlock()
+		if n != 1 {
+			t.Errorf("redirect to %s: %d connections, want only the upstream's: %v", to, n, dialled)
+		}
+	}
+	if n := followed.Load(); n != 0 {
+		t.Errorf("the clear-text server got %d requests", n)
+	}
+}
