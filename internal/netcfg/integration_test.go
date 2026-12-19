@@ -201,25 +201,48 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 }
 
 // Changes that piavpn did not make but that take unmarked traffic around
-// the tunnel table: each must route 8.8.8.8 out of eth0 through the gateway
-// (so the case is real), be reported by Check, and be undone by Ensure,
-// without touching the kernel's local rule or Docker's routes (found by the
-// security validation, A-007).
+// the tunnel table: each must route 8.8.8.8 out of eth0 (so the case is
+// real), be reported by Check, and be undone by Ensure, without touching
+// the kernel's local rule or Docker's routes (found by the security
+// validations, A-007 and B-001). An on-link route needs only a neighbour
+// entry for the gateway's MAC to reach the internet; the kernel's route
+// decision, checked here, is the same with or without one.
 func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
-	bypasses := map[string]string{
-		"rule at priority 0 looking up main":    "ip rule add pref 0 lookup main",
-		"rule at priority 0 jumping past 32765": "ip rule add pref 0 goto 32766",
-		"lower-metric default in table 51820":   "ip route add default via 192.0.2.1 dev eth0 table 51820 metric 1",
-		"two half-defaults in table 51820":      "ip route add 0.0.0.0/1 via 192.0.2.1 dev eth0 table 51820 && ip route add 128.0.0.0/1 via 192.0.2.1 dev eth0 table 51820",
-		"throw in table 51820":                  "ip route add throw default table 51820 metric 1",
-		"specific route in the main table":      "ip route add 8.8.8.0/24 via 192.0.2.1 dev eth0",
-		"route in the local table":              "ip route add 8.8.8.0/24 via 192.0.2.1 dev eth0 table local",
+	const viaGateway, outOfEth0 = "via 192.0.2.1", "dev eth0"
+	const replace32765 = "ip rule del pref 32765 && ip rule add pref 32765 not fwmark 0xca6c table 51820 "
+	bypasses := map[string]struct {
+		cmd      string
+		tunnelUp bool   // wg0 has the tunnel's default route in table 51820
+		want     string // how "ip route get 8.8.8.8" shows the bypass
+	}{
+		"rule at priority 0 looking up main":      {"ip rule add pref 0 lookup main", false, viaGateway},
+		"rule at priority 0 jumping past 32765":   {"ip rule add pref 0 goto 32766", false, viaGateway},
+		"lower-metric default in table 51820":     {"ip route add default via 192.0.2.1 dev eth0 table 51820 metric 1", false, viaGateway},
+		"two half-defaults in table 51820":        {"ip route add 0.0.0.0/1 via 192.0.2.1 dev eth0 table 51820 && ip route add 128.0.0.0/1 via 192.0.2.1 dev eth0 table 51820", false, viaGateway},
+		"throw in table 51820":                    {"ip route add throw default table 51820 metric 1", false, viaGateway},
+		"specific route in the main table":        {"ip route add 8.8.8.0/24 via 192.0.2.1 dev eth0", false, viaGateway},
+		"route in the local table":                {"ip route add 8.8.8.0/24 via 192.0.2.1 dev eth0 table local", false, viaGateway},
+		"on-link /32 in the main table":           {"ip route add 8.8.8.8/32 dev eth0", false, outOfEth0},
+		"on-link half-defaults in the main table": {"ip route add 0.0.0.0/1 dev eth0 && ip route add 128.0.0.0/1 dev eth0", false, outOfEth0},
+		"on-link route marked proto kernel":       {"ip route add 8.8.8.0/24 dev eth0 proto kernel scope link", false, outOfEth0},
+		"rule 32765 nop, tunnel down":             {replace32765 + "nop", false, viaGateway},
+		"rule 32765 nop, tunnel up":               {replace32765 + "nop", true, viaGateway},
+		"rule 32765 suppress_ifgroup, tunnel up":  {replace32765 + "suppress_ifgroup 0", true, viaGateway},
 	}
-	for name, cmd := range bypasses {
+	for name, c := range bypasses {
 		t.Run(name, func(t *testing.T) {
 			setup(t)
-			sh(t, cmd)
-			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, "via 192.0.2.1") {
+			after := unreachable
+			if c.tunnelUp {
+				sh(t, "ip link add wg0 type dummy && ip link set wg0 up && ip route add default dev wg0 table 51820")
+				t.Cleanup(func() { _, _ = run("ip link del wg0") })
+				after = "dev wg0"
+				if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, after) {
+					t.Fatalf("before the change: %q, want the tunnel", got)
+				}
+			}
+			sh(t, c.cmd)
+			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, c.want) {
 				t.Fatalf("the change does not route around the tunnel table (%q); the case is wrong", got)
 			}
 			if p := Check(SystemNetlink{}); len(p) == 0 {
@@ -231,8 +254,8 @@ func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
 			if p := Check(SystemNetlink{}); len(p) != 0 {
 				t.Errorf("still wrong after Ensure: %v", p)
 			}
-			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
-				t.Errorf("after repair: %q, want unreachable", got)
+			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, after) {
+				t.Errorf("after repair: %q, want %q", got, after)
 			}
 			if got := sh(t, "ip rule show pref 0"); !strings.Contains(got, "lookup local") {
 				t.Errorf("the kernel's local rule is gone: %q", got)
@@ -244,6 +267,30 @@ func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
 				t.Errorf("local delivery is broken: %q", got)
 			}
 		})
+	}
+}
+
+// RuleList reads each rule's action from the kernel: piavpn's own rules
+// "look up a table", and a nop is reported as one.
+func TestLiveRuleActionsAreRead(t *testing.T) {
+	setup(t)
+	sh(t, "ip rule add pref 200 nop")
+	t.Cleanup(func() { _, _ = run("ip rule del pref 200") })
+	rules, err := SystemNetlink{}.RuleList(syscall.AF_INET)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int]uint8{}
+	for _, r := range rules {
+		seen[r.Priority] = r.Type
+	}
+	for _, want := range Rules {
+		if seen[want.Priority] != 1 {
+			t.Errorf("rule %d: action %d, want 1 (to table)", want.Priority, seen[want.Priority])
+		}
+	}
+	if seen[200] != 3 {
+		t.Errorf("the nop rule: action %d, want 3 (nop)", seen[200])
 	}
 }
 

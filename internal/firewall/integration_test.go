@@ -332,6 +332,7 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 		"policy accept":    "nft chain inet piavpn output '{ policy accept; }'",
 		"redirect flushed": "nft flush chain inet piavpn dns_redirect",
 		"set element":      "nft add element inet piavpn boot_dst '{ 192.0.2.99 }'",
+		"verdict map":      "nft insert rule inet piavpn output meta l4proto vmap '{ udp : accept }'",
 	}
 	for name, cmd := range tampers {
 		t.Run(name, func(t *testing.T) {
@@ -339,13 +340,67 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 			if p := fw.Check(ctx); len(p) == 0 {
 				t.Fatal("tampering not detected")
 			}
-			if !fw.Repair(ctx, log) {
-				t.Fatal("not repaired")
+			if repaired, err := fw.Repair(ctx, log); !repaired || err != nil {
+				t.Fatalf("not repaired: %v", err)
 			}
 			if p := fw.Check(ctx); len(p) != 0 {
 				t.Errorf("still wrong after repair: %v", p)
 			}
 		})
+	}
+}
+
+// Accepts in a verdict map are invariant violations, not only drift: the
+// health check, which has no record of what was applied, must see them
+// (found by the security validation, B-004).
+func TestLiveVerdictMapFailsVerify(t *testing.T) {
+	setup(t)
+	sh(t, "nft insert rule inet piavpn output meta l4proto vmap '{ udp : accept }'")
+	if p := VerifyLive(context.Background(), ExecRunner{}); !strings.Contains(strings.Join(p, "\n"), "verdict map") {
+		t.Errorf("VerifyLive = %v, want the verdict map reported", p)
+	}
+}
+
+// A table owned by another process (flag "owner", its netlink socket held
+// open) cannot be replaced: the repair must fail, say so, and VerifyLive
+// must report the table, so that health turns red.
+func TestLiveOwnedTableIsReported(t *testing.T) {
+	fw := setup(t)
+	ctx := context.Background()
+	cmds := []string{
+		"delete table inet piavpn",
+		"add table inet piavpn { flags owner ; }",
+		"add chain inet piavpn output { type filter hook output priority 0 ; policy drop ; }",
+	}
+	holder := exec.CommandContext(ctx, "sh", "-c", `{ printf '%s\n' "$@"; sleep 60; } | nft -i >/dev/null 2>&1`, "sh")
+	holder.Args = append(holder.Args, cmds...)
+	holder.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so the cleanup stops nft too, not only sh
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-holder.Process.Pid, syscall.SIGKILL)
+		_ = holder.Wait()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if out, _ := run("nft list table inet piavpn"); !strings.Contains(out, "owner") {
+				return
+			}
+		}
+		t.Error("the owned table outlived its holder")
+	})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if out, _ := run("nft list table inet piavpn"); strings.Contains(out, "owner") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the owned table did not appear")
+		}
+	}
+	if p := VerifyLive(ctx, ExecRunner{}); !strings.Contains(strings.Join(p, "\n"), `"owner" flag`) {
+		t.Errorf("VerifyLive = %v, want the owner flag reported", p)
+	}
+	if repaired, err := fw.Repair(ctx, discardLogger()); !repaired || err == nil {
+		t.Errorf("Repair = %v, %v; want a failed repair", repaired, err)
 	}
 }
 

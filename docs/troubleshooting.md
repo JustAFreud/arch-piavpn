@@ -197,6 +197,16 @@ and last error.
   `network_mode: service:vpn` with `NET_ADMIN`). Repeated drift with no explanation should be
   reported as a security issue (see `SECURITY.md`).
 
+### Unhealthy: "the watchdog cannot restore the kill switch"
+- The watchdog found the firewall, egress filter or routing changed, and re-applying it failed;
+  the message ends with the error. It is cleared as soon as a round needs no repair.
+- `the table has the "owner" flag` or `Operation not permitted` from nft: another process with
+  `NET_ADMIN` holds a table named `piavpn` and keeps it open, so piavpn cannot replace it.
+- **Confirm:** `docker compose exec vpn nft list table inet piavpn` shows `flags owner`;
+  `docker compose exec vpn ps` shows the process holding it.
+- **Fix:** as for drift (above): find what has `NET_ADMIN` in the vpn container, stop it, and
+  restart the vpn container. Report it as a security issue if it has no explanation.
+
 ### The container is unhealthy and `docker inspect` shows a firewall or routing problem
 - `piavpn health` checks the live firewall and routing against the kill switch's rules. Run
   `docker compose exec vpn piavpn health` to see the problem, and look for drift messages in the

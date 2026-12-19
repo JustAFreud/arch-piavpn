@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
+	rawnl "github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
@@ -54,13 +55,103 @@ type Netlink interface {
 	RouteReplace(route *netlink.Route) error
 	RouteDel(route *netlink.Route) error
 	LinkByName(name string) (netlink.Link, error)
+	AddrList(link netlink.Link, family int) ([]netlink.Addr, error)
 }
 
 // SystemNetlink uses the current network namespace.
 type SystemNetlink struct{}
 
-// RuleList implements Netlink.
-func (SystemNetlink) RuleList(family int) ([]netlink.Rule, error) { return netlink.RuleList(family) }
+// RuleList implements Netlink. Each rule's Type is its action (to table,
+// goto, nop, ...): the netlink library leaves it out, and a rule that looks
+// right but does nothing (nop) would send traffic on to the main table. The
+// actions come from a second dump; if the rules change in between, both are
+// read again.
+func (SystemNetlink) RuleList(family int) ([]netlink.Rule, error) {
+	return listRulesWithActions(family, netlink.RuleList, dumpRules)
+}
+
+// listRulesWithActions is RuleList with the two dumps passed in, for tests.
+func listRulesWithActions(family int, list func(int) ([]netlink.Rule, error), dump func(int) ([][]byte, error)) ([]netlink.Rule, error) {
+	for range 3 {
+		rules, err := list(family)
+		if err != nil {
+			return nil, err
+		}
+		msgs, err := dump(family)
+		if err != nil {
+			return nil, err
+		}
+		actions, err := parseRuleActions(msgs)
+		if err != nil {
+			return nil, err
+		}
+		if withActions(rules, actions) {
+			return rules, nil
+		}
+	}
+	return nil, errors.New("the routing rules kept changing while being listed")
+}
+
+// ruleAction is one rule's priority and action, from a raw dump.
+type ruleAction struct {
+	priority int
+	action   uint8
+}
+
+// dumpRules returns the kernel's raw rule messages, in its order (the order
+// netlink.RuleList returns them in).
+func dumpRules(family int) ([][]byte, error) {
+	req := rawnl.NewNetlinkRequest(unix.RTM_GETRULE, unix.NLM_F_DUMP)
+	req.AddData(&rawnl.RtMsg{RtMsg: unix.RtMsg{Family: uint8(family)}}) //nolint:gosec // an address family: AF_INET
+	msgs, err := req.Execute(unix.NETLINK_ROUTE, unix.RTM_NEWRULE)
+	if err != nil {
+		return nil, fmt.Errorf("listing routing rule actions: %w", err)
+	}
+	return msgs, nil
+}
+
+// parseRuleActions reads each raw rule message's priority (0 when absent,
+// as for the kernel's local rule) and action. A rule message starts with a
+// header laid out like rtmsg, whose type field is the action.
+func parseRuleActions(msgs [][]byte) ([]ruleAction, error) {
+	out := make([]ruleAction, 0, len(msgs))
+	for _, m := range msgs {
+		if len(m) < unix.SizeofRtMsg {
+			return nil, errors.New("listing routing rule actions: a short message")
+		}
+		h := rawnl.DeserializeRtMsg(m)
+		attrs, err := rawnl.ParseRouteAttr(m[h.Len():])
+		if err != nil {
+			return nil, fmt.Errorf("listing routing rule actions: %w", err)
+		}
+		a := ruleAction{action: h.Type}
+		for _, at := range attrs {
+			if at.Attr.Type == rawnl.FRA_PRIORITY && len(at.Value) >= 4 {
+				a.priority = int(rawnl.NativeEndian().Uint32(at.Value[:4]))
+			}
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// withActions sets each rule's Type to its action, and reports whether the
+// two lists describe the same rules (same length, same priorities in the
+// same order); if not, the rules changed between the two dumps.
+func withActions(rules []netlink.Rule, actions []ruleAction) bool {
+	if len(actions) != len(rules) {
+		return false
+	}
+	for i := range rules {
+		if rules[i].Priority != actions[i].priority {
+			return false
+		}
+	}
+	for i := range rules {
+		rules[i].Type = actions[i].action
+	}
+	return true
+}
 
 // RuleAdd implements Netlink.
 func (SystemNetlink) RuleAdd(r *netlink.Rule) error { return netlink.RuleAdd(r) }
@@ -82,6 +173,11 @@ func (SystemNetlink) RouteDel(r *netlink.Route) error { return netlink.RouteDel(
 // LinkByName implements Netlink.
 func (SystemNetlink) LinkByName(name string) (netlink.Link, error) { return netlink.LinkByName(name) }
 
+// AddrList implements Netlink.
+func (SystemNetlink) AddrList(link netlink.Link, family int) ([]netlink.Addr, error) {
+	return netlink.AddrList(link, family)
+}
+
 func (r Rule) netlink() *netlink.Rule {
 	n := netlink.NewRule()
 	n.Family = unix.AF_INET
@@ -89,6 +185,7 @@ func (r Rule) netlink() *netlink.Rule {
 	n.Table = r.Table
 	n.Invert = r.Invert
 	n.SuppressPrefixlen = r.SuppressPrefixLen
+	n.Type = rawnl.FR_ACT_TO_TBL
 	if r.Mark != 0 {
 		n.Mark = r.Mark
 		mask := uint32(0xffffffff)
@@ -97,7 +194,13 @@ func (r Rule) netlink() *netlink.Rule {
 	return n
 }
 
-// matches reports whether a kernel rule is exactly this rule.
+// matches reports whether a kernel rule is exactly this rule. The action
+// must be "look up the table": a nop would let traffic fall through to the
+// main table. suppress_ifgroup must be off: it would discard the tunnel
+// route (wg0 is in group 0) and fall through the same way. Other selectors
+// (tos, ports, uid range) are not checked: on rules 100-32764 they only
+// narrow what the rule takes, and on the inverted rule 32765 they only
+// widen what goes to the tunnel.
 func (r Rule) matches(k netlink.Rule) bool {
 	mask := uint32(0)
 	if k.Mask != nil {
@@ -107,7 +210,8 @@ func (r Rule) matches(k netlink.Rule) bool {
 	if r.Mark != 0 {
 		wantMask = 0xffffffff
 	}
-	return k.Priority == r.Priority && k.Table == r.Table && k.Mark == r.Mark && mask == wantMask &&
+	return k.Type == rawnl.FR_ACT_TO_TBL && k.SuppressIfgroup < 0 &&
+		k.Priority == r.Priority && k.Table == r.Table && k.Mark == r.Mark && mask == wantMask &&
 		k.Invert == r.Invert && k.SuppressPrefixlen == r.SuppressPrefixLen &&
 		k.Src == nil && k.Dst == nil && k.IifName == "" && k.OifName == "" && k.Goto <= 0
 }
@@ -203,9 +307,10 @@ func strayRulesAtZero(rules []netlink.Rule) []netlink.Rule {
 // anything but the tunnel. Unmarked traffic looks up three tables:
 //   - local (rule 0): the kernel puts only local and broadcast routes there,
 //     so any unicast route is stray;
-//   - main (rule 32764), all but its default routes: a route there may reach
-//     only what is on a link already (Docker's network, the connected
-//     routes), never through a gateway;
+//   - main (rule 32764), all but its default routes: only the connected
+//     routes the kernel makes for the addresses on each link (Docker's
+//     networks). Any other route, even one "on link" with no gateway, can
+//     reach the internet: a neighbour entry for the gateway's MAC is enough;
 //   - the tunnel table (rule 32765): only the tunnel's routes, out of wg0,
 //     and the unreachable default; anything else, a "throw" included, could
 //     send traffic on to the main table's default route.
@@ -214,6 +319,10 @@ func strayRoutes(nl Netlink) ([]netlink.Route, error) {
 	if link, err := nl.LinkByName(Interface); err == nil {
 		wg = link.Attrs().Index
 	}
+	addrs, err := nl.AddrList(nil, unix.AF_INET)
+	if err != nil {
+		return nil, fmt.Errorf("listing addresses: %w", err)
+	}
 	var out []netlink.Route
 	for _, table := range []int{unix.RT_TABLE_LOCAL, unix.RT_TABLE_MAIN, TunnelTable} {
 		routes, err := nl.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: table}, netlink.RT_FILTER_TABLE)
@@ -221,7 +330,7 @@ func strayRoutes(nl Netlink) ([]netlink.Route, error) {
 			return nil, fmt.Errorf("listing routing table %d: %w", table, err)
 		}
 		for _, r := range routes {
-			if r.Table == table && isStray(r, wg) { // the filter is a request: check the table
+			if r.Table == table && isStray(r, wg, addrs) { // the filter is a request: check the table
 				out = append(out, r)
 			}
 		}
@@ -230,13 +339,13 @@ func strayRoutes(nl Netlink) ([]netlink.Route, error) {
 }
 
 // isStray applies strayRoutes' rule for r's table; wg is wg0's index (-1:
-// none).
-func isStray(r netlink.Route, wg int) bool {
+// none), addrs the IPv4 addresses of every link.
+func isStray(r netlink.Route, wg int, addrs []netlink.Addr) bool {
 	switch r.Table {
 	case unix.RT_TABLE_LOCAL:
 		return r.Type == unix.RTN_UNICAST
 	case unix.RT_TABLE_MAIN:
-		return r.Type == unix.RTN_UNICAST && prefixLen(r) > 0 && !onLink(r)
+		return r.Type == unix.RTN_UNICAST && prefixLen(r) > 0 && !connected(r, addrs)
 	case TunnelTable:
 		tunnel := wg > 0 && r.LinkIndex == wg && r.Type == unix.RTN_UNICAST && onLink(r)
 		return !tunnel && !isUnreachableDefault(r)
@@ -256,6 +365,26 @@ func prefixLen(r netlink.Route) int {
 // hosts on that link, with no gateway, multipath or encapsulation.
 func onLink(r netlink.Route) bool {
 	return r.Scope == netlink.SCOPE_LINK && r.Gw == nil && len(r.MultiPath) == 0 && r.Via == nil && r.Encap == nil
+}
+
+// connected reports whether r is the route the kernel made for an address:
+// on link, protocol kernel, and exactly the prefix of an address on r's
+// link. The protocol alone proves nothing ("ip route add ... proto kernel"),
+// so the address must be there too.
+func connected(r netlink.Route, addrs []netlink.Addr) bool {
+	if !onLink(r) || r.Protocol != unix.RTPROT_KERNEL || r.Dst == nil {
+		return false
+	}
+	for _, a := range addrs {
+		if a.LinkIndex != r.LinkIndex || a.IPNet == nil {
+			continue
+		}
+		prefix := net.IPNet{IP: a.IP.Mask(a.Mask), Mask: a.Mask}
+		if prefix.String() == r.Dst.String() {
+			return true
+		}
+	}
+	return false
 }
 
 func isUnreachableDefault(r netlink.Route) bool {

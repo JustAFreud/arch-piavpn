@@ -372,15 +372,19 @@ Table 51820 holds `default dev wg0` once the tunnel is up, and always a permanen
 Every 30 seconds the watchdog compares the live firewall table with the expected one and
 re-applies it if they differ. It checks the routing rules and the unreachable route and restores
 them, removing any rule that is neither piavpn's nor the kernel's (a second rule at priority 0
-included). It also removes every route that could take unmarked traffic around the tunnel
-table: a unicast route in the local table, a route through a gateway in the main table (its
-default routes and the on-link routes of Docker's networks stay), and anything in the tunnel
+included). piavpn's rules must match in full, their action ("look up the table", not `nop`) and
+suppressors included. It also removes every route that could take unmarked traffic around the
+tunnel table: a unicast route in the local table, any route in the main table but its default
+routes and the connected routes the kernel made for the addresses of Docker's networks (an
+on-link route needs only a neighbour entry to reach the internet), and anything in the tunnel
 table but the tunnel's routes and the unreachable default. It restores the egress filter if it
 changed or went missing, and logs any frames the filter dropped since the last check. Each
-repair is logged as "drift detected" (see `docs/troubleshooting.md`).
+repair is logged as "drift detected" (see `docs/troubleshooting.md`). A repair that fails, for
+example because another process holds an `owner` table in piavpn's place, is recorded in
+`/run/piavpn/repair-failed` until a round needs no repair, and the health check reports it.
 
 `piavpn health`, Docker's health check, is healthy only when the setup checks pass, the live
-firewall, egress filter (where the kernel can load it) and routing hold the kill switch's rules, the supervisor reports `CONNECTED`, and `wg0`
+firewall, egress filter (where the kernel can load it) and routing hold the kill switch's rules, the watchdog's last round restored everything it had to, the supervisor reports `CONNECTED`, and `wg0`
 itself has a peer with a handshake under 3 minutes old (the status file alone could be left over
 from a core that died). qBittorrent starts only once the gateway is healthy, so it never starts
 without a tunnel; if the tunnel drops later, the kill switch keeps its traffic in.

@@ -130,24 +130,26 @@ func (f *Firewall) checkLocked(ctx context.Context) []string {
 	return problems
 }
 
-// Repair re-applies the table if Check finds a problem, and returns whether
-// a repair was needed. The kill switch's watchdog calls it every 30 s
-// (cmd/piavpn). Changes can only come from something with NET_ADMIN in this
-// namespace, so every repair is logged as an error.
-func (f *Firewall) Repair(ctx context.Context, log *slog.Logger) bool {
+// Repair re-applies the table if Check finds a problem. It returns whether
+// a repair was needed, and the error if the re-apply failed, so the caller
+// can report a repair that keeps failing (the health check shows it). The
+// kill switch's watchdog calls it every 30 s (cmd/piavpn). Changes can only
+// come from something with NET_ADMIN in this namespace, so every repair is
+// logged as an error.
+func (f *Firewall) Repair(ctx context.Context, log *slog.Logger) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	problems := f.checkLocked(ctx)
 	if len(problems) == 0 {
-		return false
+		return false, nil
 	}
 	log.Error("firewall drift detected; restoring it", "problems", problems)
 	if err := f.applyLocked(ctx, f.spec); err != nil {
 		log.Error("restoring the firewall failed; will retry", "err", err)
-	} else {
-		log.Info("firewall restored")
+		return true, err
 	}
-	return true
+	log.Info("firewall restored")
+	return true, nil
 }
 
 // normalize removes what legitimately changes on its own (rule handles,

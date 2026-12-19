@@ -99,8 +99,8 @@ func TestRepairRestoresATamperedTable(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 
-	if fw.Repair(ctx, log) {
-		t.Fatal("repair on an intact table")
+	if repaired, err := fw.Repair(ctx, log); repaired || err != nil {
+		t.Fatalf("repair on an intact table: %v, %v", repaired, err)
 	}
 
 	good := nft.live
@@ -111,8 +111,8 @@ func TestRepairRestoresATamperedTable(t *testing.T) {
 	nft.live = good // simulate nft re-creating it on apply
 	before := nft.applies
 	nft.live = bytes.Replace(good, []byte(`47000`), []byte(`47001`), 1) // the forwarded port was changed
-	if !fw.Repair(ctx, log) {
-		t.Fatal("changed table not repaired")
+	if repaired, err := fw.Repair(ctx, log); !repaired || err != nil {
+		t.Fatalf("changed table not repaired: %v, %v", repaired, err)
 	}
 	if nft.applies != before+1 {
 		t.Errorf("repair applied %d times, want 1", nft.applies-before)
@@ -186,7 +186,9 @@ func TestRepairNeverRestoresAnOlderSpec(t *testing.T) {
 		t.Errorf("Spec() = %+v, want the closed spec just asked for", got)
 	}
 
-	fw.Repair(ctx, discardLogger())
+	if _, err := fw.Repair(ctx, discardLogger()); err != nil {
+		t.Fatal(err)
+	}
 	if k.open() {
 		t.Errorf("the watchdog re-opened the older table; commits: %v", k.commits)
 	}

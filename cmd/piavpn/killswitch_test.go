@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -70,6 +72,8 @@ func (n *recordingNetlink) RouteDel(*netlink.Route) error { return n.change("net
 func (n *recordingNetlink) LinkByName(string) (netlink.Link, error) {
 	return nil, netlink.LinkNotFoundError{}
 }
+
+func (n *recordingNetlink) AddrList(netlink.Link, int) ([]netlink.Addr, error) { return nil, nil }
 
 func (n *recordingNetlink) RouteReplace(r *netlink.Route) error {
 	if err := n.change("netlink RouteReplace"); err != nil {
@@ -200,7 +204,7 @@ func TestRepairEgress(t *testing.T) {
 	nft := &egressNFT{calls: &calls, live: live}
 	ks := newSystemKillSwitch(nft, &recordingNetlink{calls: &calls})
 
-	ks.repairEgress(context.Background(), log)
+	_ = ks.repairEgress(context.Background(), log)
 	if slices.Contains(calls, "egress -f -") || logs.Len() > 0 {
 		t.Errorf("an intact filter was touched: %q %s", calls, logs.String())
 	}
@@ -212,7 +216,7 @@ func TestRepairEgress(t *testing.T) {
 	if p := ks.Problems(context.Background()); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress filter: chain eth0") }) {
 		t.Errorf("a changed filter is not a problem: %v", p)
 	}
-	ks.repairEgress(context.Background(), log)
+	_ = ks.repairEgress(context.Background(), log)
 	if !slices.Contains(calls, "egress -f -") || !strings.Contains(logs.String(), "egress filter drift detected") ||
 		!strings.Contains(logs.String(), "restoring the egress filter failed") { // the fake still lists the changed table
 		t.Errorf("a changed filter was not restored: %q %s", calls, logs.String())
@@ -220,14 +224,14 @@ func TestRepairEgress(t *testing.T) {
 
 	calls, logs = nil, bytes.Buffer{}
 	nft.live = live
-	ks.repairEgress(context.Background(), log)
+	_ = ks.repairEgress(context.Background(), log)
 	if slices.Contains(calls, "egress -f -") || logs.Len() > 0 {
 		t.Errorf("restored filter touched again: %q %s", calls, logs.String())
 	}
 
 	calls = nil
 	nft.unsupported = true
-	ks.repairEgress(context.Background(), log)
+	_ = ks.repairEgress(context.Background(), log)
 	if slices.Contains(calls, "egress -f -") {
 		t.Errorf("tried to restore a filter this kernel cannot load: %q", calls)
 	}
@@ -266,5 +270,59 @@ func TestWatchRawFrames(t *testing.T) {
 	nft.unsupported = true
 	if n := ks.watchRawFrames(context.Background(), log, 2); n != 2 {
 		t.Errorf("unreadable: %d; want the last count", n)
+	}
+}
+
+// A repair that fails is recorded for the health check, which runs in
+// another process, and cleared once a round needs none (found by the
+// security validation, B-004: a table piavpn cannot replace kept failing
+// while health stayed green).
+func TestWatchRoundRecordsFailedRepairs(t *testing.T) {
+	live, err := os.ReadFile("../../internal/firewall/testdata/live-full.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	ks := newSystemKillSwitch(scriptedNFT{calls: &calls, live: live}, &recordingNetlink{calls: &calls})
+	ks.repairFile = filepath.Join(t.TempDir(), "run", "repair-failed")
+	ctx := context.Background()
+
+	// Nothing was applied, so the live table is drift; every apply fails.
+	ks.watchRound(ctx, log, 0)
+	if !strings.Contains(logs.String(), "restoring the firewall failed") {
+		t.Fatalf("the failed repair was not logged: %s", logs.String())
+	}
+	data, err := os.ReadFile(ks.repairFile)
+	if err != nil || !strings.Contains(string(data), "firewall: applying firewall") {
+		t.Fatalf("repair file = %q, %v", data, err)
+	}
+	if p := ks.Problems(ctx); !slices.ContainsFunc(p, func(s string) bool {
+		return strings.HasPrefix(s, "the watchdog cannot restore the kill switch: firewall:")
+	}) {
+		t.Errorf("Problems = %v, want the failed repair", p)
+	}
+
+	ks.recordRepairs(log, nil)
+	if _, err := os.Stat(ks.repairFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the repair file was not removed: %v", err)
+	}
+	if p := ks.repairProblem(); p != "" {
+		t.Errorf("repairProblem = %q after a clean round", p)
+	}
+	ks.recordRepairs(log, nil) // already gone: no warning
+	if strings.Contains(logs.String(), "could not remove") {
+		t.Errorf("removing a missing file warned: %s", logs.String())
+	}
+}
+
+func TestRepairProblemIsShortened(t *testing.T) {
+	ks := newSystemKillSwitch(scriptedNFT{calls: new([]string)}, &recordingNetlink{calls: new([]string)})
+	ks.repairFile = filepath.Join(t.TempDir(), "repair-failed")
+	ks.recordRepairs(slog.New(slog.DiscardHandler), []error{errors.New(strings.Repeat("x", 2000)), errors.New("second")})
+	p := ks.repairProblem()
+	if len(p) > 600 || !strings.HasSuffix(p, "...") || strings.Contains(p, "\n") {
+		t.Errorf("repairProblem = %d bytes: %q", len(p), p[:min(len(p), 80)])
 	}
 }
