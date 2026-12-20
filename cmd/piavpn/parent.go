@@ -26,14 +26,16 @@ type coreProcess interface {
 	Signal(sig os.Signal) error
 }
 
-// startCore starts "piavpn core" with the same environment and output.
-var startCore = func(out io.Writer) (coreProcess, error) {
+// startCore starts "piavpn core" with the same environment and output, and
+// hands it piavpn's own sockets (ports.go) as file descriptors 3 onwards.
+var startCore = func(out io.Writer, sockets []*os.File) (coreProcess, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(exe, "core") //nolint:gosec // our own binary; it is stopped with signals, not a context
 	cmd.Stdout, cmd.Stderr = out, out
+	cmd.ExtraFiles = sockets
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -46,8 +48,9 @@ func (p execProcess) Wait() error                { return p.cmd.Wait() }
 func (p execProcess) Signal(sig os.Signal) error { return p.cmd.Process.Signal(sig) }
 
 // runParent is the container's main process ("piavpn run"): a small
-// watchdog that closes the network first, then runs the core and restarts it
-// whenever it exits. It never exits on errors: without it the container would
+// watchdog that takes piavpn's own ports and closes the network first, then
+// runs the core and restarts it whenever it exits, handing each core the
+// same sockets (ports.go). It never exits on errors: without it the container would
 // stop and leave qBittorrent with no network. The one exception is a network
 // it cannot close at all (no NET_ADMIN, say): then exiting is the safe
 // choice, because Docker removes the namespace's interface when the
@@ -55,14 +58,18 @@ func (p execProcess) Signal(sig os.Signal) error { return p.cmd.Process.Signal(s
 // the core and leaves the firewall and routing in place, so the namespace
 // stays closed.
 func runParent(ctx context.Context, logOut io.Writer) int {
+	// piavpn's own ports, before anything else: Docker may start another
+	// container in this namespace at the same moment, and any program there
+	// may bind a port that is free (ports.go). This takes microseconds.
+	sockets, bindErr := bindOwnSockets()
 	log := earlyLogger(logOut)
 	log.Info("piavpn starting", "version", version)
 	if testBuild {
 		log.Warn("TEST BUILD: this piavpn trusts the fake PIA of the end-to-end tests, not the real one")
 	}
 
-	// Before anything else, even before the configuration is read: Docker
-	// may start qBittorrent at the same moment.
+	// Then close the network, before the configuration is read: Docker may
+	// start qBittorrent at the same moment.
 	ks := newKillSwitch()
 	for {
 		err := ks.Close(ctx)
@@ -81,10 +88,25 @@ func runParent(ctx context.Context, logOut io.Writer) int {
 	}
 	log.Info("network closed: firewall and routing installed")
 
+	// A port taken first stays useless to whoever took it (the firewall
+	// gives its traffic only to piavpn's sockets), but piavpn cannot serve
+	// DNS or the control API until it is free; the core waits for it.
+	for bindErr != nil {
+		log.Error("cannot hold piavpn's own ports (DNS on "+dnsAddr.String()+", the control API on "+controlAPIAddr.String()+
+			"); another program in this network may hold one. Retrying, with the network closed",
+			"err", bindErr, "in", retryDelay.String())
+		if !sleep(ctx, retryDelay) {
+			return stopping(log)
+		}
+		sockets, bindErr = bindOwnSockets()
+	}
+	defer sockets.Close()
+	log.Info("holding piavpn's own ports", "dns", dnsAddr.String(), "control_api", controlAPIAddr.String())
+
 	backoff := coreBackoffMin
 	for {
 		started := time.Now()
-		if p, err := startCore(logOut); err != nil {
+		if p, err := startCore(logOut, sockets.files()); err != nil {
 			log.Error("starting the core failed", "err", err)
 		} else if stopped := superviseCore(ctx, log, p); stopped {
 			return stopping(log)

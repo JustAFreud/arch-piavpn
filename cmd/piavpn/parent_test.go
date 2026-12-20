@@ -27,7 +27,8 @@ type fakeCore struct {
 	exit    chan error
 	mu      sync.Mutex
 	signals []os.Signal
-	ignore  bool // ignore SIGTERM
+	ignore  bool       // ignore SIGTERM
+	sockets []*os.File // what the parent handed it
 }
 
 func (c *fakeCore) Wait() error { return <-c.exit }
@@ -44,20 +45,97 @@ func (c *fakeCore) Signal(sig os.Signal) error {
 
 func useFakeCores(t *testing.T) (cores chan *fakeCore, startErr *error) {
 	t.Helper()
-	oldStart, oldMin, oldStop := startCore, coreBackoffMin, coreStopTimeout
-	t.Cleanup(func() { startCore, coreBackoffMin, coreStopTimeout = oldStart, oldMin, oldStop })
+	oldStart, oldMin, oldStop, oldBind := startCore, coreBackoffMin, coreStopTimeout, bindOwnSockets
+	t.Cleanup(func() {
+		startCore, coreBackoffMin, coreStopTimeout, bindOwnSockets = oldStart, oldMin, oldStop, oldBind
+	})
 	coreBackoffMin, coreStopTimeout = time.Millisecond, 50*time.Millisecond
+	bindOwnSockets = func() (*ownSockets, error) { return &ownSockets{}, nil }
 	cores = make(chan *fakeCore, 10)
 	var errStart error
-	startCore = func(io.Writer) (coreProcess, error) {
+	startCore = func(_ io.Writer, sockets []*os.File) (coreProcess, error) {
 		if errStart != nil {
 			return nil, errStart
 		}
-		c := &fakeCore{exit: make(chan error, 2)}
+		c := &fakeCore{exit: make(chan error, 2), sockets: sockets}
 		cores <- c
 		return c, nil
 	}
 	return cores, &errStart
+}
+
+// fakeSockets are three distinct files standing for piavpn's own sockets.
+func fakeSockets(t *testing.T) *ownSockets {
+	t.Helper()
+	open := func(name string) *os.File {
+		f, err := os.CreateTemp(t.TempDir(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	return &ownSockets{DNSUDP: open("dns-udp"), DNSTCP: open("dns-tcp"), ControlAPI: open("control-api")}
+}
+
+// piavpn's own ports are taken before anything else, the network closed
+// right after, and every core gets the same sockets, in order.
+func TestParentHoldsItsPortsFirstAndHandsThemToEveryCore(t *testing.T) {
+	ks := useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	sockets := fakeSockets(t)
+	bindOwnSockets = func() (*ownSockets, error) { ks.record("bind"); return sockets, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	logs := &syncBuffer{}
+	done := make(chan int)
+	go func() { done <- runParent(ctx, logs) }()
+
+	first := <-cores
+	first.exit <- errors.New("panic: something broke")
+	second := <-cores
+	cancel()
+	<-done
+	if got := ks.events; len(got) < 2 || got[0] != "bind" || got[1] != "close" {
+		t.Errorf("events %v, want the ports taken first, then the network closed", got)
+	}
+	want := []*os.File{sockets.DNSUDP, sockets.DNSTCP, sockets.ControlAPI}
+	for i, c := range []*fakeCore{first, second} {
+		if len(c.sockets) != len(want) || c.sockets[0] != want[0] || c.sockets[1] != want[1] || c.sockets[2] != want[2] {
+			t.Errorf("core %d got sockets %v, want %v", i+1, c.sockets, want)
+		}
+	}
+}
+
+// A port another program took first: no core starts, the network stays
+// closed, and the parent tries again until the port is free.
+func TestParentWaitsForATakenPort(t *testing.T) {
+	ks := useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	oldDelay := retryDelay
+	t.Cleanup(func() { retryDelay = oldDelay })
+	retryDelay = time.Millisecond
+	tries := 0
+	bindOwnSockets = func() (*ownSockets, error) {
+		ks.record("bind")
+		if tries++; tries < 3 {
+			return nil, errors.New("listen tcp4 127.0.0.1:8000: bind: address already in use")
+		}
+		return fakeSockets(t), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	logs := &syncBuffer{}
+	done := make(chan int)
+	go func() { done <- runParent(ctx, logs) }()
+	core := <-cores
+	cancel()
+	core.exit <- nil
+	<-done
+	if got := ks.events; len(got) < 4 || got[0] != "bind" || got[1] != "close" || got[2] != "bind" || got[3] != "bind" {
+		t.Errorf("events %v, want bind, close, then two more binds before a core starts", got)
+	}
+	if !strings.Contains(logs.String(), "cannot hold piavpn's own ports") || !strings.Contains(logs.String(), "address already in use") {
+		t.Errorf("the taken port is not logged:\n%s", logs.String())
+	}
 }
 
 func TestParentRestartsTheCore(t *testing.T) {

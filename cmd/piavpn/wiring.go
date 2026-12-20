@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"strconv"
 	"sync"
 	"time"
 
@@ -64,7 +63,7 @@ var loadTarget = func() (piaTarget, error) {
 
 // newTunnelRunner builds the supervisor with the real tunnel, PIA client and
 // firewall. Tests replace it.
-var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor.Firewall, log *slog.Logger) (tunnelRunner, error) {
+var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor.Firewall, sockets *ownSockets, log *slog.Logger) (tunnelRunner, error) {
 	target, err := loadTarget()
 	if err != nil {
 		return nil, fmt.Errorf("loading PIA's trust anchors: %w", err)
@@ -125,7 +124,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		Password:   cfg.ControlAPI.Password,
 		Log:        log,
 	}
-	g := &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), log: log}
+	g := &gateway{tunnel: sup, control: control, resolver: newResolver(cfg, sup, target.publicRoots, log), sockets: sockets, log: log}
 	sup.WatchDNS(g.resolver.FailingFor) // DNS failing through a server is a reason to leave it
 	return g, nil
 }
@@ -173,18 +172,15 @@ type gateway struct {
 	tunnel   tunnelRunner
 	control  *api.Server
 	resolver *dns.Forwarder
+	sockets  *ownSockets // DNS and control API, from "piavpn run" (ports.go)
 	log      *slog.Logger
 }
 
-// dnsAddr is where the namespace's resolver listens: the vpn service sets
-// dns: 127.0.0.1, and the firewall redirects other port-53 traffic here.
-const dnsAddr = "127.0.0.1:53"
-
 func (g *gateway) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Go(func() { g.resolver.ListenAndServe(ctx, dnsAddr) })
+	wg.Go(func() { g.resolver.Serve(ctx, g.sockets.dnsListener()) })
 	wg.Go(func() {
-		api.Serve(ctx, "control API", listenControlAPI, g.control.ControlAPI(), api.ControlAPILimits, g.log)
+		api.Serve(ctx, "control API", g.sockets.controlAPIListener, g.control.ControlAPI(), api.ControlAPILimits, g.log)
 	})
 	wg.Go(func() {
 		listen := func() (net.Listener, error) { return api.ListenSocket(socketPath) }
@@ -192,12 +188,6 @@ func (g *gateway) Run(ctx context.Context) {
 	})
 	g.tunnel.Run(ctx)
 	wg.Wait()
-}
-
-// listenControlAPI listens on loopback only: the API is for processes in
-// this network namespace (qBittorrent), never for the LAN or the tunnel.
-var listenControlAPI = func() (net.Listener, error) {
-	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(config.ControlAPIPort)))
 }
 
 // openStores opens the state file on the /state volume, and the token's own

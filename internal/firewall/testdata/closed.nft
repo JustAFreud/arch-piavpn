@@ -7,6 +7,7 @@
 #   0xca6c  WireGuard's own UDP, to the endpoint only
 #   0x5150  piavpn's bootstrap calls while the tunnel is down
 #   0x5153  piavpn's DNS forwarder upstream traffic
+#   0x5154  piavpn's own listening sockets on 127.0.0.1 (DNS, control API)
 #   0x1     connections opened from the LAN to the WebUI (connection mark)
 
 # Replace only our own table, in one transaction. Docker's DNS rules live in
@@ -43,6 +44,7 @@ table inet piavpn {
 
 	counter blocked_egress {}
 	counter blocked_ingress {}
+	counter foreign_listener {}
 
 	# Where blocked TCP and UDP packets were going, for "piavpn status": the
 	# kernel adds each destination as it drops a packet to it, and forgets it
@@ -67,6 +69,15 @@ table inet piavpn {
 
 	chain input {
 		type filter hook input priority filter; policy drop;
+		# piavpn's own ports on 127.0.0.1, the DNS forwarder (UDP and TCP 53)
+		# and the control API (TCP 8000), reach only piavpn's sockets, which
+		# carry mark 0x5154: "piavpn run" binds them before anything else and
+		# holds them for the container's life. Any program in the namespace
+		# may bind a free port, so one that got there first would answer
+		# piavpn's DNS queries and receive the control API's password; here
+		# it receives nothing.
+		iifname "lo" ip daddr 127.0.0.1 udp dport 53 socket mark != 0x00005154 counter name "foreign_listener" drop
+		iifname "lo" ip daddr 127.0.0.1 tcp dport { 53, 8000 } socket mark != 0x00005154 counter name "foreign_listener" drop
 		iifname "lo" accept
 		meta nfproto ipv6 drop
 		ct state invalid drop

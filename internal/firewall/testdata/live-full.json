@@ -107,6 +107,16 @@
       }
     },
     {
+      "counter": {
+        "family": "inet",
+        "name": "foreign_listener",
+        "table": "piavpn",
+        "handle": 9,
+        "packets": 0,
+        "bytes": 0
+      }
+    },
+    {
       "set": {
         "family": "inet",
         "name": "wg_ep",
@@ -115,7 +125,7 @@
           "ipv4_addr",
           "inet_service"
         ],
-        "handle": 9,
+        "handle": 10,
         "elem": [
           {
             "concat": [
@@ -132,7 +142,7 @@
         "name": "boot_dst",
         "table": "piavpn",
         "type": "ipv4_addr",
-        "handle": 10,
+        "handle": 11,
         "elem": [
           "9.9.9.9",
           "203.0.113.10"
@@ -145,7 +155,7 @@
         "name": "inbound",
         "table": "piavpn",
         "type": "inet_service",
-        "handle": 11,
+        "handle": 12,
         "elem": [
           6881,
           8080
@@ -158,7 +168,7 @@
         "name": "webui_src",
         "table": "piavpn",
         "type": "ipv4_addr",
-        "handle": 12,
+        "handle": 13,
         "flags": [
           "interval"
         ],
@@ -179,7 +189,7 @@
         "name": "fwd_port",
         "table": "piavpn",
         "type": "inet_service",
-        "handle": 13,
+        "handle": 14,
         "elem": [
           47000
         ]
@@ -195,7 +205,7 @@
           "inet_proto",
           "inet_service"
         ],
-        "handle": 14,
+        "handle": 15,
         "size": 64,
         "flags": [
           "timeout",
@@ -214,7 +224,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "prerouting",
-        "handle": 15,
+        "handle": 16,
         "expr": [
           {
             "match": {
@@ -268,7 +278,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "prerouting",
-        "handle": 16,
+        "handle": 17,
         "expr": [
           {
             "mangle": {
@@ -292,7 +302,136 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 17,
+        "handle": 18,
+        "expr": [
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "meta": {
+                  "key": "iifname"
+                }
+              },
+              "right": "lo"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "ip",
+                  "field": "daddr"
+                }
+              },
+              "right": "127.0.0.1"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "udp",
+                  "field": "dport"
+                }
+              },
+              "right": 53
+            }
+          },
+          {
+            "match": {
+              "op": "!=",
+              "left": {
+                "socket": {
+                  "key": "mark"
+                }
+              },
+              "right": 20820
+            }
+          },
+          {
+            "counter": "foreign_listener"
+          },
+          {
+            "drop": null
+          }
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "inet",
+        "table": "piavpn",
+        "chain": "input",
+        "handle": 20,
+        "expr": [
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "meta": {
+                  "key": "iifname"
+                }
+              },
+              "right": "lo"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "ip",
+                  "field": "daddr"
+                }
+              },
+              "right": "127.0.0.1"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "tcp",
+                  "field": "dport"
+                }
+              },
+              "right": {
+                "set": [
+                  53,
+                  8000
+                ]
+              }
+            }
+          },
+          {
+            "match": {
+              "op": "!=",
+              "left": {
+                "socket": {
+                  "key": "mark"
+                }
+              },
+              "right": 20820
+            }
+          },
+          {
+            "counter": "foreign_listener"
+          },
+          {
+            "drop": null
+          }
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "inet",
+        "table": "piavpn",
+        "chain": "input",
+        "handle": 21,
         "expr": [
           {
             "match": {
@@ -316,7 +455,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 18,
+        "handle": 22,
         "expr": [
           {
             "match": {
@@ -340,7 +479,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 19,
+        "handle": 23,
         "expr": [
           {
             "match": {
@@ -364,7 +503,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 20,
+        "handle": 24,
         "expr": [
           {
             "match": {
@@ -391,7 +530,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 21,
+        "handle": 25,
         "expr": [
           {
             "match": {
@@ -439,7 +578,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 23,
+        "handle": 27,
         "expr": [
           {
             "match": {
@@ -491,7 +630,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "input",
-        "handle": 24,
+        "handle": 28,
         "expr": [
           {
             "counter": "blocked_ingress"
@@ -507,7 +646,35 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 25,
+        "handle": 29,
+        "expr": [
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "ip",
+                  "field": "daddr"
+                }
+              },
+              "right": "127.0.0.11"
+            }
+          },
+          {
+            "counter": "blocked_egress"
+          },
+          {
+            "drop": null
+          }
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "inet",
+        "table": "piavpn",
+        "chain": "output",
+        "handle": 30,
         "expr": [
           {
             "match": {
@@ -531,7 +698,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 26,
+        "handle": 31,
         "expr": [
           {
             "match": {
@@ -555,7 +722,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 27,
+        "handle": 32,
         "expr": [
           {
             "match": {
@@ -579,7 +746,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 29,
+        "handle": 34,
         "expr": [
           {
             "match": {
@@ -643,7 +810,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 30,
+        "handle": 35,
         "expr": [
           {
             "match": {
@@ -667,7 +834,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 31,
+        "handle": 36,
         "expr": [
           {
             "match": {
@@ -724,7 +891,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 32,
+        "handle": 37,
         "expr": [
           {
             "match": {
@@ -781,7 +948,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 34,
+        "handle": 39,
         "expr": [
           {
             "match": {
@@ -845,7 +1012,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 36,
+        "handle": 41,
         "expr": [
           {
             "match": {
@@ -898,7 +1065,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "output",
-        "handle": 37,
+        "handle": 42,
         "expr": [
           {
             "counter": "blocked_egress"
@@ -914,7 +1081,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "postrouting",
-        "handle": 39,
+        "handle": 44,
         "expr": [
           {
             "match": {
@@ -954,7 +1121,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "dns_redirect",
-        "handle": 41,
+        "handle": 46,
         "expr": [
           {
             "match": {
@@ -976,12 +1143,7 @@
                   "field": "daddr"
                 }
               },
-              "right": {
-                "prefix": {
-                  "addr": "127.0.0.0",
-                  "len": 8
-                }
-              }
+              "right": "127.0.0.1"
             }
           },
           {

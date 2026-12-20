@@ -20,6 +20,10 @@ import (
 //   - every input accept has at least the conditions of an allowed shape;
 //   - forward accepts nothing;
 //   - in input and output, IPv6 is dropped before anything but loopback is accepted;
+//   - in input, before anything is accepted, loopback traffic for piavpn's
+//     own ports is dropped unless the receiving socket carries
+//     MarkListener (ownPortRules, exactly: a drop rule with more conditions
+//     would drop less);
 //   - the DNS redirect exists;
 //   - no rule jumps elsewhere, or decides by a verdict map, which would hide
 //     what it accepts;
@@ -46,6 +50,7 @@ func Verify(liveJSON []byte) []string {
 	v = append(v, checkAccepts(rs, "forward", nil)...)
 	v = append(v, checkIPv6First(rs, "input", `meta iifname == "lo"`)...)
 	v = append(v, checkIPv6First(rs, "output", `meta oifname == "lo"`)...)
+	v = append(v, checkOwnPorts(rs)...)
 	v = append(v, checkDNSRedirect(rs)...)
 	if rs.owned {
 		v = append(v, `the table has the "owner" flag, which piavpn never sets: another process holds it, and piavpn cannot replace it`)
@@ -231,6 +236,7 @@ func describeOperand(raw json.RawMessage) string {
 		Meta    *struct{ Key string }             `json:"meta"`
 		Ct      *struct{ Key string }             `json:"ct"`
 		Payload *struct{ Protocol, Field string } `json:"payload"`
+		Socket  *struct{ Key string }             `json:"socket"`
 		Concat  []json.RawMessage                 `json:"concat"`
 	}
 	if json.Unmarshal(raw, &o) != nil {
@@ -243,6 +249,8 @@ func describeOperand(raw json.RawMessage) string {
 		return "ct " + o.Ct.Key
 	case o.Payload != nil:
 		return o.Payload.Protocol + " " + o.Payload.Field
+	case o.Socket != nil:
+		return "socket " + o.Socket.Key
 	case o.Concat != nil:
 		var parts []string
 		for _, p := range o.Concat {
@@ -316,6 +324,41 @@ func checkIPv6First(rs ruleset, chain, loopback string) []string {
 		}
 	}
 	return []string{fmt.Sprintf("chain %s: no rule drops IPv6", chain)}
+}
+
+// ownPortRules are the input rules that keep piavpn's own ports on
+// 127.0.0.1 for piavpn's sockets (see the template), as conditions.
+var ownPortRules = [][]string{
+	{`meta iifname == "lo"`, `ip daddr == "127.0.0.1"`, fmt.Sprintf(`udp dport == %d`, DNSPort), fmt.Sprintf(`socket mark != %d`, MarkListener)},
+	{`meta iifname == "lo"`, `ip daddr == "127.0.0.1"`, fmt.Sprintf(`tcp dport == {"set":[%d,%d]}`, DNSPort, ControlAPIPort), fmt.Sprintf(`socket mark != %d`, MarkListener)},
+}
+
+// checkOwnPorts makes sure each of ownPortRules drops, with exactly its
+// conditions, before input accepts anything: the loopback accept comes
+// first in the chain, and would otherwise let a squatter's traffic in.
+func checkOwnPorts(rs ruleset) []string {
+	var v []string
+	for _, want := range ownPortRules {
+		found := false
+		for _, r := range rs.rules["input"] {
+			if r.verdict == "drop" && r.hasExactly(want) {
+				found = true
+				break
+			}
+			if r.verdict == "accept" {
+				break
+			}
+		}
+		if !found {
+			v = append(v, fmt.Sprintf("chain input: no rule drops %s before the first accept, so another program could answer on piavpn's own ports", strings.Join(want, " ")))
+		}
+	}
+	return v
+}
+
+// hasExactly reports whether r has the conditions conds and no others.
+func (r rule) hasExactly(conds []string) bool {
+	return len(r.conds) == len(conds) && r.has(conds)
 }
 
 func checkDNSRedirect(rs ruleset) []string {

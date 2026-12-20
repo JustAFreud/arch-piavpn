@@ -78,6 +78,7 @@ stack_up() {
 
 stack_cleanup() {
   standin_stop
+  squatter_stop
   compose down -v --timeout 5 >/dev/null 2>&1 || true
   sudo ip route del "$FAKEPIA_IP/32" 2>/dev/null || true
   sudo ip route del "$FAKEPIA_WEB_IP/32" 2>/dev/null || true
@@ -169,6 +170,9 @@ wait_new_tunnel() {
 
 probe_build() {
   PROBE_DIR="$(mktemp -d)"
+  # Readable by all: root in the vpn container has no CAP_DAC_OVERRIDE
+  # (test/e2e/compose.squatter-first.yaml runs the probe there).
+  chmod 755 "$PROBE_DIR"
   (cd "$STACK_ROOT" && CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" ./test/probe)
 }
 
@@ -203,3 +207,23 @@ standin() {
 
 # -v: the image declares VOLUME /state, which would otherwise outlive the container.
 standin_stop() { docker rm -f -v "${STACK_PROJECT:-}-standin" >/dev/null 2>&1 || true; }
+
+# squatter SECONDS: a program in the vpn container's namespace, with
+# qBittorrent's privileges, that tries for SECONDS to take piavpn's own
+# ports (test/probe/squat.go), in the background.
+squatter() {
+  squatter_stop
+  docker run -d --name "$STACK_PROJECT-squat" --network "container:$(vpn)" --cap-drop NET_RAW \
+    --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" \
+    squat "$1" >/dev/null
+}
+
+# squatter_result: wait for the squatter to finish, print its summary ("took
+# N, received M"), and remove it.
+squatter_result() {
+  docker wait "$STACK_PROJECT-squat" >/dev/null
+  docker logs "$STACK_PROJECT-squat" 2>&1 | sed -n 's/^squat: done: //p'
+  squatter_stop
+}
+
+squatter_stop() { docker rm -f -v "${STACK_PROJECT:-}-squat" >/dev/null 2>&1 || true; }

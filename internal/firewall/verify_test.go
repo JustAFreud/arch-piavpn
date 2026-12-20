@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -92,6 +93,15 @@ func setChain(doc map[string]any, name, key, value string) {
 	}
 }
 
+// ownPortUDP is the input rule for UDP 53 on 127.0.0.1 as nft prints it,
+// with extra conditions (JSON, each ending in a comma) and the given mark.
+func ownPortUDP(extra string, mark int) string {
+	return `[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},` +
+		`{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"127.0.0.1"}},` + extra +
+		`{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":53}},` +
+		fmt.Sprintf(`{"match":{"op":"!=","left":{"socket":{"key":"mark"}},"right":%d}},{"drop":null}]`, mark)
+}
+
 func TestVerifyAcceptsTheRealRuleset(t *testing.T) {
 	if v := Verify(encode(t, loadLive(t))); len(v) != 0 {
 		t.Errorf("violations in the real ruleset:\n%s", strings.Join(v, "\n"))
@@ -155,6 +165,22 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 		{"verdict inside another expression", func(d map[string]any) {
 			addRule(d, "output", 2, `[{"map":{"key":{"meta":{"key":"l4proto"}},"data":{"set":[["udp",{"accept":null}]]}}}]`)
 		}, "verdict map"},
+		// The rules that keep piavpn's own ports for its sockets (F-01): gone,
+		// narrowed, after the loopback accept, or for another mark.
+		{"own-port rule for UDP 53 removed", func(d map[string]any) { removeRules(d, "input", `"protocol":"udp"`) }, "udp dport == 53"},
+		{"own-port rule for TCP 53 and 8000 removed", func(d map[string]any) { removeRules(d, "input", `{"set":[53,8000]}`) }, `tcp dport == {"set":[53,8000]}`},
+		{"own-port rule narrowed by a condition", func(d map[string]any) {
+			removeRules(d, "input", `"protocol":"udp"`)
+			addRule(d, "input", 0, ownPortUDP(`{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"10.9.9.9"}},`, MarkListener))
+		}, "udp dport == 53"},
+		{"own-port rule after the loopback accept", func(d map[string]any) {
+			removeRules(d, "input", `"protocol":"udp"`)
+			addRule(d, "input", 99, ownPortUDP("", MarkListener))
+		}, "udp dport == 53"},
+		{"own-port rule for another mark", func(d map[string]any) {
+			removeRules(d, "input", `"protocol":"udp"`)
+			addRule(d, "input", 0, ownPortUDP("", MarkDNS))
+		}, "udp dport == 53"},
 		{"table owned by another process", func(d map[string]any) { setTable(d, "flags", []any{"owner"}) }, `"owner" flag`},
 		{"table owned, flag as a string", func(d map[string]any) { setTable(d, "flags", "owner") }, `"owner" flag`},
 	}

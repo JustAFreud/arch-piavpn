@@ -8,7 +8,10 @@
 # DNS: every query, whatever its server, is answered through the tunnel
 # (DoH, plain, or PIA's resolvers), and gets SERVFAIL while it is down. The
 # control API answers qBittorrent's image as it expects, and its VPN
-# restart and the CLI's commands move to another server.
+# restart and the CLI's commands move to another server. piavpn's own ports
+# (DNS, control API) cannot be taken from it, not even while the core
+# restarts, and a program that took them before piavpn started receives
+# nothing.
 #
 # Usage: test/e2e/run.sh [IMAGE]   (default arch-piavpn:test-fakepia, a test
 # build from "make test-image"; needs docker, sudo and go)
@@ -92,6 +95,10 @@ fi
 
 echo "==> core killed"
 tokens_before="$(docker exec "$(compose ps -q fakepia)" fakepia tokens)"
+# All the while, a program in the namespace tries to take piavpn's own ports:
+# the parent holds them while the core restarts (cmd/piavpn/ports.go).
+squatter 30
+sleep 1 # trying by then
 docker exec "$(vpn)" pkill -KILL -f "piavpn core"
 if wait_new_tunnel "$tunnel_ip"; then
   pass "the parent restarted the core, which reconnected"
@@ -101,11 +108,51 @@ if wait_new_tunnel "$tunnel_ip"; then
   # The token is kept under /run, which outlives the core.
   expect "the restarted core reuses the token (no new login)" \
     "$(docker exec "$(compose ps -q fakepia)" fakepia tokens)" "$tokens_before"
+  expect "DNS answers on the same socket" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
 fi
 expect "the state volume holds no token" \
   "$(docker exec "$(vpn)" grep -c '"token"' /state/state.json || true)" "0"
 if log_has vpn "restarting the core"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
+expect "a program trying all the while took none of piavpn's ports" "$(squatter_result)" "took 0, received 0"
 stack_cleanup
+
+echo "==> piavpn's own ports taken first"
+# A program took piavpn's ports a second before piavpn started
+# (test/e2e/compose.squatter-first.yaml), and holds them for 40 s. piavpn
+# keeps the network closed and waits for them; meanwhile, what is sent to
+# them never reaches the program: the firewall gives it only to piavpn's own
+# sockets.
+STACK_OVERRIDES=(test/e2e/compose.squatter-first.yaml)
+stack_init "$IMAGE" piavpn-e2e "PROBE_DIR=$PROBE_DIR"
+stack_up -d vpn || { stack_logs; exit 1; }
+if wait_for 30 log_has vpn "cannot hold piavpn's own ports"; then
+  pass "piavpn waits for its ports"
+  if log_has vpn "squat: took udp4 127.0.0.1:53" && log_has vpn "squat: took tcp4 127.0.0.1:8000"; then
+    pass "the program holds them"
+  else
+    fail "the program did not get the ports first, so nothing was tested"
+  fi
+  if docker exec "$(vpn)" piavpn health >/dev/null 2>&1; then fail "healthy while it cannot serve"; else pass "unhealthy meanwhile"; fi
+  expect "a DNS query to 127.0.0.1 gets no answer (UDP)" "$(in_vpn dns 127.0.0.1 udp)" ""
+  expect "nor over TCP" "$(in_vpn dns 127.0.0.1 tcp)" ""
+  expect "a control API request gets no answer" "$(in_vpn get http://127.0.0.1:8000/v1/vpn/status)" ""
+  if log_has vpn "squat: done:"; then fail "the program stopped before the checks ended, so they prove less"; fi
+else
+  fail "piavpn never said its ports were taken"
+  stack_logs
+fi
+if wait_for 60 log_has vpn "squat: done:"; then
+  expect "the program received nothing" "$(compose logs vpn 2>&1 | sed -n 's/.*squat: done: took [0-9]*, //p')" "received 0"
+fi
+if wait_for 120 docker exec "$(vpn)" piavpn health >/dev/null 2>&1; then
+  pass "piavpn took its ports once they were free, connected, and is healthy"
+  expect "DNS answers" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
+else
+  fail "piavpn did not recover once its ports were free"
+  stack_logs
+fi
+stack_cleanup
+STACK_OVERRIDES=()
 
 echo "==> DNS"
 start

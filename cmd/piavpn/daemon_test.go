@@ -96,16 +96,20 @@ func (f fakeTunnel) Run(ctx context.Context) { f.ks.record("tunnel"); <-ctx.Done
 // switch. Reading the configuration is recorded as "config" in ks's events.
 func useFakes(t *testing.T, env map[string]string, capEff string) *fakeKillSwitch {
 	t.Helper()
-	oldC, oldS, oldK, oldT, oldF := configSource, liveSystem, newKillSwitch, newTunnelRunner, statusFile
+	oldC, oldS, oldK, oldT, oldF, oldI := configSource, liveSystem, newKillSwitch, newTunnelRunner, statusFile, inheritedSockets
 	t.Cleanup(func() {
-		configSource, liveSystem, newKillSwitch, newTunnelRunner, statusFile = oldC, oldS, oldK, oldT, oldF
+		configSource, liveSystem, newKillSwitch, newTunnelRunner, statusFile, inheritedSockets = oldC, oldS, oldK, oldT, oldF, oldI
 	})
+	inheritedSockets = func() (*ownSockets, error) { return &ownSockets{}, nil }
+	oldAPI := controlAPIProblem
+	t.Cleanup(func() { controlAPIProblem = oldAPI })
+	controlAPIProblem = func(context.Context, *config.Config) string { return "" }
 	ks := &fakeKillSwitch{}
 	configSource = func() config.Source { ks.record("config"); return fakeConfig(env)() }
 	liveSystem = fakeSystem(capEff)
 	newKillSwitch = func() killSwitch { return ks }
 	statusFile = filepath.Join(t.TempDir(), "status.json")
-	newTunnelRunner = func(*config.Config, firewall.Spec, supervisor.Firewall, *slog.Logger) (tunnelRunner, error) {
+	newTunnelRunner = func(*config.Config, firewall.Spec, supervisor.Firewall, *ownSockets, *slog.Logger) (tunnelRunner, error) {
 		return fakeTunnel{ks}, nil
 	}
 	return ks
@@ -209,5 +213,22 @@ func TestDaemonBadSetupStaysUpAndRechecks(t *testing.T) {
 	}
 	if st, err := readStatus(statusFile); err != nil || st.State != supervisor.ConfigError {
 		t.Errorf("status = %+v, %v; want CONFIG_ERROR", st, err)
+	}
+}
+
+// A core started without the sockets "piavpn run" hands it (ports.go)
+// never binds piavpn's ports itself, and starts nothing.
+func TestCoreRefusesToRunWithoutItsSockets(t *testing.T) {
+	ks := useFakes(t, map[string]string{"PIA_REGIONS": "uk"}, "0000000000001000")
+	inheritedSockets = func() (*ownSockets, error) { return nil, errors.New("a socket is missing") }
+	logs := &syncBuffer{}
+	if code := runCore(context.Background(), logs, time.Hour); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	if len(ks.events) != 0 {
+		t.Errorf("the core went on without its sockets: %v", ks.events)
+	}
+	if !strings.Contains(logs.String(), "a socket is missing") {
+		t.Errorf("the reason is not logged:\n%s", logs.String())
 	}
 }

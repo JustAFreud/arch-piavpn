@@ -13,7 +13,17 @@ const (
 	MarkWireGuard = 0xca6c
 	MarkBootstrap = 0x5150
 	MarkDNS       = 0x5153
+	MarkListener  = 0x5154 // piavpn's own listening sockets on 127.0.0.1
 	MarkWebUI     = 0x1
+)
+
+// OwnPorts are the ports piavpn serves on 127.0.0.1 with sockets carrying
+// MarkListener: DNS (UDP and TCP) and the control API (TCP,
+// config.ControlAPIPort). The input chain gives loopback traffic for them
+// only to such sockets.
+const (
+	DNSPort        = 53
+	ControlAPIPort = 8000
 )
 
 // Spec is everything the ruleset depends on. The zero Spec is the fully

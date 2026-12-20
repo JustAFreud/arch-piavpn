@@ -234,16 +234,37 @@ func (f *Forwarder) serveConn(ctx context.Context, conn net.Conn) {
 // relistenDelay is the wait before trying again to listen.
 var relistenDelay = 30 * time.Second
 
-// ListenAndServe answers on addr (UDP and TCP) until ctx ends. If it cannot
-// listen (something else has the port), it says so and tries again: DNS is
-// needed, but the tunnel and the kill switch do not depend on it.
-func (f *Forwarder) ListenAndServe(ctx context.Context, addr string) {
+// Listener opens the forwarder's sockets: UDP and TCP, on one address.
+type Listener func() (net.PacketConn, net.Listener, error)
+
+// Listen returns a Listener that binds addr. piavpn itself never binds its
+// DNS port in the core: "piavpn run" holds the sockets (cmd/piavpn).
+func Listen(addr string) Listener {
+	return func() (net.PacketConn, net.Listener, error) {
+		var lc net.ListenConfig
+		pc, err := lc.ListenPacket(context.Background(), "udp4", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		l, err := lc.Listen(context.Background(), "tcp4", addr)
+		if err != nil {
+			_ = pc.Close()
+			return nil, nil, err
+		}
+		return pc, l, nil
+	}
+}
+
+// Serve answers on the sockets listen opens (UDP and TCP) until ctx ends.
+// If it cannot open them, or they stop serving, it says so and tries again:
+// DNS is needed, but the tunnel and the kill switch do not depend on it.
+func (f *Forwarder) Serve(ctx context.Context, listen Listener) {
 	for ctx.Err() == nil {
-		err := f.listenAndServe(ctx, addr)
+		err := f.serve(ctx, listen)
 		if ctx.Err() != nil {
 			return
 		}
-		f.Log.Error("DNS forwarder: cannot listen; retrying", "addr", addr, "err", err, "retry_in", relistenDelay)
+		f.Log.Error("DNS forwarder: cannot listen; retrying", "err", err, "retry_in", relistenDelay)
 		select {
 		case <-ctx.Done():
 		case <-time.After(relistenDelay):
@@ -251,17 +272,12 @@ func (f *Forwarder) ListenAndServe(ctx context.Context, addr string) {
 	}
 }
 
-func (f *Forwarder) listenAndServe(ctx context.Context, addr string) error {
-	var lc net.ListenConfig
-	pc, err := lc.ListenPacket(ctx, "udp4", addr)
+func (f *Forwarder) serve(ctx context.Context, listen Listener) error {
+	pc, l, err := listen()
 	if err != nil {
 		return err
 	}
-	l, err := lc.Listen(ctx, "tcp4", addr)
-	if err != nil {
-		_ = pc.Close()
-		return err
-	}
+	addr := pc.LocalAddr().String()
 	f.Log.Info("DNS forwarder listening", "addr", addr)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

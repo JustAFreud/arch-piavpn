@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -206,10 +207,138 @@ func TestLiveEgressRules(t *testing.T) {
 	}
 }
 
+// listenConfig makes listening sockets with a mark (0: none), as "piavpn
+// run" makes its own with MarkListener.
+func listenConfig(mark int) net.ListenConfig {
+	return net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			if mark != 0 {
+				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
+			}
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+}
+
+// udpAnswered: a datagram to dst comes back from an echo server there.
+func udpAnswered(t *testing.T, dst string) bool {
+	t.Helper()
+	var d net.Dialer
+	conn, err := d.DialContext(context.Background(), "udp4", dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := conn.Write([]byte("q")); err != nil {
+		return false
+	}
+	buf := make([]byte, 8)
+	n, err := conn.Read(buf)
+	return err == nil && string(buf[:n]) == "q"
+}
+
+// tcpAnswered: a connection to dst is accepted and echoes a line.
+func tcpAnswered(t *testing.T, dst string) bool {
+	t.Helper()
+	d := net.Dialer{Timeout: 500 * time.Millisecond}
+	conn, err := d.DialContext(context.Background(), "tcp4", dst)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := conn.Write([]byte("q")); err != nil {
+		return false
+	}
+	buf := make([]byte, 8)
+	n, err := conn.Read(buf)
+	return err == nil && string(buf[:n]) == "q"
+}
+
+// echo serves UDP or TCP echo on addr with a socket carrying mark, until
+// the test ends.
+func echo(t *testing.T, network, addr string, mark int) {
+	t.Helper()
+	lc := listenConfig(mark)
+	if network == "udp4" {
+		pc, err := lc.ListenPacket(context.Background(), network, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		go func() {
+			buf := make([]byte, 64)
+			for {
+				n, from, err := pc.ReadFrom(buf)
+				if err != nil {
+					return
+				}
+				_, _ = pc.WriteTo(buf[:n], from)
+			}
+		}()
+		return
+	}
+	ln, err := lc.Listen(context.Background(), network, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 64)
+			if n, err := c.Read(buf); err == nil {
+				_, _ = c.Write(buf[:n])
+			}
+			_ = c.Close()
+		}
+	}()
+}
+
+// Found by the security audit (F-01): any program in the namespace may bind
+// piavpn's ports on 127.0.0.1 while they are free, and then answers its DNS
+// and receives the control API's password. Loopback traffic for them must
+// reach only sockets with piavpn's listener mark, whatever address the other
+// socket is bound to; accepted TCP connections keep the listener's mark.
+func TestLiveOwnPortsReachOnlyPiavpnsSockets(t *testing.T) {
+	setup(t)
+	answered := map[string]func(*testing.T, string) bool{"udp4": udpAnswered, "tcp4": tcpAnswered}
+	dns, api := strconv.Itoa(DNSPort), strconv.Itoa(ControlAPIPort)
+	for _, c := range []struct{ network, port string }{{"udp4", dns}, {"tcp4", dns}, {"tcp4", api}} {
+		dst := "127.0.0.1:" + c.port
+		for _, bind := range []string{"127.0.0.1", "0.0.0.0"} {
+			t.Run(fmt.Sprintf("another program on %s %s:%s", c.network, bind, c.port), func(t *testing.T) {
+				echo(t, c.network, bind+":"+c.port, 0)
+				if answered[c.network](t, dst) {
+					t.Errorf("%s %s reached a socket without piavpn's mark", c.network, dst)
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("piavpn on %s %s", c.network, dst), func(t *testing.T) {
+			echo(t, c.network, dst, MarkListener)
+			for i := range 20 {
+				if !answered[c.network](t, dst) {
+					t.Fatalf("%s %s: request %d to piavpn's socket went unanswered", c.network, dst, i+1)
+				}
+			}
+		})
+	}
+	if out := sh(t, "nft list counter inet piavpn foreign_listener"); strings.Contains(out, "packets 0 ") {
+		t.Errorf("nothing was dropped for a socket without the mark: the cases above prove nothing\n%s", out)
+	}
+}
+
 // Any DNS query, to any server, must end up at the local forwarder.
 func TestLiveDNSRedirect(t *testing.T) {
 	setup(t)
-	var lc net.ListenConfig
+	lc := listenConfig(MarkListener) // the forwarder's sockets carry piavpn's mark
 	pc, err := lc.ListenPacket(context.Background(), "udp4", "127.0.0.1:53")
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +383,8 @@ func TestLiveQueriesToDockersResolverReachTheForwarder(t *testing.T) {
 	setup(t)
 	sh(t, "ip addr add 127.0.0.11/8 dev lo")
 	var lc net.ListenConfig
-	forwarder, err := lc.ListenPacket(context.Background(), "udp4", "127.0.0.1:53")
+	marked := listenConfig(MarkListener) // the forwarder's socket carries piavpn's mark
+	forwarder, err := marked.ListenPacket(context.Background(), "udp4", "127.0.0.1:53")
 	if err != nil {
 		t.Fatal(err)
 	}

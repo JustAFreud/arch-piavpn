@@ -15,6 +15,15 @@ services:
     # It runs a WireGuard server, so it needs NET_ADMIN, nothing else.
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
+    # It answers the gateway directly on this network, so it asks for the
+    # gateway's MAC address; its ARP requests must name its address here, as
+    # the Docker host's do. By default Linux names the address being answered
+    # from (198.51.100.x), which the gateway's reverse-path filter refuses
+    # while the tunnel is down: the fake then reached the gateway only if one
+    # of Docker's gratuitous ARPs, in the container's first second, told it
+    # the MAC address first.
+    sysctls:
+      net.ipv4.conf.all.arp_announce: 2
     environment:
       FAKEPIA_IP: 198.51.100.10
       FAKEPIA_WEB_IP: 198.51.100.11

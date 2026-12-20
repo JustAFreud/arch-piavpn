@@ -1,0 +1,11 @@
+# For the end-to-end test "piavpn's own ports taken first" (test/e2e/run.sh):
+# a program takes piavpn's ports (DNS, control API) a second before piavpn
+# starts. It runs in the vpn container only because nothing can join the
+# container's network namespace before the container exists; it drops every
+# capability first (test/probe/squat.go), so it has no privilege a program in
+# a joined container would not have.
+services:
+  vpn:
+    volumes:
+      - ${PROBE_DIR:?the test sets PROBE_DIR}:/probe:ro
+    entrypoint: ["/bin/sh", "-c", "/probe/probe squat 40 & sleep 1; exec piavpn run"]
