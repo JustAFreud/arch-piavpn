@@ -126,8 +126,12 @@ capabilities) and `security_opt: [no-new-privileges:true]`. Docker gives each co
 `NET_RAW` unless it is dropped, and with it a container can write frames to the network
 directly, without passing piavpn's firewall. piavpn's egress filter drops the frames written
 through packet sockets, and says so in the log and in `piavpn status`, but `NET_RAW` opens other
-ways that no rule in the namespace can close. `make hardening` checks every container in the
-network. In `compose.override.yaml`,
+ways that no rule in the namespace can close. A container joined to another member (to
+qBittorrent, say) is in the same network and needs the same. To check your running stack, run
+`scripts/check-members.sh` from a clone of this repository, in the folder with your
+`compose.yaml` (or give it the vpn container's name); it fails on any container in the
+network that keeps `NET_RAW` or `NET_ADMIN`, or runs without no-new-privileges. In
+`compose.override.yaml`,
 which Compose reads together with `compose.yaml` (add it to `COMPOSE_FILE` if `.env` sets that),
 with `INBOUND_PORTS=9117` in `.env`:
 
