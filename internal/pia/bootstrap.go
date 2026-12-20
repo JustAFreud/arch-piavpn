@@ -20,17 +20,17 @@ type Resolver interface {
 }
 
 // BootstrapHTTP returns the HTTP client piavpn uses for PIA's web API (token,
-// server list) while the tunnel is down. Names are resolved with r, and each
-// address is dialled with dial, which must let it through the firewall
-// first (piavpn's bootstrap dialler, in cmd/piavpn). TLS is verified
-// normally, against the URL's host name, with roots (nil means the
-// system's).
+// server list). Names are resolved with r, and each address is dialled with
+// dial, which picks the way out: outside the tunnel through the firewall's
+// bootstrap exception while the tunnel is down, through the tunnel while one
+// is set up (piavpn's dialler, in cmd/piavpn). TLS is verified normally,
+// against the URL's host name, with roots (nil means the system's).
 //
-// Connections are never reused: the firewall empties its bootstrap set for
+// Connections are never reused. The firewall empties its bootstrap set for
 // every connection attempt, which would silently cut a kept connection, and
 // requests sent on it would hang until they time out, attempt after attempt.
-// A new connection per request is dialled, and so allowed, afresh. These
-// calls are rare (a token a day, a server list every few hours).
+// A new connection per request is dialled, and its way out chosen, afresh.
+// These calls are rare (a token a day, a server list every few hours).
 func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool) *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,

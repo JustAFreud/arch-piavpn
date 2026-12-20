@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/JustAFreud/arch-piavpn/assets"
 	"github.com/JustAFreud/arch-piavpn/internal/api"
@@ -74,13 +75,14 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 	}
 
 	store, tokenStore := openStores(log, stateFile, tokenFile)
-	// piavpn's own calls to PIA while the tunnel is down (DoH lookups of
-	// PIA's names, the token and server list, addKey) all use one dialler:
-	// it marks each socket for the firewall's bootstrap exception and lets
-	// the address through just before dialling it. Nothing else opens the
-	// bootstrap set.
+	// piavpn's own calls to PIA (DoH lookups of PIA's names, the token and
+	// server list, addKey) all use one dialler. While the tunnel is down it
+	// marks each socket for the firewall's bootstrap exception and lets the
+	// address through just before dialling it; while a tunnel is set up the
+	// calls go through it. Nothing else opens the bootstrap set.
 	var sup *supervisor.Supervisor // set below, before anything dials
-	dial := allowing(pia.MarkedDialer(firewall.MarkBootstrap), func(ip netip.Addr) error { return sup.AllowBootstrap(ip) })
+	dial := piaDial(pia.MarkedDialer(firewall.MarkBootstrap), (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		func(ip netip.Addr) error { return sup.AllowBootstrap(ip) })
 	resolver := &pia.CachedResolver{
 		Resolver: &pia.DoHResolver{Upstreams: bootstrapUpstreams(cfg, target), Dial: dial, Roots: target.publicRoots},
 		State:    store,
@@ -218,23 +220,33 @@ func openStores(log *slog.Logger, statePath, tokenPath string) (stateStore, toke
 	return stateStore, &state.Store{Path: tokenPath}
 }
 
-// allowing wraps dial so each address is let through the firewall (allow)
-// before it is dialled, and never dialled if that fails. It takes addresses
-// only, never names: what is allowed is exactly what is dialled. Only
-// internet addresses are let through (T35), whatever asked for them.
-func allowing(dial pia.DialFunc, allow func(netip.Addr) error) pia.DialFunc {
+// piaDial is piavpn's dialler for its own calls to PIA and its DoH servers.
+// It takes addresses only, never names, and only internet addresses (T35),
+// whatever asked for them.
+//
+// allow decides the way out (supervisor.AllowBootstrap): while the tunnel
+// is down it lets the address through the firewall's bootstrap exception,
+// and the call is dialled with the bootstrap mark (bootstrap), or not at all
+// if that fails; while a tunnel is set up it refuses with
+// supervisor.ErrTunnelSet, and the call goes through the tunnel, unmarked
+// (tunnel). Every request dials afresh (pia.BootstrapHTTP, DoHResolver), so
+// each one takes the way out of the moment.
+func piaDial(bootstrap, tunnel pia.DialFunc, allow func(netip.Addr) error) pia.DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ap, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			return nil, err
 		}
 		if !pia.IsPublicIPv4(ap.Addr()) {
-			return nil, fmt.Errorf("not opening the firewall to %s: not an internet address", ap.Addr())
+			return nil, fmt.Errorf("not dialling %s: not an internet address", ap.Addr())
 		}
-		if err := allow(ap.Addr()); err != nil {
+		switch err := allow(ap.Addr()); {
+		case errors.Is(err, supervisor.ErrTunnelSet):
+			return tunnel(ctx, network, addr)
+		case err != nil:
 			return nil, fmt.Errorf("allowing %s through the firewall: %w", ap.Addr(), err)
 		}
-		return dial(ctx, network, addr)
+		return bootstrap(ctx, network, addr)
 	}
 }
 

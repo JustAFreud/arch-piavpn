@@ -181,12 +181,27 @@ pf bind-status 0
 if busy="$(wait_port "$refused")"; then pass "a new port after 409 ($refused -> $busy)"; fi
 
 echo "==> port forwarding: getSignature rejects the token (401)"
+# tunnel_logins / outside_logins: logins the fake saw through the tunnel or
+# outside it.
+tunnel_logins() { grep -c "token request from .*, through the tunnel" <<<"$(fakepia_logs)" || true; }
+outside_logins() { grep -c "token request from .*, outside the tunnel" <<<"$(fakepia_logs)" || true; }
+outside_before="$(outside_logins)" tunnel_before="$(tunnel_logins)"
 pf signature-status 401
 new_lease
 if wait_port_error "HTTP 401"; then pass "the status shows the error"; else fail "no 'HTTP 401' in the status"; fi
 pf signature-status 0
 if rejected="$(wait_port "$busy")"; then pass "a new port once PIA accepts again ($busy -> $rejected)"; fi
 expect "the tunnel stayed up throughout" "$(vpn_status state)" CONNECTED
+# The rejected token was renewed while connected: through the tunnel, never
+# through the bootstrap exception outside it.
+if (( $(tunnel_logins) > tunnel_before )); then
+  pass "the new token was requested through the tunnel"
+else
+  fail "no login through the tunnel after the 401 ($(tunnel_logins) before and after)"
+fi
+expect "no login outside the tunnel while connected" "$(outside_logins)" "$outside_before"
+expect "the bootstrap exception stayed closed" \
+  "$(docker exec "$(vpn)" nft -j list set inet piavpn boot_dst | jq '[.nftables[].set.elem // empty | .[]] | length')" 0
 
 echo "==> port forwarding: a lease near its expiry is replaced"
 pf lifetime 40s

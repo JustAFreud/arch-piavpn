@@ -245,7 +245,8 @@ func TestConnectsToTheFirstRegion(t *testing.T) {
 }
 
 // AllowBootstrap opens an address once, however often it is asked, and the
-// next connection attempt starts with an empty set again.
+// next connection attempt starts with an empty set again. While a tunnel is
+// set up it opens nothing.
 func TestAllowBootstrap(t *testing.T) {
 	w, s := newWorld(t)
 	ip := netip.MustParseAddr("198.51.100.7")
@@ -262,9 +263,26 @@ func TestAllowBootstrap(t *testing.T) {
 	start(t, s)
 	w.waitState(t, Connected)
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if len(w.specs[1].BootstrapIPs) != 0 {
 		t.Errorf("the attempt started with bootstrap %v, want none", w.specs[1].BootstrapIPs)
+	}
+	applied := len(w.specs)
+	w.mu.Unlock()
+
+	// While connected, nothing opens the exception: the call goes through
+	// the tunnel (cmd/piavpn).
+	if err := s.AllowBootstrap(netip.MustParseAddr("198.51.100.8")); !errors.Is(err, ErrTunnelSet) {
+		t.Errorf("connected: AllowBootstrap = %v, want ErrTunnelSet", err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.specs) != applied {
+		t.Errorf("connected: the firewall was changed (%d specs, then %d): %+v", applied, len(w.specs), w.specs[len(w.specs)-1])
+	}
+	for _, spec := range w.specs {
+		if spec.WGEndpoint.IsValid() && len(spec.BootstrapIPs) != 0 {
+			t.Errorf("a spec with a tunnel endpoint also opens the bootstrap exception: %+v", spec)
+		}
 	}
 }
 
