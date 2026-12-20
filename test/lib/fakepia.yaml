@@ -33,8 +33,13 @@ services:
       FAKEPIA_USER: p0000000                  # the test secrets of stack.sh
       FAKEPIA_PASS: ${FAKEPIA_PASS:-not-a-real-password}
       FAKEPIA_ANCHORS: /anchors
+      # Its keys outlive a restart of the fake (a Docker restart: the reboot
+      # test), as PIA's do: the gateway reads the anchors only when it
+      # starts. The private keys are in a volume only the fake mounts.
+      FAKEPIA_KEYS: /keys
     volumes:
       - fakepia:/anchors
+      - fakepia-keys:/keys
     networks:
       vpn:
         ipv4_address: 203.0.113.10
@@ -60,3 +65,4 @@ services:
 
 volumes:
   fakepia:
+  fakepia-keys:

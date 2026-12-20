@@ -47,8 +47,9 @@
 // "probe flood SECONDS" sends UDP to the internet and the LAN every
 // millisecond from its first instant, as a container that Docker starts
 // together with the gateway could (after a reboot, Docker does not wait for
-// the gateway to be healthy). It prints how many sends the kernel accepted;
-// the capture decides whether any left.
+// the gateway to be healthy). It prints when its first send was made and
+// whether the kernel refused it, when the kernel first accepted one, and how
+// many it accepted; the capture decides whether any left.
 //
 // "probe squat SECONDS" tries to take piavpn's own ports, and reports what
 // reaches it if it does (squat.go).

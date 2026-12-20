@@ -1,0 +1,40 @@
+# For the reboot test (test/reboot/run.sh): containers that join the vpn
+# container's network the way a user's do, which Docker starts together with
+# the gateway when its daemon starts, without waiting for it to be healthy.
+# Each acts from its first instant, then sleeps, so it runs again only when
+# the daemon restarts. They have qBittorrent's privileges (no NET_RAW, no new
+# privileges); the probe is the test's build (PROBE_DIR).
+services:
+  flood: # sends to the internet and the LAN every millisecond (probe flood)
+    image: ${VPN_IMAGE:?}
+    entrypoint: ["/bin/sh", "-c", "/probe/probe flood 5; exec sleep infinity"]
+    healthcheck: { disable: true } # the image's own is the gateway's (piavpn health)
+    init: true # so the daemon's stop does not wait 10 s for sleep
+    restart: unless-stopped
+    network_mode: service:vpn
+    cap_drop: [NET_RAW]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${PROBE_DIR:?the test sets PROBE_DIR}:/probe:ro
+    depends_on:
+      vpn:
+        condition: service_healthy
+
+  squat: # tries to take piavpn's own ports (probe squat)
+    image: ${VPN_IMAGE:?}
+    entrypoint: ["/bin/sh", "-c", "/probe/probe squat 5; exec sleep infinity"]
+    healthcheck: { disable: true }
+    init: true
+    restart: unless-stopped
+    network_mode: service:vpn
+    cap_drop: [NET_RAW]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${PROBE_DIR:?the test sets PROBE_DIR}:/probe:ro
+    depends_on:
+      vpn:
+        condition: service_healthy
+
+  # As PIA is there after a reboot, the fake starts with the daemon too.
+  fakepia:
+    restart: unless-stopped

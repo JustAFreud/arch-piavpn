@@ -256,6 +256,7 @@ func run() error {
 	p, err := fakepia.Build(fakepia.Options{
 		Username: env("FAKEPIA_USER", "p0000000"), Password: env("FAKEPIA_PASS", "not-a-real-password"),
 		ServerIP: publicIP, WebIP: webIP, Regions: list(env("FAKEPIA_REGIONS", "uk,nl")), AddPeer: addPeer, RotateServers: true,
+		KeyDir: os.Getenv("FAKEPIA_KEYS"),
 	})
 	if err != nil {
 		return err

@@ -446,9 +446,10 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - **Fix:** `docker compose up -d --force-recreate qbittorrent`.
 - **To avoid it:** apply changes with `docker compose up -d` for the whole project, and restart
   with `docker compose restart vpn`. Both restart qBittorrent too. A host reboot is fine: Docker
-  starts the vpn container first, so qBittorrent joins the new network. (Docker does not wait
-  for the vpn container to be healthy then, which is why the kill switch is the first thing
-  piavpn does.)
+  starts the vpn container and qBittorrent together, and qBittorrent joins the new network.
+  Docker does not wait for the vpn container to be healthy then, so closing the network is the
+  first thing piavpn does. A nightly test restarts Docker to check that piavpn wins that race
+  (`docs/decisions/0002-shared-network-namespace.md`).
 
 ### Rolling back an upgrade
 - Set `VPN_IMAGE` in `.env` to the image that worked (`docker compose images` lists the current

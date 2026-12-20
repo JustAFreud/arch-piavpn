@@ -174,14 +174,30 @@ func flood(seconds string) int {
 	targets := []struct{ name, dst string }{{"internet", internetIP + ":443"}, {"LAN", lanIP + ":53"}}
 	sent := make([]int, len(targets))
 	refused := make([]int, len(targets))
+	// When the first send was made and how it went, and when the kernel
+	// first accepted one: the reboot test compares them with the moment
+	// piavpn closed the network (test/reboot/run.sh).
+	var first, firstAccepted string
 	for start := time.Now(); time.Since(start) < time.Duration(n)*time.Second; {
 		for i, t := range targets {
+			now := time.Now().UTC().Format(time.RFC3339Nano)
 			sent[i]++
-			if sendUDP("udp4", t.dst, "") != nil {
+			err := sendUDP("udp4", t.dst, "")
+			if err != nil {
 				refused[i]++
+			}
+			if first == "" {
+				first = now + map[bool]string{true: " refused", false: " accepted"}[err != nil]
+			}
+			if err == nil && firstAccepted == "" {
+				firstAccepted = now
 			}
 		}
 		time.Sleep(time.Millisecond)
+	}
+	fmt.Printf("flood: first send %s\n", first)
+	if firstAccepted != "" {
+		fmt.Printf("flood: first accepted send %s\n", firstAccepted)
 	}
 	for i, t := range targets {
 		fmt.Printf("flood: %s (%s): %d sent, %d refused by the kernel\n", t.name, t.dst, sent[i], refused[i])

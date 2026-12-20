@@ -45,10 +45,11 @@ On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and rem
    the firewall with nothing open. Each is attempted even if the other fails: routing goes first
    because it needs no `nft`, and on its own it keeps traffic from the internet. This happens
    before the configuration is read, because Docker can start qBittorrent at the same moment
-   (after a host reboot it does not wait for the vpn container to be healthy). If one layer
-   fails, piavpn logs the error and retries every 5 seconds; nothing else happens until both are
-   in. If neither can be installed (no `NET_ADMIN`), the parent exits: Docker then removes the
-   namespace's interface, which is safer than running with it open.
+   (after a host reboot it does not wait for the vpn container to be healthy: a race, which a
+   nightly test of Docker restarts measures; see ADR 0002). If one layer fails, piavpn logs the
+   error and retries every 5 seconds; nothing else happens until both are in. If neither can be
+   installed (no `NET_ADMIN`), the parent exits: Docker then removes the namespace's interface,
+   which is safer than running with it open.
 3. **Start the watchdog** (every 30 s, below).
 4. **Check the setup:** the configuration and the container (capabilities, sysctls, WireGuard,
    Docker subnet). A broken setup is logged and checked again every hour. The network stays
