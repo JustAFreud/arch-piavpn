@@ -178,11 +178,20 @@ func newWorldPF(t *testing.T, pf PortForwarder, regions ...string) (*world, *Sup
 		regions = []string{"uk", "nl", "de"}
 	}
 	w := &world{now: time.Unix(1_800_000_000, 0), addKeyErr: map[string]error{}, statuses: make(chan Status, 10000)}
+	return w, w.supervisor(w, pf, regions...)
+}
+
+// supervisor builds a supervisor on the world's fakes, with p in place of
+// the world's PIA (to intercept its calls).
+func (w *world) supervisor(p PIA, pf PortForwarder, regions ...string) *Supervisor {
+	if len(regions) == 0 {
+		regions = []string{"uk", "nl", "de"}
+	}
 	cfg := &config.Config{PIA: config.PIA{Regions: regions}, Network: config.Network{WGMTU: 1420},
 		DNS: config.DNS{Mode: config.DNSModeDoH, Upstreams: []config.Upstream{{Addr: netip.MustParseAddr("9.9.9.9")}}}}
-	s := New(cfg, firewall.Spec{InboundPorts: []uint16{8080}}, w, w, w, pf, slog.New(slog.NewTextHandler(io.Discard, nil)), func(st Status) { w.statuses <- st })
+	s := New(cfg, firewall.Spec{InboundPorts: []uint16{8080}}, w, w, p, pf, slog.New(slog.NewTextHandler(io.Discard, nil)), func(st Status) { w.statuses <- st })
 	s.after, s.now = w.after, w.clock
-	return w, s
+	return s
 }
 
 // start runs the supervisor until the test ends.

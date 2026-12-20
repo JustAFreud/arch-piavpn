@@ -4,11 +4,13 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
@@ -130,12 +132,15 @@ func TestStopAndStartDuringTheAttemptReconnectElsewhere(t *testing.T) {
 	w.ukServers = 2
 	tun.onPeer = func() { s.Stop(); s.Start() }
 	start(t, s)
-	got := w.connectedServer(t)
+	// The first CONNECTED after the interrupted attempt counts. Later ones
+	// do not: the fake clock runs hours ahead, so the supervisor soon moves
+	// on again ("no forwarded port after 10m").
+	got := w.waitState(t, Connected)
 	w.mu.Lock()
 	first := w.peers[0].Endpoint
 	w.mu.Unlock()
-	if st := s.Status(); st.Endpoint == first {
-		t.Errorf("connected to %s at %s, the server the interrupted attempt used", got, first)
+	if got.Endpoint == first {
+		t.Errorf("connected to %s at %s, the server the interrupted attempt used", got.Server, first)
 	}
 }
 
@@ -154,5 +159,129 @@ func TestStopEndsAPortRoundAtOnce(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if p := w.lastSpec().ForwardedPort; p != 0 {
 		t.Errorf("port %d is open after the stop", p)
+	}
+}
+
+// gatedPIA refuses the credentials, and holds every login from the n-th on
+// until the test releases it: a request can then arrive while PIA is still
+// answering. It records when each login started (fake clock), held ones
+// included.
+type gatedPIA struct {
+	*world
+	from             int
+	mu               sync.Mutex
+	logins           []time.Time
+	entered, release chan struct{}
+}
+
+func newGatedPIA(w *world, from int) *gatedPIA {
+	return &gatedPIA{world: w, from: from, entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (g *gatedPIA) Token(ctx context.Context) (config.Secret, error) {
+	g.mu.Lock()
+	g.logins = append(g.logins, g.clock())
+	n := len(g.logins)
+	g.mu.Unlock()
+	if n >= g.from {
+		select {
+		case g.entered <- struct{}{}:
+		case <-ctx.Done():
+			return config.Secret{}, ctx.Err()
+		}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return config.Secret{}, ctx.Err() // cut short: the answer is lost
+		}
+	}
+	return config.Secret{}, pia.ErrBadCredentials
+}
+
+// awaitLogin waits until a held login has started, and returns the start
+// times of every login so far.
+func (g *gatedPIA) awaitLogin(t *testing.T) []time.Time {
+	t.Helper()
+	select {
+	case <-g.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no login")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.logins)
+}
+
+// answer lets the held login return PIA's refusal. It fails the test if
+// the login no longer waits for it: a request cut it short.
+func (g *gatedPIA) answer(t *testing.T) {
+	t.Helper()
+	select {
+	case g.release <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the login was cut short; its answer was lost")
+	}
+}
+
+// checkGaps fails the test if a login came less than the credentials wait
+// after the refused one before it.
+func checkGaps(t *testing.T, logins []time.Time) {
+	t.Helper()
+	for i := 1; i < len(logins); i++ {
+		if gap := logins[i].Sub(logins[i-1]); gap < authRetryMin {
+			t.Errorf("login %d came %s after the refused one before it; want at least %s", i+1, gap, authRetryMin)
+		}
+	}
+}
+
+// A request that arrives while PIA is refusing the credentials does not
+// lose the refusal: the next login still waits the full 30-60 minutes. A
+// client restarting the tunnel (stop, then start) during each retry could
+// otherwise make piavpn log in about once a minute and get the account
+// locked.
+func TestRestartsDuringRefusedLoginsKeepTheAuthWait(t *testing.T) {
+	w, _ := newWorld(t)
+	g := newGatedPIA(w, 2) // the first refusal passes; every retry is held
+	s := w.supervisor(g, nil)
+	start(t, s)
+	w.waitState(t, AuthFailed)
+	for range 5 {
+		g.awaitLogin(t)
+		s.Stop()
+		s.Start()
+		g.answer(t)
+	}
+	logins := g.awaitLogin(t) // the sixth retry, held until the test ends
+	if len(logins) != 7 {
+		t.Fatalf("%d logins; want 7", len(logins))
+	}
+	checkGaps(t, logins)
+}
+
+// A stop during a refused login stops the tunnel, and keeps the refusal: a
+// start soon after waits out the credentials wait in AUTH_FAILED. (Run is
+// not used: the fake clock runs on while STOPPED, which would make any
+// start a late one.)
+func TestStopDuringARefusedLoginKeepsTheAuthWait(t *testing.T) {
+	w, _ := newWorld(t)
+	g := newGatedPIA(w, 1)
+	s := w.supervisor(g, nil)
+	s.set(Connecting, nil)
+	done := make(chan struct{})
+	go func() { s.connect(context.Background()); close(done) }()
+	g.awaitLogin(t)
+	s.Stop()
+	g.answer(t)
+	<-done
+	if s.status.State != Stopped {
+		t.Fatalf("state %s after the stop; want STOPPED", s.status.State)
+	}
+	if !s.now().Before(s.authRetryAt) {
+		t.Fatal("the refusal was lost: no wait before the next login")
+	}
+	s.Start()
+	s.applyRequests()
+	if s.status.State != AuthFailed || s.status.LastError == "" {
+		t.Errorf("after a start: %s %q; want AUTH_FAILED with the refusal", s.status.State, s.status.LastError)
 	}
 }
