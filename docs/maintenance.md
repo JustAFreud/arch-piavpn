@@ -135,7 +135,8 @@ these locally, and `docs/development.md` lists the commands for the rest.
 
 `latest` stays where it was, so users are not affected. The failed step names the gate, and
 `docs/development.md`, "Releases", lists what each one means. Once the cause is fixed, merging
-the fix releases again. So does Actions, release, Run workflow.
+the fix releases again. So does rerunning the failed run, or Actions, ci, Run workflow on
+`main`, which runs every gate before the release.
 
 ## Scheduled runs stop
 
