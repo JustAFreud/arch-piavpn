@@ -1,0 +1,37 @@
+# Re-runs CI's "base image age" check on Renovate's open pull requests where
+# it last failed (scripts/recheck-base-image-age.sh). A new Arch base image is
+# held there until it is 3 days old (T31), and nothing else re-runs a check on
+# an unchanged pull request. Once it passes, GitHub's auto-merge, which
+# Renovate turns on, merges the pull request when every required check is
+# green. No third-party actions run here; the token may re-run workflow jobs
+# and read the repository, nothing else.
+name: base image age
+
+on:
+  schedule:
+    - cron: "17 */6 * * *" # every 6 hours (GitHub may start it late)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: base-image-age
+  cancel-in-progress: false
+
+jobs:
+  recheck:
+    name: re-run the base image age check
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: write # re-run the check's job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Re-run the check where it failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/recheck-base-image-age.sh

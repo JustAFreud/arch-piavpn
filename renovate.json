@@ -52,7 +52,7 @@
       "enabled": false
     },
     {
-      "description": "Weekly Arch base image updates merge automatically once the signature check, image scan and hardening check pass.",
+      "description": "Weekly Arch base image updates merge automatically once the image is 3 days old and every gate passes. Renovate has no release dates for ghcr.io images, so it cannot wait itself: CI's base image age check (scripts/base-image-age.sh) holds the pull request until Arch's signature has been in the transparency log for 3 days, and base-image-age.yml re-runs it.",
       "matchDepNames": ["ghcr.io/archlinux/archlinux"],
       "automerge": true,
       "automergeType": "pr"
