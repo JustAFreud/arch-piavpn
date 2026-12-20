@@ -91,13 +91,19 @@ else
 fi
 
 echo "==> core killed"
+tokens_before="$(docker exec "$(compose ps -q fakepia)" fakepia tokens)"
 docker exec "$(vpn)" pkill -KILL -f "piavpn core"
 if wait_new_tunnel "$tunnel_ip"; then
   pass "the parent restarted the core, which reconnected"
   tunnel_ip="$(vpn_status "tunnel ip")"
   expect "traffic goes through the new tunnel" "$(through_tunnel)" "$tunnel_ip"
   expect "health" "$(healthy)" healthy
+  # The token is kept under /run, which outlives the core.
+  expect "the restarted core reuses the token (no new login)" \
+    "$(docker exec "$(compose ps -q fakepia)" fakepia tokens)" "$tokens_before"
 fi
+expect "the state volume holds no token" \
+  "$(docker exec "$(vpn)" grep -c '"token"' /state/state.json || true)" "0"
 if log_has vpn "restarting the core"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
 stack_cleanup
 

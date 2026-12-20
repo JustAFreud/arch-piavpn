@@ -96,7 +96,7 @@ type TokenSource struct {
 	HTTP               *http.Client
 	URL                string // TokenURL, or a test server
 	Username, Password config.Secret
-	State              *state.Store     // keeps the token across restarts; nil: memory only
+	State              *state.Store     // keeps the token across core restarts (under /run); nil: memory only
 	Now                func() time.Time // for tests; nil means time.Now
 
 	mu      sync.Mutex
@@ -153,7 +153,10 @@ func (s *TokenSource) save(t state.Token) {
 	}
 }
 
-// account identifies the username without storing it.
+// account identifies the username without storing it, so a token is never
+// reused for another account. It is kept only under /run, next to the
+// secret files it comes from (cmd/piavpn, openStores): PIA usernames are
+// short, and the hash gives the username away.
 func (s *TokenSource) account() string {
 	sum := sha256.Sum256([]byte(s.Username.Value()))
 	return hex.EncodeToString(sum[:8])

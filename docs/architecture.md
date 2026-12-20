@@ -87,8 +87,8 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
    `PORT_FORWARDING` is on), and a server in it: the one holding the saved forwarded port (see
    below), unless the last attempt failed on it or a requested reconnect left it; otherwise one
    of the list at random, avoiding that server if there is another.
-4. A token (reused for 20 hours, also across restarts, and renewed on a 401), and a new
-   WireGuard key, kept in memory only.
+4. A token (reused for 20 hours, also across restarts of the core, and renewed on a 401), and
+   a new WireGuard key, kept in memory only.
 5. addKey is called on the server (PIA's pinned CA).
 6. `wg0` is created if missing and configured; the firewall opens to that endpoint only, and
    the bootstrap set is emptied.
@@ -244,16 +244,20 @@ The `/state` volume survives restarts and upgrades. It holds:
 
 - `serverlist`: the signed server list exactly as PIA sent it, verified again when read;
 - `state.json` (`internal/state`, mode 0600, written atomically, with a schema version):
-  - the PIA token, with a hash of the username it belongs to, so a changed username never
-    reuses it;
   - the addresses PIA's API names resolved to. When the DoH servers cannot be reached, these
     are used for up to 30 days, internet addresses only; TLS still checks the names, so an old
     address can only fail;
   - the forwarded port's lease: region, server name and address, port, expiry, and PIA's payload
     and signature (which contain the token).
 
-It never holds the PIA username or password, or the WireGuard private key. A file from another
-schema version, or a damaged one, is ignored and replaced: everything in it can be fetched again.
+It never holds the PIA username or password, anything derived from them, or the WireGuard private
+key. A file from another schema version, or a damaged one, is ignored and replaced: everything in
+it can be fetched again.
+
+The PIA token is kept apart, in `/run/piavpn/token.json` (memory, gone when the container stops),
+with a hash of the username it belongs to, so a changed username never reuses it. A restart of the
+core reuses it; a container restart logs in once. A token an older version saved in `state.json`
+is removed at start.
 
 ## How packets flow
 

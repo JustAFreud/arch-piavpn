@@ -26,6 +26,7 @@
 // "fakepia fail REGIONS" changes the failing regions of the running fake
 // ("" for none), for tests that break PIA after the tunnel is up;
 // "fakepia token-status N" the token API's answer (0: normally).
+// "fakepia tokens" prints how many tokens the fake has issued.
 // "fakepia pf SETTING VALUE" breaks port forwarding the same way:
 //
 //	signature-status N   getSignature answers HTTP N (0: normally)
@@ -81,6 +82,14 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "tokens" {
+		n, err := getControl("/tokens")
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(n)
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "pf" {
 		if err := postControl("/pf", url.Values{"setting": {os.Args[2]}, "value": {os.Args[3]}}); err != nil {
 			log.Fatal(err)
@@ -103,6 +112,23 @@ func postControl(path string, form url.Values) error {
 		return fmt.Errorf("control port: %s", resp.Status)
 	}
 	return nil
+}
+
+// getControl reads one answer from the running fake's control port.
+func getControl(path string) (string, error) {
+	resp, err := http.Get("http://" + controlAddr + path) //nolint:noctx // a one-shot test command
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("control port: %s", resp.Status)
+	}
+	return strings.TrimSpace(string(body)), nil
 }
 
 // httpStatus reads a status for the fake to answer with; 0 means normally.
@@ -148,6 +174,12 @@ func control(p *fakepia.PIA) http.Handler {
 		p.Unlock()
 		log.Printf("the token API now answers %d (0: normally)", status) //nolint:gosec // a number, checked by httpStatus
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /tokens", func(w http.ResponseWriter, _ *http.Request) {
+		p.Lock()
+		n := len(p.Tokens)
+		p.Unlock()
+		_, _ = fmt.Fprintln(w, n)
 	})
 	mux.HandleFunc("POST /pf", func(w http.ResponseWriter, r *http.Request) {
 		setting, value := r.FormValue("setting"), r.FormValue("value")

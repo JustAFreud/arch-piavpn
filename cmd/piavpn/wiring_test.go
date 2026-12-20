@@ -3,12 +3,19 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 )
 
 // An address is allowed through the firewall before it is dialled, and not
@@ -48,5 +55,39 @@ func TestReservedPorts(t *testing.T) {
 	cfg := &config.Config{Network: config.Network{WebUIPort: 8080, InboundPorts: []uint16{6881, 9000}}}
 	if got := reservedPorts(cfg); !slices.Equal(got, []uint16{8080, config.ControlAPIPort, 6881, 9000}) {
 		t.Errorf("reserved %v", got)
+	}
+}
+
+// The token stays off the /state volume: one an older version saved there
+// is removed at start, the lease beside it is kept, and the token store is
+// the file under /run.
+func TestOpenStoresKeepsTheTokenOffTheVolume(t *testing.T) {
+	dir := t.TempDir()
+	statePath, tokenPath := filepath.Join(dir, "state", "state.json"), filepath.Join(dir, "run", "token.json")
+	old := &state.Store{Path: statePath}
+	lease := state.Lease{Region: "uk", Server: "london401", ServerIP: netip.MustParseAddr("212.102.53.78"), Port: 47047,
+		Obtained: time.Now(), Expires: time.Now().Add(time.Hour), Payload: config.NewSecret("payload"), Signature: config.NewSecret("signature")}
+	if err := old.Update(func(st *state.State) {
+		st.Token = state.Token{Value: config.NewSecret("fake-old-token"), Fetched: time.Now(), Account: "fake-account-hash"}
+		st.Lease = lease
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stateStore, tokenStore := openStores(slog.New(slog.NewTextHandler(io.Discard, nil)), statePath, tokenPath)
+	raw, err := os.ReadFile(statePath) //nolint:gosec // a file in the test's own temporary folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"fake-old-token", "fake-account-hash", `"token"`} {
+		if strings.Contains(string(raw), s) {
+			t.Errorf("the state file still holds %s:\n%s", s, raw)
+		}
+	}
+	if st, err := stateStore.Load(); err != nil || st.Lease.Port != lease.Port {
+		t.Errorf("the lease was lost: %+v, %v", st.Lease, err)
+	}
+	if tokenStore.Path != tokenPath {
+		t.Errorf("token store %s, want %s", tokenStore.Path, tokenPath)
 	}
 }

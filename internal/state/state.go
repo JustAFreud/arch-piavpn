@@ -1,10 +1,12 @@
-// Package state keeps what piavpn must remember across restarts, in one
-// JSON file on the /state volume:
+// Package state keeps what piavpn must remember across restarts, in a JSON
+// file. On the /state volume it holds:
 //
 //   - the forwarded port's lease and the server it belongs to, so a restart
 //     reconnects there and keeps the same port;
-//   - PIA's token, so a restart does not log in again;
 //   - the addresses PIA's API names resolved to, for when DoH is down.
+//
+// PIA's token goes in a file of its own under /run, in memory, so a restart
+// of piavpn's core does not log in again (cmd/piavpn, openStores).
 //
 // It never holds the WireGuard private key, which lives only in memory.
 //

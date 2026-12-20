@@ -26,9 +26,11 @@ import (
 
 // On the /state volume, so they survive restarts: the signed server list
 // as PIA sent it, and everything else piavpn remembers (internal/state).
+// PIA's token is kept apart, under /run, which is in memory (see openStores).
 var (
 	serverListCache = "/state/serverlist"
 	stateFile       = "/state/state.json"
+	tokenFile       = "/run/piavpn/token.json" //nolint:gosec // a path, not a credential
 )
 
 // testBuild is set in fakepia test builds (fakepia_build.go).
@@ -71,10 +73,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		return nil, fmt.Errorf("opening WireGuard's control interface: %w", err)
 	}
 
-	store := &state.Store{Path: stateFile}
-	if _, err := store.Load(); err != nil {
-		log.Warn("ignoring the state file; it is rebuilt as piavpn runs", "err", err)
-	}
+	store, tokenStore := openStores(log, stateFile, tokenFile)
 	// piavpn's own calls to PIA while the tunnel is down (DoH lookups of
 	// PIA's names, the token and server list, addKey) all use one dialler:
 	// it marks each socket for the firewall's bootstrap exception and lets
@@ -93,7 +92,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		ListURL: target.listURL,
 		ListKey: target.listKey,
 		Cache:   pia.ListCache{Path: serverListCache, MaxAge: pia.DefaultListMaxAge},
-		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password, State: store},
+		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password, State: tokenStore},
 		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca},
 	}
 	tunnel := &netcfg.Tunnel{Links: netcfg.SystemLinks{}, WG: wg}
@@ -197,6 +196,26 @@ func (g *gateway) Run(ctx context.Context) {
 // this network namespace (qBittorrent), never for the LAN or the tunnel.
 var listenControlAPI = func() (net.Listener, error) {
 	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(config.ControlAPIPort)))
+}
+
+// openStores opens the state file on the /state volume, and the token's own
+// file under /run, which is in memory and gone when the container stops.
+// The token, and the hash of the username that goes with it, stay off the
+// volume (its backups, any other container that mounts it): a core restart
+// reuses the token from /run, and a container restart logs in once. A token
+// that an older version left in the state file is removed.
+func openStores(log *slog.Logger, statePath, tokenPath string) (stateStore, tokenStore *state.Store) {
+	stateStore = &state.Store{Path: statePath}
+	saved, err := stateStore.Load()
+	switch {
+	case err != nil:
+		log.Warn("ignoring the state file; it is rebuilt as piavpn runs", "err", err)
+	case saved.Token.Value.IsSet():
+		if err := stateStore.Update(func(st *state.State) { st.Token = state.Token{} }); err != nil {
+			log.Warn("could not remove the old token from the state file", "err", err)
+		}
+	}
+	return stateStore, &state.Store{Path: tokenPath}
 }
 
 // allowing wraps dial so each address is let through the firewall (allow)
