@@ -13,7 +13,10 @@ permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Pull requests: a new push makes the old run pointless. main: never cancel,
+  # a run may be publishing (the release job); a newer push waits its turn,
+  # and replaces any run still waiting.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -318,3 +321,16 @@ jobs:
         with:
           advanced-security: false # fail the job on findings instead of only reporting
           min-severity: medium
+
+  # Publishes the image (release.yml), only from main, and only once every
+  # gate above has passed on this commit. dependency-review runs on pull
+  # requests only, so it is not listed; it gated the merge already.
+  release:
+    name: release
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [lint, test, vuln, secrets, shell, tool-pins, threat-model, container-config, image, integration, leak, e2e, licenses, workflow-security]
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless signing: the certificate names release.yml
+    uses: ./.github/workflows/release.yml

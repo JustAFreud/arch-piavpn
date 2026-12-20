@@ -218,8 +218,10 @@ It is also what makes a rollback safe: an older piavpn ignores a newer file.
 
 ## Releases
 
-`.github/workflows/release.yml` publishes `ghcr.io/justafreud/arch-piavpn`. It runs from `main`
-when something that goes into the image changes, or by hand (Actions, release, Run workflow).
+`.github/workflows/release.yml` publishes `ghcr.io/justafreud/arch-piavpn`. It is the last job of
+CI on `main`, so it runs only after every gate has passed on the same commit, and it publishes
+when something that goes into the image changed since the published image
+(`scripts/release-needed.sh`). To run it by hand: Actions, ci, Run workflow on `main`.
 How it works and why: `docs/decisions/0010-release-pipeline.md`.
 
 - **Nothing to do for a release:** merging the change is the release. The run's summary lists

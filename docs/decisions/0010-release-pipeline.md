@@ -8,21 +8,24 @@ tag. They need to know an image came from this repository's reviewed code. Updat
 them without breaking what they run, and an old image must stay available to roll back to.
 
 ## Decision
-- **One release workflow** (`.github/workflows/release.yml`), on `main` only. It runs on every
-  change to what goes into the image (not on changes to tests only, which never reach it), and
-  by hand. Renovate's weekly base image update is such a
-  change, so security updates ship weekly. There is no scheduled rebuild: the base image and the
-  package snapshot are pinned, so rebuilding a commit gives the same image.
+- **One release workflow** (`.github/workflows/release.yml`), on `main` only, called as the last
+  job of CI (`ci.yml`). It runs only once every CI gate has passed on the same commit, so a
+  commit whose checks fail is never published. Called this way, the signing identity is still
+  `release.yml@refs/heads/main`. It publishes when something that goes into the image changed
+  since the published image (`scripts/release-needed.sh`; tests never reach it), and never moves
+  `latest` back to an older commit. Renovate's weekly base image update is such a change, so
+  security updates ship weekly. There is no scheduled rebuild: the base image and the package
+  snapshot are pinned, so rebuilding a commit gives the same image.
 - **Order of the steps:**
-  1. verify the base image's signature, build, and push under the commit tag (`sha-…`);
+  1. verify the base image's signature, build, and push by digest, with no tag;
   2. pull the pushed digest back and run the pull-request gates on it: Trivy and
      `scripts/check-release-image.sh`;
   3. sign it with cosign, keyless;
   4. verify it as a user would (`scripts/verify-release.sh`);
-  5. then move `latest` and the date tag.
+  5. then tag it: `latest`, the date tag and the commit tag.
 
   A failed step leaves `latest` where it was.
-- **Tags:**
+- **Tags** (all three set together, after every gate):
   - `latest`;
   - `YYYYMMDD`, or `YYYYMMDD.N` for a later release the same day. A date tag is never reused.
     It is chosen after the push, when the package exists, so "not found" can only mean a free
@@ -54,8 +57,10 @@ them without breaking what they run, and an old image must stay available to rol
 - Users verify with cosign 3 or later (README, "Verifying the image").
 - Each signature is public in the Rekor transparency log, with the workflow's identity. Releases
   are public anyway.
-- An image pushed under `sha-…` whose later gates failed stays in the registry, unsigned and
-  untagged otherwise. Nobody pulls it by accident, and it shows what failed.
+- An image whose later gates failed stays in the registry, unsigned and untagged, under its
+  digest only. Nobody pulls it by a tag, and the failed run names its digest.
+- A release starts only after the whole CI run on `main` (about as long as a pull request's).
+  CI runs on `main` are never cancelled, since one may be publishing; a newer push waits.
 - A vulnerability fixed in Arch reaches users within a week, through Renovate's base update.
   Merging that update early ships it at once; the nightly scan opens an issue when the published
   image has a fixable one.

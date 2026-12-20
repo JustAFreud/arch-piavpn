@@ -1,46 +1,54 @@
-# Publishes the image to GHCR from main. The base image's signature is checked
-# before the build; the image is pushed under its commit tag, pulled back and
-# put through the same gates as a pull request (Trivy, the release-build
-# check), signed, and verified as a user would verify it. Only then are
-# "latest" and the date tag moved to it, so a failed gate never changes what
-# users pull.
+# Publishes the image to GHCR from main. It is the last job of CI on main
+# (ci.yml calls it), so it runs only once every gate has passed on the same
+# commit: a commit whose checks fail is never published. Calling it keeps the
+# signing identity this file's (release.yml@refs/heads/main).
 #
-# It runs when something that goes into the image changes on main: Renovate's
-# weekly base image update is one, so security updates ship weekly without a
-# schedule here (the base and the package snapshot are pinned, so a rebuild
-# of the same commit would produce the same image).
+# The base image's signature is checked before the build; the image is
+# pushed by digest only, pulled back and put through the same gates as a
+# pull request (Trivy, the release-build check), signed, and verified as a
+# user would verify it. Only then is it tagged: latest, the date tag and its
+# commit tag. A failed gate never changes what users pull, and leaves no
+# unsigned image under a tag.
+#
+# It publishes when something that goes into the image changed since the
+# published image (scripts/release-needed.sh). Renovate's weekly base image
+# update is such a change, so security updates ship weekly without a schedule
+# here (the base and the package snapshot are pinned, so a rebuild of the
+# same commit would produce the same image).
 name: release
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - Dockerfile
-      - go.mod
-      - go.sum
-      - "cmd/**"
-      - "internal/**"
-      - "assets/**"
-      - tools.env
-      - scripts/next-date-tag.sh
-      - scripts/verify-release.sh
-      - .github/workflows/release.yml
-      # Tests never reach the image (.dockerignore).
-      - "!**/*_test.go"
-      - "!**/testdata/**"
-  workflow_dispatch:
+  workflow_call:
 
 permissions: {}
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
-  release:
-    name: build, check, sign and publish
+  changes:
+    name: does the image change?
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to compare with the published image's commit
+      - name: Compare with the commit the published image was built from
+        id: decide
+        run: scripts/release-needed.sh ghcr.io/justafreud/arch-piavpn:latest "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: build, check, sign and publish
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    runs-on: ubuntu-26.04
+    concurrency:
+      group: release
+      cancel-in-progress: false
     timeout-minutes: 60
     permissions:
       contents: read
@@ -78,10 +86,9 @@ jobs:
           echo "day=$day" >> "$GITHUB_OUTPUT"
           echo "sha=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
           echo "version=${day}-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-      - name: Build and push under the commit tag, with SBOM and provenance attestations
+      - name: Build and push by digest, with SBOM and provenance attestations
         id: build
         env:
-          SHA_TAG: ${{ steps.name.outputs.sha }}
           VERSION: ${{ steps.name.outputs.version }}
         run: |
           docker buildx create --name release --driver docker-container \
@@ -93,9 +100,9 @@ jobs:
             --label "org.opencontainers.image.version=${VERSION}" \
             --sbom "generator=${SYFT_SCANNER_IMAGE}" \
             --provenance mode=max \
-            --tag "${IMAGE}:${SHA_TAG}" \
+            --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file "$RUNNER_TEMP/build.json" \
-            --push .
+            .
           digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no image digest in the build metadata" >&2; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -142,14 +149,16 @@ jobs:
         run: |
           tag="$(scripts/next-date-tag.sh "$IMAGE" "$DAY")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Tag it latest and by date
+      - name: Tag it latest, by date and by commit
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           DATE_TAG: ${{ steps.date.outputs.tag }}
+          SHA_TAG: ${{ steps.name.outputs.sha }}
         run: |
           [[ "$DATE_TAG" =~ ^[0-9]{8}(\.[0-9]+)?$ ]] || { echo "no date tag chosen" >&2; exit 1; }
-          docker buildx imagetools create --tag "${IMAGE}:latest" --tag "${IMAGE}:${DATE_TAG}" "${IMAGE}@${DIGEST}"
-          for tag in latest "$DATE_TAG"; do
+          docker buildx imagetools create --tag "${IMAGE}:latest" --tag "${IMAGE}:${DATE_TAG}" \
+            --tag "${IMAGE}:${SHA_TAG}" "${IMAGE}@${DIGEST}"
+          for tag in latest "$DATE_TAG" "$SHA_TAG"; do
             got="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
             [[ "$got" == "$DIGEST" ]] || { echo "${IMAGE}:${tag} is ${got}, not ${DIGEST}" >&2; exit 1; }
           done
