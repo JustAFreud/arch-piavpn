@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/pia"
 	"github.com/JustAFreud/arch-piavpn/internal/preflight"
 )
 
@@ -56,9 +57,29 @@ func checkSetup() setupReport {
 			r.cfgErrs = []error{err}
 		}
 	}
+	if cfg != nil {
+		if errs := bootstrapProblems(cfg); len(errs) > 0 {
+			r.cfgErrs, cfg = append(r.cfgErrs, errs...), nil
+		}
+	}
 	r.cfg = cfg
 	r.container = preflight.Run(liveSystem())
 	return r
+}
+
+// bootstrapProblems refuses DoH servers that are not on the internet. In doh
+// mode the configured servers are also piavpn's own resolvers while the
+// tunnel is down, reached outside it through a firewall exception; that
+// exception opens only to internet addresses (docs/security.md, T35), and a
+// server on the LAN could not be reached through the tunnel either.
+func bootstrapProblems(cfg *config.Config) []error {
+	var errs []error
+	for _, u := range cfg.DNS.BootstrapUpstreams() {
+		if !pia.IsPublicIPv4(u.Addr) {
+			errs = append(errs, fmt.Errorf("DNS_UPSTREAMS: %s is not an internet address; in doh mode piavpn also uses these servers outside the tunnel, which only internet addresses may be", u.Addr))
+		}
+	}
+	return errs
 }
 
 // runCheck prints every problem with its fix. Exit code 1 means piavpn
