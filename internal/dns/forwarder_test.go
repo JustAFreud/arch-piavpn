@@ -567,7 +567,7 @@ func TestCanary(t *testing.T) {
 	}
 }
 
-func TestListenAndServeRetries(t *testing.T) {
+func TestServeRetries(t *testing.T) {
 	relistenDelay = 50 * time.Millisecond
 	t.Cleanup(func() { relistenDelay = 30 * time.Second })
 	// Hold the TCP side of a port, so listening fails until it is freed.
@@ -579,7 +579,7 @@ func TestListenAndServeRetries(t *testing.T) {
 	f, logs := newForwarder(newUpstream(), newClock())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { f.ListenAndServe(ctx, addr); close(done) }()
+	go func() { f.Serve(ctx, Listen(addr)); close(done) }()
 	waitFor(t, func() bool { return strings.Contains(logs.String(), "cannot listen") })
 	_ = busy.Close()
 	waitFor(t, func() bool { return strings.Contains(logs.String(), "DNS forwarder listening") })
@@ -590,7 +590,7 @@ func TestListenAndServeRetries(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("ListenAndServe did not return after ctx ended")
+		t.Fatal("Serve did not return after ctx ended")
 	}
 }
 

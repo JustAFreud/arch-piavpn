@@ -356,10 +356,21 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - With `DNS_PROVIDER=custom`: check the addresses (and, for DoH, the path and TLS name) in
   `DNS_UPSTREAMS`.
 
-### "DNS forwarder: cannot listen; retrying"
-- Something else in the shared network namespace uses port 53: another container given
-  `network_mode: service:vpn` that runs a DNS server. Remove it or move it; piavpn retries
-  every 30 s and DNS works once the port is free.
+### "cannot hold piavpn's own ports"
+- Another program in the shared network namespace took 127.0.0.1:53 (DNS) or 127.0.0.1:8000
+  (the control API) before piavpn started: a container given `network_mode: service:vpn` that
+  runs a DNS server or listens on 8000. piavpn keeps the network closed, stays unhealthy, and
+  retries every 5 s; the program receives nothing meanwhile (the firewall gives these ports'
+  traffic only to piavpn's own sockets).
+- **Confirm:** `docker compose exec vpn ss -lntu` lists the port; piavpn's log shows which one
+  in the error.
+- **Fix:** stop that container or move its server to another port; piavpn takes the port
+  within 5 s. A container that keeps trying to take piavpn's ports should be treated as hostile:
+  report it as a security issue if it has no explanation.
+
+### "DNS forwarder: cannot listen; retrying" or "control API: cannot listen; retrying"
+- piavpn's core could not use the socket the parent holds for it, which should not happen.
+  It retries every 30 s; restart the vpn container, and report it (with the log) if it stays.
 
 ### A program in qBittorrent's container uses its own DNS server
 - It still goes through the forwarder: the firewall redirects every port-53 query to it,
@@ -407,9 +418,13 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - While the setup checks fail (`CONFIG_ERROR`) the gateway does not run them; fix the setup
   first (`piavpn check`).
 
-### "control API: cannot listen; retrying"
-- Something else in the shared network namespace uses port 8000, such as a qBittorrent WebUI
-  set to 8000. Move it to another port (`WEBUI_PORT` must match qBittorrent's own setting).
+### "control API: no answer on 127.0.0.1:8000" or "control API: answered HTTP ..." (health)
+- The health check asks the control API for the VPN's status, with its credentials if basic
+  auth is on, and needs an answer within 3 s. No answer: the core is not serving (see the log;
+  the parent restarts a core that exits). HTTP 401: the password file changed since the vpn
+  container started; restart it.
+- qBittorrent's WebUI cannot use port 8000 either: piavpn holds it. Move the WebUI to another
+  port (`WEBUI_PORT` must match qBittorrent's own setting).
 
 ### "waiting before the requested connection; they are at least a minute apart"
 - Normal after two reconnects (or a stop and a start) within a minute: the second waits, so a

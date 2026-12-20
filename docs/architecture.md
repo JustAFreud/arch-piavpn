@@ -18,14 +18,30 @@ Everything below happens inside that one namespace.
 ## Processes
 
 `piavpn run` is the container's main process: a small **parent** that never exits on errors.
-It closes the network, then starts `piavpn core` and restarts it whenever it exits, after 1 s
-and then up to once a minute (a core that ran for 5 minutes starts the backoff over). If the
-container itself exited, qBittorrent would be left with no network until it was restarted.
+It takes piavpn's own ports and closes the network, then starts `piavpn core` and restarts it
+whenever it exits, after 1 s and then up to once a minute (a core that ran for 5 minutes starts
+the backoff over). If the container itself exited, qBittorrent would be left with no network
+until it was restarted.
+
+**piavpn's own ports** are the DNS forwarder's (UDP and TCP `127.0.0.1:53`) and the control
+API's (TCP `127.0.0.1:8000`). Any program in the namespace may bind a port that is free, and
+whoever binds these answers the namespace's DNS and receives the control API's credentials from
+qBittorrent's image. So the parent binds them before anything else, marks them for the firewall
+(`0x5154`, below) and holds them for the container's life. Every core inherits the three sockets
+(file descriptors 3 to 5) and never binds them itself: a core started any other way refuses to
+run. The ports are never free, not even while the core restarts. A port another program took
+first stays useless to it: the firewall gives loopback traffic for these ports only to sockets
+with piavpn's mark. The parent then retries every 5 s, with the network closed, and no core
+starts until it holds all three (`cmd/piavpn/ports.go`). While no core serves them (it is
+restarting, or the setup checks fail), the kernel keeps new connections and queries waiting on
+the held sockets until a core does or the client gives up, instead of refusing them.
 On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and removes nothing.
 
 ## Startup order
 
-1. **Close the network** (the parent, then again the core). Install the routing rules, then
+1. **Hold piavpn's own ports** (the parent; see "Processes"). This takes microseconds and
+   needs nothing else, so it goes before anything another container could race.
+2. **Close the network** (the parent, then again the core). Install the routing rules, then
    the firewall with nothing open. Each is attempted even if the other fails: routing goes first
    because it needs no `nft`, and on its own it keeps traffic from the internet. This happens
    before the configuration is read, because Docker can start qBittorrent at the same moment
@@ -33,13 +49,13 @@ On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and rem
    fails, piavpn logs the error and retries every 5 seconds; nothing else happens until both are
    in. If neither can be installed (no `NET_ADMIN`), the parent exits: Docker then removes the
    namespace's interface, which is safer than running with it open.
-2. **Start the watchdog** (every 30 s, below).
-3. **Check the setup:** the configuration and the container (capabilities, sysctls, WireGuard,
+3. **Start the watchdog** (every 30 s, below).
+4. **Check the setup:** the configuration and the container (capabilities, sysctls, WireGuard,
    Docker subnet). A broken setup is logged and checked again every hour. The network stays
    closed and the container stays up, because exiting would leave qBittorrent without a network.
-4. **Open the inbound ports:** the WebUI port and `INBOUND_PORTS`, from `WEBUI_ALLOWED_CIDRS`
+5. **Open the inbound ports:** the WebUI port and `INBOUND_PORTS`, from `WEBUI_ALLOWED_CIDRS`
    if set.
-5. **Bring the tunnel up** and keep it up (below), with the DNS forwarder and the control
+6. **Bring the tunnel up** and keep it up (below), with the DNS forwarder and the control
    interfaces beside it.
 
 On shutdown nothing is removed, so the namespace stays closed until the container is gone.
@@ -193,8 +209,9 @@ them, 16 connections at once.
 not share, and only root can open it, so it needs no password. `regions` lists PIA's server
 list as piavpn has it (fetching it if it is older than 6 hours).
 
-Both log who asked for a change ("control API: stop requested", "command: stop"). If a port is
-taken, they keep trying to listen, every 30 s; the tunnel is not affected.
+Both log who asked for a change ("control API: stop requested", "command: stop"). The control
+API serves on the socket the parent holds (see "Processes"); the command socket is the core's
+own. If either stops serving, it is opened again every 30 s; the tunnel is not affected.
 
 ## DNS (`internal/dns`)
 
@@ -239,7 +256,10 @@ A forwarder on `127.0.0.1:53` (UDP and TCP) answers every DNS query in the names
 - **Health:** `piavpn health` asks the forwarder for a name that exists nowhere and is new each
   time, so only the upstream can answer it (NXDOMAIN); SERVFAIL or no answer is unhealthy.
 
-If port 53 is taken, the forwarder logs it and tries again every 30 s.
+The forwarder serves on the two sockets the parent holds (see "Processes"), which carry the
+listener mark (`0x5154`): the firewall gives loopback traffic for port 53 only to them, so no
+other program in the namespace can answer its queries. If the forwarder stops serving, it opens
+them again every 30 s.
 
 ## What piavpn remembers (`/state`)
 
@@ -309,13 +329,15 @@ nothing else gets this route.
 
 ### Socket marks
 
-Exceptions are keyed on socket marks. Setting a mark needs `NET_ADMIN`, which only piavpn has.
+Exceptions are keyed on socket marks. Setting a mark needs `NET_ADMIN` (or `NET_RAW`), which
+only piavpn has.
 
 | Mark | Meaning |
 |---|---|
 | `0xca6c` | WireGuard's own encrypted packets, to the endpoint |
 | `0x5150` | piavpn's bootstrap calls to PIA while the tunnel is down |
 | `0x5153` | the DNS forwarder's upstream queries |
+| `0x5154` | piavpn's own listening sockets on 127.0.0.1 (DNS, control API); loopback traffic for their ports reaches only sockets with this mark |
 | `0x1` | connection mark for LAN connections to an inbound port (the WebUI's replies) |
 
 Replies carry their connection's mark too. The WireGuard and bootstrap marks are saved on the
@@ -347,13 +369,17 @@ because Docker's DNS rules live in the same namespace.
     the table: on each connection, when the forwarded port opens, and after a repair.
 - **input:**
   - default drop;
-  - allowed: established connections, the inbound ports on eth0, and the forwarded port on the
-    tunnel.
+  - first, loopback traffic for piavpn's own ports (UDP 53, TCP 53 and 8000 on 127.0.0.1) is
+    dropped and counted (`foreign_listener`) unless the socket it would reach carries the
+    listener mark (`0x5154`): a program that bound one of them before piavpn receives nothing;
+  - allowed: loopback, established connections, the inbound ports on eth0, and the forwarded
+    port on the tunnel.
 - **dns_redirect:** every port-53 query, to any server, goes to piavpn's forwarder on
   127.0.0.1.
 
 `Verify` checks the live table against invariants (default-drop policies, only known accept
-rules, IPv6 dropped first) independently of the template. The health check uses it.
+rules, IPv6 dropped first, piavpn's own ports kept for its sockets before anything is accepted)
+independently of the template. The health check uses it.
 
 A second table, `netdev piavpn_egress` (`internal/firewall/egress.nft`), sits on eth0's egress
 hook, the last point before a frame reaches the device. Table inet piavpn sees only what the IP
@@ -399,7 +425,8 @@ example because another process holds an `owner` table in piavpn's place, is rec
 `piavpn health`, Docker's health check, is healthy only when the setup checks pass, the live
 firewall, egress filter (where the kernel can load it) and routing hold the kill switch's rules, the watchdog's last round restored everything it had to, the supervisor reports `CONNECTED`, and `wg0`
 itself has a peer with a handshake under 3 minutes old (the status file alone could be left over
-from a core that died). qBittorrent starts only once the gateway is healthy, so it never starts
+from a core that died); DNS must answer through the tunnel, and the control API must answer
+(the parent holds its socket, so only an answer shows a core serves it). qBittorrent starts only once the gateway is healthy, so it never starts
 without a tunnel; if the tunnel drops later, the kill switch keeps its traffic in.
 
 ## Code layout

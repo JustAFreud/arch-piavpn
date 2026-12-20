@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/portforward"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
@@ -103,5 +109,46 @@ func TestHealthNeedsDNS(t *testing.T) {
 				t.Errorf("exit %d, %q; want 1 and %q", code, out.String(), c.want)
 			}
 		})
+	}
+}
+
+// The control API must answer, with the configured credentials: "piavpn
+// run" holds its socket, so a connection is accepted even when no core
+// serves it (ports.go).
+func TestHealthNeedsTheControlAPI(t *testing.T) {
+	oldAddr, oldTimeout := controlAPIAddr, controlAPITimeout
+	t.Cleanup(func() { controlAPIAddr, controlAPITimeout = oldAddr, oldTimeout })
+	controlAPITimeout = 300 * time.Millisecond
+	serve := func(h http.HandlerFunc) {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		controlAPIAddr = netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
+	}
+	withAuth := &config.Config{ControlAPI: config.ControlAPI{Username: "qbit", Password: config.NewSecret("a-test-password")}}
+	requireAuth := func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); !ok || u != "qbit" || p != "a-test-password" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"running"}`)
+	}
+
+	serve(requireAuth)
+	if p := controlAPIProblem(context.Background(), withAuth); p != "" {
+		t.Errorf("answering with the credentials: %q", p)
+	}
+	if p := controlAPIProblem(context.Background(), &config.Config{}); !strings.Contains(p, "HTTP 401") {
+		t.Errorf("refused: %q, want HTTP 401", p)
+	}
+
+	// A socket that accepts and never answers: the parent's, with no core.
+	held, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	controlAPIAddr = netip.MustParseAddrPort(held.Addr().String())
+	if p := controlAPIProblem(context.Background(), withAuth); !strings.Contains(p, "no answer") {
+		t.Errorf("no core serving: %q, want no answer", p)
 	}
 }

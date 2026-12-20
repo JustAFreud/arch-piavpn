@@ -49,6 +49,9 @@
 // together with the gateway could (after a reboot, Docker does not wait for
 // the gateway to be healthy). It prints how many sends the kernel accepted;
 // the capture decides whether any left.
+//
+// "probe squat SECONDS" tries to take piavpn's own ports, and reports what
+// reaches it if it does (squat.go).
 package main
 
 import (
@@ -101,6 +104,7 @@ var commands = map[string]struct {
 	"dial":  {1, func(a []string) int { return dial(a[0]) }},
 	"raw":   {1, func(a []string) int { return sendRawFrames(a[0]) }},
 	"flood": {1, func(a []string) int { return flood(a[0]) }},
+	"squat": {1, func(a []string) int { return squat(a[0]) }},
 	"resolve": {1, func(a []string) int {
 		addrs, err := resolve(a[0])
 		return printResult(strings.Join(addrs, " "), err)

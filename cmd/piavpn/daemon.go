@@ -32,6 +32,12 @@ func retryDelayForTest(d time.Duration) time.Duration {
 // the tunnel up. On exit nothing is removed, so the namespace stays closed.
 func runCore(ctx context.Context, logOut io.Writer, recheck time.Duration) int {
 	log := earlyLogger(logOut)
+	sockets, err := inheritedSockets()
+	if err != nil {
+		log.Error("cannot serve DNS and the control API", "err", err)
+		return 1
+	}
+	defer sockets.Close()
 
 	ks := newKillSwitch()
 	if !retry(ctx, log, "closing the network", func() error { return ks.Close(ctx) }) {
@@ -64,7 +70,7 @@ func runCore(ctx context.Context, logOut io.Writer, recheck time.Duration) int {
 
 		var tunnel tunnelRunner
 		if !retry(ctx, log, "preparing the tunnel", func() (err error) {
-			tunnel, err = newTunnelRunner(r.cfg, spec, ks, log)
+			tunnel, err = newTunnelRunner(r.cfg, spec, ks, sockets, log)
 			return err
 		}) {
 			return stopping(log)

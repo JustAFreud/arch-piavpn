@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/dns"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
@@ -37,9 +39,10 @@ const healthyBind = supervisor.StaleBind
 // the setup is right, the kill switch is intact, the supervisor reports a
 // connection, wg0 itself has a peer with a recent handshake (the status
 // file alone could be left over from a core that died), the port is bound,
-// and DNS answers through the tunnel.
+// DNS answers through the tunnel, and the control API answers.
 func healthProblem(ctx context.Context) string {
-	if r := checkSetup(); !r.ok() {
+	r := checkSetup()
+	if !r.ok() {
 		return "setup checks fail (" + r.failing() + "); run 'piavpn check'"
 	}
 	if p := newKillSwitch().Problems(ctx); len(p) > 0 {
@@ -68,7 +71,40 @@ func healthProblem(ctx context.Context) string {
 	if p := portProblem(&st); p != "" {
 		return p
 	}
-	return dnsProblem(ctx)
+	if p := dnsProblem(ctx); p != "" {
+		return p
+	}
+	return controlAPIProblem(ctx, r.cfg)
+}
+
+// controlAPITimeout bounds the control API's answer to the health check.
+var controlAPITimeout = 3 * time.Second
+
+// controlAPIProblem: the core answers on the control API. "piavpn run"
+// holds its socket (ports.go), so the kernel accepts a connection even when
+// no core serves it: only an answer shows one does. The request carries the
+// API's credentials, if it has them, so it never counts as a refused
+// client. Tests replace it.
+var controlAPIProblem = func(ctx context.Context, cfg *config.Config) string {
+	ctx, cancel := context.WithTimeout(ctx, controlAPITimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+controlAPIAddr.String()+"/v1/vpn/status", nil)
+	if err != nil {
+		return "control API: " + err.Error()
+	}
+	if cfg.ControlAPI.Username != "" {
+		req.SetBasicAuth(cfg.ControlAPI.Username, cfg.ControlAPI.Password.Value())
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "control API: no answer on " + controlAPIAddr.String() + " (" + err.Error() + ")"
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Sprintf("control API: answered HTTP %d", resp.StatusCode)
+	}
+	return ""
 }
 
 // dnsProblem: the namespace's resolver answers through the tunnel (a name
@@ -76,7 +112,7 @@ func healthProblem(ctx context.Context) string {
 var dnsProblem = func(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if err := dns.Canary(ctx, dnsAddr); err != nil {
+	if err := dns.Canary(ctx, dnsAddr.String()); err != nil {
 		return "DNS: " + err.Error()
 	}
 	return ""
