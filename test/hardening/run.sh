@@ -64,18 +64,12 @@ expect "qbittorrent: no-new-privileges is on" "$(status_field "$qbt" NoNewPrivs)
 # Docker gives every container NET_RAW unless it is dropped, and with it a
 # container in the vpn container's network can send raw frames that no rule
 # in the namespace sees (README, "Other containers in the vpn container's
-# network"). So every container there is checked, not only qBittorrent.
-member_problems() { # member_problems CONTAINER: what is wrong with a container in the vpn network
-  local caps
-  caps="$(status_field "$1" CapEff)"
-  if (( (16#$caps >> 12) & 1 )); then echo -n "has NET_ADMIN; "; fi
-  if (( (16#$caps >> 13) & 1 )); then echo -n "has NET_RAW; "; fi
-  if [[ "$(status_field "$1" NoNewPrivs)" != 1 ]]; then echo -n "no-new-privileges is off; "; fi
-  if [[ "$(inspect "$1" '{{.HostConfig.Privileged}}')" != false ]]; then echo -n "privileged; "; fi
-}
+# network"). So every container there is checked, not only qBittorrent, with
+# the same script users run on their own stack.
+# shellcheck source=../../scripts/check-members.sh
+. "$(dirname "$0")/../../scripts/check-members.sh"
 members=0 bad=""
-for c in $(docker ps -q); do
-  [[ "$(inspect "$c" '{{.HostConfig.NetworkMode}}')" == "container:$vpn" ]] || continue
+for c in $(members_of "$vpn"); do
   members=$((members + 1))
   problems="$(member_problems "$c")"
   [[ -z "$problems" ]] || bad+="$(inspect "$c" '{{.Name}}'): $problems"
@@ -85,10 +79,18 @@ if (( members > 0 )) && [[ -z "$bad" ]]; then
 else
   fail "every container in the vpn network: no NET_RAW, no NET_ADMIN, no-new-privileges ($members checked; ${bad:-none found})"
 fi
-# The check itself: a container added with Docker's defaults must fail it.
+# The check itself: a container added with Docker's defaults must fail it,
+# and one joined through another member (qBittorrent) must be found.
 added="$(docker run -d --rm --network "container:$vpn" --entrypoint sleep "$IMAGE" 120)"
+chained="$(docker run -d --rm --network "container:$qbt" --entrypoint sleep "$IMAGE" 120)"
 problems="$(member_problems "$added")"
-docker rm -f -v "$added" >/dev/null # -v: the image declares VOLUME /state
+found="$(members_of "$vpn")"
+docker rm -f -v "$added" "$chained" >/dev/null # -v: the image declares VOLUME /state
 expect "the member check catches a container with Docker's defaults" "$problems" "has NET_RAW; no-new-privileges is off; "
+if grep -qx "$chained" <<<"$found"; then
+  pass "the member check finds a container joined through another member"
+else
+  fail "the member check finds a container joined through another member (found: ${found//$'\n'/ })"
+fi
 
 finish hardening

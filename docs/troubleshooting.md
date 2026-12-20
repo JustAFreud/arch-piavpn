@@ -175,8 +175,8 @@ and last error.
   log line; `piavpn status` shows the total). Nothing left, but the container could try other
   ways that need `NET_RAW`.
 - **Fix:** give every container with `network_mode: service:vpn` `cap_drop: [NET_RAW]` and
-  `security_opt: [no-new-privileges:true]`, then `docker compose up -d`; `make hardening` checks
-  them. If none should send such frames, find out why one did: it may be compromised.
+  `security_opt: [no-new-privileges:true]`, then `docker compose up -d`;
+  `scripts/check-members.sh`, run next to your `compose.yaml`, checks them. If none should send such frames, find out why one did: it may be compromised.
 
 ### "this kernel cannot load the egress filter" warning
 - The host's kernel has no netdev egress hook (Linux before 5.16) or no route realms
