@@ -22,8 +22,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
@@ -63,6 +65,11 @@ type Options struct {
 	// the client's tunnel address and the server's public key. The default
 	// returns 10.13.1.2 and an all-zero key.
 	AddPeer func(pub string) (peerIP, serverKey string, err error)
+	// KeyDir keeps the two CAs a test build trusts and the list-signing key
+	// in files there, across restarts: real PIA's keys do not change when a
+	// client's host reboots, and a test build reads the anchors only when it
+	// starts. Empty: new keys at every start.
+	KeyDir string
 }
 
 // PIA is a fake PIA. Change the exported knobs under Lock/Unlock.
@@ -133,16 +140,16 @@ func Build(o Options) (*PIA, error) {
 		grants: map[string]grant{}, PFLifetime: 60 * 24 * time.Hour,
 	}
 	var err error
-	if p.listKey, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+	if p.listKey, err = listKeyIn(o.KeyDir); err != nil {
 		return nil, err
 	}
 	p.ListKey = &p.listKey.PublicKey
 
-	piaCA, piaKey, err := newCA("fake PIA CA")
+	piaCA, piaKey, err := caIn(o.KeyDir, "fake PIA CA")
 	if err != nil {
 		return nil, err
 	}
-	pubCA, pubKey, err := newCA("fake public CA")
+	pubCA, pubKey, err := caIn(o.KeyDir, "fake public CA")
 	if err != nil {
 		return nil, err
 	}
@@ -541,6 +548,110 @@ func Dial(web, wg string) func(ctx context.Context, network, addr string) (net.C
 		}
 		var d net.Dialer
 		return d.DialContext(ctx, network, target)
+	}
+}
+
+// keptPEM returns the PEM file name in dir. If there is none yet, create
+// makes its contents, which are saved first: written aside, then renamed, so
+// a restart never finds half a file. With no dir, create's contents are only
+// returned.
+func keptPEM(dir, name string, create func() ([]byte, error)) ([]byte, error) {
+	if dir == "" {
+		return create()
+	}
+	path := filepath.Join(dir, name)
+	data, err := os.ReadFile(path) //nolint:gosec // the fake's own key directory
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return data, err
+	}
+	if data, err = create(); err != nil {
+		return nil, err
+	}
+	tmp := filepath.Join(dir, "."+name)
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return nil, err
+	}
+	return data, os.Rename(tmp, path)
+}
+
+// listKeyIn returns the list-signing key, kept in dir (keptPEM).
+func listKeyIn(dir string) (*rsa.PrivateKey, error) {
+	const file = "list-signing-key.private.pem"
+	data, err := keptPEM(dir, file, func() ([]byte, error) {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return nil, err
+		}
+		return pemKey(key)
+	})
+	if err != nil {
+		return nil, err
+	}
+	blocks := pemBlocks(data)
+	if len(blocks) != 1 {
+		return nil, fmt.Errorf("%s: want 1 PEM block, got %d", file, len(blocks))
+	}
+	key, err := x509.ParsePKCS8PrivateKey(blocks[0].Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	rsaKey, ok := key.(*rsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("%s: not an RSA key", file)
+	}
+	return rsaKey, nil
+}
+
+// caIn returns the CA called name, kept in dir (keptPEM): its certificate,
+// then its key.
+func caIn(dir, name string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	file := strings.ReplaceAll(name, " ", "-") + ".private.pem"
+	data, err := keptPEM(dir, file, func() ([]byte, error) {
+		cert, key, err := newCA(name)
+		if err != nil {
+			return nil, err
+		}
+		keyPEM, err := pemKey(key)
+		return append(pemCert(cert), keyPEM...), err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	blocks := pemBlocks(data)
+	if len(blocks) != 2 {
+		return nil, nil, fmt.Errorf("%s: want 2 PEM blocks, got %d", file, len(blocks))
+	}
+	cert, err := x509.ParseCertificate(blocks[0].Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", file, err)
+	}
+	key, err := x509.ParsePKCS8PrivateKey(blocks[1].Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", file, err)
+	}
+	ecKey, ok := key.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, nil, fmt.Errorf("%s: not an ECDSA key", file)
+	}
+	return cert, ecKey, nil
+}
+
+func pemKey(key any) ([]byte, error) {
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+}
+
+func pemBlocks(data []byte) []*pem.Block {
+	var blocks []*pem.Block
+	for {
+		var b *pem.Block
+		if b, data = pem.Decode(data); b == nil {
+			return blocks
+		}
+		blocks = append(blocks, b)
 	}
 }
 
