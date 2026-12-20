@@ -55,6 +55,12 @@ func TestCheck(t *testing.T) {
 			[]string{"error: PIA_REGIONS: required", "error: WG_MTU:", "Fix the errors above"}},
 		{"bad container", map[string]string{"PIA_REGIONS": "uk"}, "0000000000000000", 1,
 			[]string{"error: capabilities: NET_ADMIN is missing"}},
+		{"DoH server on the LAN", map[string]string{"PIA_REGIONS": "uk", "DNS_PROVIDER": "custom",
+			"DNS_UPSTREAMS": "https://9.9.9.9/dns-query#dns.quad9.net,https://192.168.1.53/dns-query#dns.lan"}, "0000000000001000", 1,
+			[]string{"error: DNS_UPSTREAMS: 192.168.1.53 is not an internet address", "Fix the errors above"}},
+		{"plain servers may be private", map[string]string{"PIA_REGIONS": "uk", "DNS_MODE": "plain", "DNS_PROVIDER": "custom",
+			"DNS_UPSTREAMS": "10.0.0.242"}, "0000000000001000", 0,
+			[]string{"ok: regions [uk]"}},
 	}
 	defer func(c func() config.Source, s func() preflight.System) { configSource, liveSystem = c, s }(configSource, liveSystem)
 	for _, tt := range tests {

@@ -201,12 +201,16 @@ var listenControlAPI = func() (net.Listener, error) {
 
 // allowing wraps dial so each address is let through the firewall (allow)
 // before it is dialled, and never dialled if that fails. It takes addresses
-// only, never names: what is allowed is exactly what is dialled.
+// only, never names: what is allowed is exactly what is dialled. Only
+// internet addresses are let through (T35), whatever asked for them.
 func allowing(dial pia.DialFunc, allow func(netip.Addr) error) pia.DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ap, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			return nil, err
+		}
+		if !pia.IsPublicIPv4(ap.Addr()) {
+			return nil, fmt.Errorf("not opening the firewall to %s: not an internet address", ap.Addr())
 		}
 		if err := allow(ap.Addr()); err != nil {
 			return nil, fmt.Errorf("allowing %s through the firewall: %w", ap.Addr(), err)

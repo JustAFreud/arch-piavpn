@@ -36,6 +36,12 @@ func TestAllowingDial(t *testing.T) {
 	if _, err := d(context.Background(), "tcp", "dns.quad9.net:443"); err == nil {
 		t.Error("dialled a name")
 	}
+	events, allowErr = nil, nil
+	for _, addr := range []string{"192.168.1.10:443", "10.0.0.1:443", "127.0.0.1:443", "100.64.0.1:443"} {
+		if _, err := d(context.Background(), "tcp", addr); err == nil || len(events) != 0 {
+			t.Errorf("%s: let through or dialled although it is not an internet address: %v, %v", addr, events, err)
+		}
+	}
 }
 
 func TestReservedPorts(t *testing.T) {
