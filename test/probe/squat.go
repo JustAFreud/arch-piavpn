@@ -145,7 +145,10 @@ func (s *squatter) serveTCP(l net.Listener, key string) {
 			detail := ""
 			if req, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
 				_, _, auth := req.BasicAuth()
-				detail = fmt.Sprintf(" (HTTP %s %s, credentials sent: %t)", req.Method, req.URL.Path, auth)
+				// Quoted: the path is decoded, so "%0a" in a request would
+				// otherwise print a line of the sender's choosing, such as
+				// a forged "squat: done" that the tests read.
+				detail = fmt.Sprintf(" (HTTP %q %q, credentials sent: %t)", req.Method, req.URL.Path, auth)
 			}
 			fmt.Printf("squat: received a connection from %s on %s%s\n", c.RemoteAddr(), key, detail)
 		}()
