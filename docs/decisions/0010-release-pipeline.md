@@ -39,8 +39,10 @@ them without breaking what they run, and an old image must stay available to rol
   checked against `tools.env`; the only action is GitHub's own `checkout`, pinned by commit.
   Nothing is restored from the Actions cache, which other workflows on `main` write.
 - **What reaches a release without a person:** Renovate automerges patch and digest updates
-  after 3 days, and the signature-checked Arch base image weekly; never the GitHub Actions or
-  the build images (BuildKit, the SBOM scanner). `scripts/renovate-check.sh` enforces this.
+  after 3 days, and the signature-checked Arch base image weekly, once it is 3 days old (CI's
+  base image age check: Renovate has no release dates for ghcr.io images); never the GitHub
+  Actions or the build images (BuildKit, the SBOM scanner). `scripts/renovate-check.sh`
+  enforces this.
 
 ## Alternatives considered
 - **A signing key in a repository secret.** It could leak or need rotating, and users would

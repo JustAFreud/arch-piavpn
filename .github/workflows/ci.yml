@@ -322,13 +322,40 @@ jobs:
           advanced-security: false # fail the job on findings instead of only reporting
           min-severity: medium
 
+  base-image-age:
+    # A new Arch base image waits 3 days before it can merge (T31): Renovate
+    # cannot wait for it, having no release dates for ghcr.io images. The age
+    # is the transparency-log time of Arch's signature, which the publisher
+    # cannot set. A scheduled workflow re-runs this job on Renovate's waiting
+    # pull requests (base-image-age.yml).
+    name: base image age
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
+      - name: Install cosign (checksum-verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+      - name: The check holds an image signed less than 3 days ago
+        run: COSIGN="$RUNNER_TEMP/cosign" scripts/base-image-age.sh --self-test
+      - name: The base image was signed by Arch Linux at least 3 days ago
+        run: COSIGN="$RUNNER_TEMP/cosign" scripts/base-image-age.sh
+
   # Publishes the image (release.yml), only from main, and only once every
   # gate above has passed on this commit. dependency-review runs on pull
   # requests only, so it is not listed; it gated the merge already.
   release:
     name: release
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [lint, test, vuln, secrets, shell, tool-pins, threat-model, container-config, image, integration, leak, e2e, licenses, workflow-security]
+    needs: [lint, test, vuln, secrets, shell, tool-pins, threat-model, container-config, image, base-image-age, integration, leak, e2e, licenses, workflow-security]
     permissions:
       contents: read
       packages: write # push to ghcr.io

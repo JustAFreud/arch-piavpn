@@ -53,7 +53,7 @@ and by hand from Actions, nightly, Run workflow.
 |---|---|---|
 | Nightly: fuzzing found a failing input | 15 minutes per fuzz target found an input that crashes a parser or breaks one of its checks. | Download the run's `finding-fuzz-*` artifact, copy the input into the package's `testdata/fuzz/FuzzX/`, and `go test -run FuzzX/<name> ./internal/...` reproduces it. Fix the parser; the input stays as a regression test. |
 | Nightly: govulncheck found a reachable vulnerability | A newly published Go vulnerability affects code piavpn calls. | Update the module (or Go, in `go.mod` and `tools.env`) to the fixed version; `make vuln` confirms it. |
-| Nightly: the published image failed its checks | `latest` has a fixable HIGH or CRITICAL vulnerability, or its signature or attestations do not verify. | A vulnerability: merge Renovate's pending Arch base update (Renovate's Dependency Dashboard issue lists it; ticking it creates it at once), or bump `BASE_IMAGE`; the release follows. A signature failure: treat it as a possible compromise, and compare the digest with the release run's summary. |
+| Nightly: the published image failed its checks | `latest` has a fixable HIGH or CRITICAL vulnerability, or its signature or attestations do not verify. | A vulnerability: merge Renovate's pending Arch base update (Renovate's Dependency Dashboard issue lists it; ticking it creates it at once), or bump `BASE_IMAGE`; the release follows once the image is 3 days old ("base image age"). A signature failure: treat it as a possible compromise, and compare the digest with the release run's summary. |
 | Nightly: PIA's servers no longer pass the live checks | PIA changed its server list, signing key or certificates. | Run `make live` to see it; update `assets/` (the pinned key or CA) only after checking the change is genuine (`docs/security.md`, T15). |
 | Nightly: the newest qBittorrent image changed or broke | Its scripts ask something new of the control API (the issue shows the difference), or the end-to-end test failed with it. | Read what changed in the image's scripts; make piavpn serve it; rewrite the fixture with `scripts/qbt-contract.sh binhex/arch-qbittorrent:latest --write internal/api/testdata/qbittorrent-contract.txt`. Until then, Compose's pinned image keeps working. |
 | Nightly: the soak test found a leak, a stuck state or growing memory | Five hours of random faults found traffic outside the tunnel, a fault piavpn did not recover from within 5 minutes, or resources growing. | The `FAIL` line names the fault, piavpn's state and its last error. First check whether the fake PIA failed rather than piavpn ("Is it piavpn, or the test?", above). Reproduce with `make soak SOAK_DURATION=1h`, or longer for a failure late in the run. The run's `soak-metrics` artifact shows each fault's recovery time and resource use, for a trend. |
@@ -94,6 +94,14 @@ image, qBittorrent's pinned image, and the GitHub Actions.
 - **Merged without you:** patch and digest updates once they are 3 days old, and the weekly
   Arch base image (its signature is checked), merge themselves once every check passes. Each
   one that changes the image is a release.
+- **The Arch base image waits 3 days in its pull request.** Renovate has no release dates for
+  images on ghcr.io, so CI does the waiting: the "base image age" check fails until Arch's
+  signature of the new image has been in the Rekor transparency log for 3 days (its message
+  says until when), and `.github/workflows/base-image-age.yml` re-runs it every 6 hours.
+  Nothing to do: the pull request merges itself once it passes. "base image age" must stay a
+  required check on `main`, or GitHub's auto-merge would not wait for it. A base image you
+  pick by hand waits the same way; to ship a fix sooner, pick an Arch image at least 3 days
+  old that has it.
 - **Waiting for you:** other updates, and always the GitHub Actions and the images that build
   the release (BuildKit, its SBOM scanner): they run with the signing token or shape what is
   signed. Read the pull request (what changed upstream, and that the source is the project's
@@ -128,6 +136,7 @@ these locally, and `docs/development.md` lists the commands for the rest.
 | dependency review, dependency licenses | A new dependency has a known vulnerability or a licence incompatible with GPL-3.0. | Use another version or another module. |
 | known vulnerabilities | Go code calls something with a published vulnerability. | Update the module (`go get`, `go mod tidy`). |
 | secret scan | Something that looks like a key or password was committed. | Remove it. If it was real, change it where it is used: it is in the history. |
+| base image age | The base image was signed less than 3 days ago (the message says until when), or its signature does not verify. | A new image: wait; the schedule re-runs the check. "no transparency-log time": cosign or Arch's signature format changed, so see where `cosign verify` now reports the Rekor entry's time and update `scripts/base-image-age.sh`. A signature failure: stop and find out why. |
 | image | The base image's signature failed, Trivy found a fixable HIGH or CRITICAL vulnerability, or a hardening check failed. | A vulnerability: a newer base image (Renovate's, or bump `BASE_IMAGE`). A signature failure: stop and find out why. |
 | end-to-end, leak matrix, integration | The gateway misbehaved against the fake PIA, or on a real kernel. | Read the `FAIL` lines; see "Is it piavpn, or the test?" above. |
 
@@ -142,7 +151,9 @@ the fix releases again. So does rerunning the failed run, or Actions, ci, Run wo
 
 - **The schedule switched off.** GitHub turns off scheduled workflows in a public repository
   after 60 days without activity. The workflow's page in Actions then shows a notice; turn it
-  back on there.
+  back on there. While `base-image-age.yml` is off, Renovate's base image pull request waits
+  until something re-runs its "base image age" check: re-run it from the pull request's
+  checks, or run `scripts/recheck-base-image-age.sh` with `GITHUB_REPOSITORY` set.
 - **Runs come late.** Scheduled runs often start well after their set time, because GitHub delays
   them when it is busy. A run that never comes is the case above.
 
