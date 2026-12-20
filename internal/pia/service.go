@@ -19,7 +19,7 @@ const listRefresh = 6 * time.Hour
 // applied: the server list is reused for 6 hours and falls back to the
 // verified copy on disk; the token is reused until it is old or rejected.
 type Service struct {
-	HTTP    *http.Client // for PIA's web API; BootstrapHTTP while the tunnel is down
+	HTTP    *http.Client // for PIA's web API (BootstrapHTTP)
 	ListURL string
 	ListKey *rsa.PublicKey
 	Cache   ListCache

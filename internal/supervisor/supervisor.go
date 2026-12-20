@@ -272,13 +272,26 @@ func (s *Supervisor) Running() bool {
 	return !s.req.stopped
 }
 
+// ErrTunnelSet is AllowBootstrap's answer while a tunnel is set up: piavpn's
+// own calls then go through it, never outside it.
+var ErrTunnelSet = errors.New("a tunnel is set up; piavpn's calls go through it")
+
 // AllowBootstrap adds ip to the firewall's bootstrap set, so piavpn's
-// marked calls can reach it. Only the bootstrap dialler calls it, just
-// before it dials ip (cmd/piavpn); the set empties whenever the tunnel's
-// endpoint changes (setEndpoint).
+// marked calls can reach it outside the tunnel. Only piavpn's dialler calls
+// it, just before it dials ip (cmd/piavpn); the set empties whenever the
+// tunnel's endpoint changes (setEndpoint).
+//
+// While an endpoint is set (from the moment a peer is configured until the
+// next attempt or a stop) it refuses with ErrTunnelSet, and the dialler
+// sends the call through the tunnel instead. The choice is made here, under
+// the lock setEndpoint takes, so no call opens the exception while a tunnel
+// is up.
 func (s *Supervisor) AllowBootstrap(ip netip.Addr) error {
 	s.specMu.Lock()
 	defer s.specMu.Unlock()
+	if s.spec.WGEndpoint.IsValid() {
+		return ErrTunnelSet
+	}
 	if slices.Contains(s.spec.BootstrapIPs, ip) {
 		return nil
 	}

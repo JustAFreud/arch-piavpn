@@ -80,7 +80,10 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
    (DoH lookups of PIA's names, the token, the server list, addKey) all go through one dialler,
    which adds each address to the set just before it dials it; nothing else opens the set. Each
    call makes a new connection: one kept from an earlier attempt would be cut by this reset and
-   hang.
+   hang. From step 6 until the next attempt or a stop, the same calls (a token renewed after a
+   401, a server list asked for over the control API) go through the tunnel instead, and the
+   set stays empty: the supervisor makes that choice for each call, under the lock it changes
+   the firewall with.
 2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
 3. The next region in `PIA_REGIONS` order that is online (and supports port forwarding, when

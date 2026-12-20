@@ -359,6 +359,14 @@ func (p *PIA) Sign(body string) []byte {
 func (p *PIA) token(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
+	if p.PFFrom.IsValid() {
+		// The tests read which way each login came (PFFrom is the tunnel).
+		way := "outside the tunnel"
+		if p.pfCaller(r) {
+			way = "through the tunnel"
+		}
+		p.logf("token request from %s, %s", r.RemoteAddr, way)
+	}
 	if p.TokenStatus != 0 {
 		w.WriteHeader(p.TokenStatus)
 		return

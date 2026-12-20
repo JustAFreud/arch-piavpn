@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,14 +17,22 @@ import (
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/state"
+	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
-// An address is allowed through the firewall before it is dialled, and not
-// dialled when that fails; a name is never dialled.
-func TestAllowingDial(t *testing.T) {
+// While the tunnel is down, an address is allowed through the firewall
+// before it is dialled with the bootstrap mark, and not dialled when that
+// fails; while a tunnel is set up, it goes through the tunnel and the
+// firewall is not opened. A name, or an address that is not on the
+// internet, is never dialled.
+func TestPIADial(t *testing.T) {
 	var events []string
 	dial := func(_ context.Context, _, addr string) (net.Conn, error) {
 		events = append(events, "dial "+addr)
+		return nil, errors.New("test dialer")
+	}
+	tunnel := func(_ context.Context, _, addr string) (net.Conn, error) {
+		events = append(events, "tunnel "+addr)
 		return nil, errors.New("test dialer")
 	}
 	allowErr := error(nil)
@@ -31,7 +40,7 @@ func TestAllowingDial(t *testing.T) {
 		events = append(events, "allow "+ip.String())
 		return allowErr
 	}
-	d := allowing(dial, allow)
+	d := piaDial(dial, tunnel, allow)
 	_, _ = d(context.Background(), "tcp", "9.9.9.9:443")
 	if !slices.Equal(events, []string{"allow 9.9.9.9", "dial 9.9.9.9:443"}) {
 		t.Errorf("events %v", events)
@@ -42,6 +51,11 @@ func TestAllowingDial(t *testing.T) {
 	}
 	if _, err := d(context.Background(), "tcp", "dns.quad9.net:443"); err == nil {
 		t.Error("dialled a name")
+	}
+	events, allowErr = nil, fmt.Errorf("wrapped: %w", supervisor.ErrTunnelSet)
+	_, _ = d(context.Background(), "tcp", "9.9.9.9:443")
+	if !slices.Equal(events, []string{"allow 9.9.9.9", "tunnel 9.9.9.9:443"}) {
+		t.Errorf("with a tunnel set up: events %v, want the call through the tunnel only", events)
 	}
 	events, allowErr = nil, nil
 	for _, addr := range []string{"192.168.1.10:443", "10.0.0.1:443", "127.0.0.1:443", "100.64.0.1:443"} {
