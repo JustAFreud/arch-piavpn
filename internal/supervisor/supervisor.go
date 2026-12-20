@@ -364,9 +364,20 @@ func (s *Supervisor) connect(ctx context.Context) {
 		return
 	}
 	actx, done := s.req.cancellable(ctx)
-	attempt, err := s.attempt(actx)
+	attempt, err := s.attempt(actx, ctx)
 	cancelled := actx.Err() != nil
 	done()
+	if errors.Is(err, pia.ErrBadCredentials) {
+		// Even when a request came during the attempt: the login is never
+		// cut short (see register), and no request shortens the wait
+		// before the credentials are tried again. A stop still stops; a
+		// restart stays in AUTH_FAILED.
+		s.log.Error("PIA refused the username or password; check the secret files. Retrying in 30-60 minutes")
+		s.authRetryAt, s.authErr = s.now().Add(randomBetween(authRetryMin, authRetryMax)), err
+		s.set(AuthFailed, err)
+		s.applyRequests()
+		return
+	}
 	if ctx.Err() == nil && (cancelled || !s.Running()) {
 		// A stop came during the attempt: none of the rest happens (no
 		// CONNECTED, no port), and Stopped takes the peer down. After a
@@ -389,10 +400,6 @@ func (s *Supervisor) connect(ctx context.Context) {
 			s.pf.Connected(attempt.region, attempt.server)
 			s.forwardPort(ctx)
 		}
-	case errors.Is(err, pia.ErrBadCredentials):
-		s.log.Error("PIA refused the username or password; check the secret files. Retrying in 30-60 minutes")
-		s.authRetryAt, s.authErr = s.now().Add(randomBetween(authRetryMin, authRetryMax)), err
-		s.set(AuthFailed, err)
 	case ctx.Err() != nil:
 	default:
 		s.log.Warn("connection attempt failed", "region", attempt.region.ID, "err", err)
@@ -423,13 +430,15 @@ type attemptResult struct {
 	peer    *pia.Peer
 }
 
-// attempt connects to a server of the next usable region.
-func (s *Supervisor) attempt(ctx context.Context) (attemptResult, error) {
+// attempt connects to a server of the next usable region. A request (Stop)
+// ends ctx; only shutdown ends loginCtx, which the login uses (see
+// register).
+func (s *Supervisor) attempt(ctx, loginCtx context.Context) (attemptResult, error) {
 	res, err := s.pickServer(ctx)
 	if err != nil {
 		return res, err
 	}
-	key, peer, err := s.register(ctx, res.server)
+	key, peer, err := s.register(ctx, loginCtx, res.server)
 	if err != nil {
 		return res, err
 	}
@@ -502,8 +511,14 @@ func (s *Supervisor) lastServer(r pia.Region) (pia.Server, bool) {
 
 // register creates a new key pair (in memory only, new for every
 // connection) and registers its public half with the server.
-func (s *Supervisor) register(ctx context.Context, server pia.Server) (wgtypes.Key, *pia.Peer, error) {
-	token, err := s.pia.Token(ctx)
+//
+// The login runs to its end even if a stop comes meanwhile: PIA counts a
+// refused login whether or not piavpn waits for the answer, and only the
+// answer tells piavpn to wait 30-60 minutes before the next one. Cut short,
+// a client restarting the tunnel during each retry would make piavpn log in
+// about once a minute. The login is a single HTTPS request with a timeout.
+func (s *Supervisor) register(ctx, loginCtx context.Context, server pia.Server) (wgtypes.Key, *pia.Peer, error) {
+	token, err := s.pia.Token(loginCtx)
 	if err != nil {
 		return wgtypes.Key{}, nil, err
 	}
