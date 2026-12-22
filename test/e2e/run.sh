@@ -158,11 +158,11 @@ echo "==> DNS"
 start
 expect "a name resolves through resolv.conf, as qBittorrent resolves names" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
 if dns_via_tunnel doh; then pass "over DoH, through the tunnel"; else fail "the fake saw no DoH query from the tunnel"; fi
-expect "a query to 8.8.8.8 over UDP is answered by piavpn" "$(in_vpn dns 8.8.8.8 udp)" "$DNS_ANSWER"
-expect "and over TCP" "$(in_vpn dns 8.8.8.8 tcp)" "$DNS_ANSWER"
+expect "a query to a public resolver over UDP is answered by piavpn" "$(in_vpn dns 192.0.2.2 udp)" "$DNS_ANSWER"
+expect "and over TCP" "$(in_vpn dns 192.0.2.2 tcp)" "$DNS_ANSWER"
 docker exec "$(vpn)" piavpn stop >/dev/null
 if wait_status STOPPED 30; then
-  expect "while the tunnel is down: SERVFAIL, at once" "$(in_vpn dns 8.8.8.8 udp)" SERVFAIL
+  expect "while the tunnel is down: SERVFAIL, at once" "$(in_vpn dns 192.0.2.2 udp)" SERVFAIL
 fi
 docker exec "$(vpn)" piavpn start >/dev/null
 if wait_port "" 120 >/dev/null; then

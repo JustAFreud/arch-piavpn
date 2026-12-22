@@ -6,7 +6,8 @@
 #
 #   stack_init IMAGE PROJECT [KEY=VALUE ...]   extra .env lines override the defaults
 #   STACK_OVERRIDES=(FILE ...)                 extra compose files, from the repository root
-#   stack_up ARGS...                           start the fake PIA and its route, then "compose up ARGS"
+#   stack_up ARGS...                           start the fake PIA, its route and the fence, then "compose up ARGS"
+#   fence_count                                packets the host kept from leaving this machine
 #   compose ARGS...                            docker compose for this stack
 #   vpn                                        the vpn container's id
 #   vpn_status FIELD, port, status_has FIELD TEXT, log_has SERVICE TEXT
@@ -68,18 +69,56 @@ compose() {
 }
 
 # stack_up ARGS...: start the fake PIA, route its public address through it
-# on the host, then "compose up ARGS".
+# on the host, put up the fence, then "compose up ARGS".
 stack_up() {
   compose up -d --wait --wait-timeout 60 fakepia || return 1
   sudo ip route replace "$FAKEPIA_IP/32" via "$FAKEPIA_LINK_IP"
   sudo ip route replace "$FAKEPIA_WEB_IP/32" via "$FAKEPIA_LINK_IP"
+  fence_up || return 1
   compose up "$@"
+}
+
+# ---- The fence: test traffic stays on this machine --------------------------
+#
+# The tests send from places that nothing in the stack closes (a container
+# next to the gateway, to check that a capture works) and break the kill
+# switch on purpose. The Docker host would route all of it to the internet.
+# So the host drops what comes from the stack's network and would leave
+# through any other interface. The captures still see it: they are on the
+# stack's side. The gateway reaches the fake PIA through the host, but on the
+# same network, so that passes. The rule is in DOCKER-USER, Docker's chain for
+# the user's own rules, which a daemon restart keeps.
+STACK_BRIDGE=""
+fence() { sudo iptables -w "$1" DOCKER-USER -i "$STACK_BRIDGE" ! -o "$STACK_BRIDGE" -j DROP; }
+
+fence_up() {
+  STACK_BRIDGE="$(stack_bridge)" || return 1
+  fence -C 2>/dev/null || fence -I
+}
+
+fence_down() {
+  [[ -n "$STACK_BRIDGE" ]] || return 0
+  fence -D 2>/dev/null || true
+  STACK_BRIDGE=""
+}
+
+# fence_count: how many packets the fence has dropped.
+fence_count() {
+  sudo iptables -w -nvxL DOCKER-USER | awk -v b="$STACK_BRIDGE" '$3 == "DROP" && $6 == b { print $1 }'
+}
+
+# stack_bridge: the host's interface on the stack's network.
+stack_bridge() {
+  local id
+  id="$(docker network inspect --format '{{.Id}}' "${STACK_PROJECT}_vpn")" || return 1
+  echo "br-${id:0:12}"
 }
 
 stack_cleanup() {
   standin_stop
   squatter_stop
   compose down -v --timeout 5 >/dev/null 2>&1 || true
+  fence_down # last: nothing is left to send
   sudo ip route del "$FAKEPIA_IP/32" 2>/dev/null || true
   sudo ip route del "$FAKEPIA_WEB_IP/32" 2>/dev/null || true
   sudo rm -rf "$STACK_WORK"
