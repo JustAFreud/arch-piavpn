@@ -51,6 +51,11 @@ fi
 expect "vpn: WebUI published only on the configured address" \
   "$(inspect "$vpn" '{{range $p, $b := .HostConfig.PortBindings}}{{$p}}={{range $b}}{{.HostIp}}:{{.HostPort}}{{end}} {{end}}')" "18080/tcp=127.0.0.1:18080 "
 
+# The live container's cgroup files, which the unit tests only imitate.
+cpu_check() { docker run --rm "$@" "$IMAGE" piavpn check 2>&1 | grep -c "of a CPU" || true; }
+expect "vpn: the setup check warns about a CPU limit below 1" "$(cpu_check --cpus 0.5)" 1
+expect "vpn: and not without one" "$(cpu_check)" 0
+
 echo "==> qbittorrent container"
 qbt_caps="$(status_field "$qbt" CapEff)"
 # Bit 12 is NET_ADMIN, bit 13 NET_RAW.

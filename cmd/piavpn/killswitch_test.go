@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/netip"
@@ -93,7 +94,7 @@ func TestCloseInstallsRoutingWhenTheFirewallFails(t *testing.T) {
 	nl := &recordingNetlink{calls: &calls}
 	ks := newSystemKillSwitch(scriptedNFT{calls: &calls}, nl)
 
-	err := ks.Close(context.Background())
+	err := ks.Close(context.Background(), slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "firewall") {
 		t.Fatalf("Close = %v; it must report the firewall's failure", err)
 	}
@@ -114,7 +115,7 @@ func TestCloseInstallsRoutingWhenTheFirewallFails(t *testing.T) {
 func TestCloseReportsAnOpenNetwork(t *testing.T) {
 	var calls []string
 	ks := newSystemKillSwitch(scriptedNFT{calls: &calls}, &recordingNetlink{calls: &calls, fail: true})
-	if err := ks.Close(context.Background()); !errors.Is(err, errNetworkOpen) {
+	if err := ks.Close(context.Background(), slog.New(slog.DiscardHandler)); !errors.Is(err, errNetworkOpen) {
 		t.Errorf("Close = %v, want errNetworkOpen", err)
 	}
 }
@@ -128,7 +129,7 @@ func TestCloseWithAnEarlierTableIsNotOpen(t *testing.T) {
 	}
 	var calls []string
 	ks := newSystemKillSwitch(scriptedNFT{calls: &calls, live: live}, &recordingNetlink{calls: &calls, fail: true})
-	err = ks.Close(context.Background())
+	err = ks.Close(context.Background(), slog.New(slog.DiscardHandler))
 	if err == nil || errors.Is(err, errNetworkOpen) {
 		t.Errorf("Close = %v; want an error that is not errNetworkOpen", err)
 	}
@@ -175,7 +176,7 @@ func TestCloseInstallsTheEgressFilter(t *testing.T) {
 	var calls []string
 	nft := &egressNFT{calls: &calls, live: liveEgressListing(t)}
 	ks := newSystemKillSwitch(nft, &recordingNetlink{calls: &calls})
-	err := ks.Close(context.Background())
+	err := ks.Close(context.Background(), slog.New(slog.DiscardHandler))
 	if err == nil || strings.Contains(err.Error(), "egress filter") {
 		t.Errorf("err = %v; want only the firewall's", err)
 	}
@@ -185,14 +186,14 @@ func TestCloseInstallsTheEgressFilter(t *testing.T) {
 
 	calls = nil
 	nft.applyErr = errors.New("Error: Could not process rule: Device or resource busy")
-	err = ks.Close(context.Background())
+	err = ks.Close(context.Background(), slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "egress filter: applying the egress filter") || errors.Is(err, errNetworkOpen) {
 		t.Errorf("err = %v; want the egress filter's failure, network not open", err)
 	}
 
 	calls = nil
 	nft.unsupported = true
-	err = ks.Close(context.Background())
+	err = ks.Close(context.Background(), slog.New(slog.DiscardHandler))
 	if slices.Contains(calls, "egress -f -") || (err != nil && strings.Contains(err.Error(), "egress filter")) {
 		t.Errorf("a kernel without the egress hook: calls %q, err %v", calls, err)
 	}
@@ -339,7 +340,7 @@ func TestApplyOpensTheInboundRouting(t *testing.T) {
 	spec := firewall.Spec{InboundPorts: []uint16{8080}, WebUISources: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 	opened := inboundOf(spec)
 
-	_ = ks.Close(ctx)
+	_ = ks.Close(ctx, slog.New(slog.DiscardHandler))
 	if p := netcfg.Check(nl, netcfg.Inbound{}); len(p) > 0 {
 		t.Errorf("closed: %v", p)
 	}
@@ -369,5 +370,37 @@ func TestApplyOpensTheInboundRouting(t *testing.T) {
 	_ = ks.Apply(ctx, spec)
 	if !slices.ContainsFunc(nl.rules, func(r netlink.Rule) bool { return r.Sport != nil && r.Sport.Start == 9117 }) {
 		t.Errorf("a failed change was not tried again: %v", nl.rules)
+	}
+}
+
+// loggedCalls is a log handler that puts each message in calls, so that a
+// test sees when it was written.
+type loggedCalls struct {
+	slog.Handler
+	calls *[]string
+}
+
+func (l loggedCalls) Handle(_ context.Context, r slog.Record) error {
+	*l.calls = append(*l.calls, "log "+r.Message)
+	return nil
+}
+
+// Traffic is held in from the moment the routing is there. The log says when
+// that was, before nft (the slow part) starts, and not if it failed.
+func TestCloseLogsWhenTheRoutingIsIn(t *testing.T) {
+	const line = "log routing installed: nothing can reach the internet"
+	for _, fails := range []bool{false, true} {
+		var calls []string
+		log := slog.New(loggedCalls{slog.NewTextHandler(io.Discard, nil), &calls})
+		ks := newSystemKillSwitch(scriptedNFT{calls: &calls}, &recordingNetlink{calls: &calls, fail: fails})
+		_ = ks.Close(context.Background(), log)
+		logged := slices.Index(calls, line)
+		firstNFT := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "nft") })
+		if fails && logged >= 0 {
+			t.Errorf("logged although the routing failed: %v", calls)
+		}
+		if !fails && (logged < 0 || logged > firstNFT) {
+			t.Errorf("not logged before nft started: %v", calls)
+		}
 	}
 }

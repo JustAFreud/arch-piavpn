@@ -1,8 +1,8 @@
 // Package preflight checks that the container was started the way piavpn
 // needs: the right capability, the sysctls from compose.yaml, the host's
 // WireGuard module, a Docker network that cannot collide with PIA's
-// addresses and DNS that ends at piavpn's forwarder. Every problem says how
-// to fix it.
+// addresses, DNS that ends at piavpn's forwarder and enough CPU to close the
+// network in time. Every problem says how to fix it.
 //
 // It only reads /proc, /sys and the interface list; it changes nothing.
 package preflight
@@ -62,7 +62,7 @@ func Real(root fs.FS) System {
 func Run(sys System) []Problem {
 	var out []Problem
 	for _, check := range []func(System) []Problem{
-		checkCapabilities, checkSysctls, checkWireGuard, checkSubnet, checkDNS,
+		checkCapabilities, checkSysctls, checkWireGuard, checkSubnet, checkDNS, checkCPU,
 	} {
 		out = append(out, check(sys)...)
 	}

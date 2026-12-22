@@ -155,6 +155,27 @@ services:
         restart: true               # restarted with the vpn container, whose network it uses
 ```
 
+After a host reboot Docker starts all these containers at once and ignores `depends_on`. piavpn
+closes the network within a fraction of a second, but nothing makes the others wait for that. In
+`compose.yaml` qBittorrent waits by itself, until piavpn's control API answers. Have your app
+wait the same way: start it through a shell that waits, and then runs the image's own entrypoint
+and command (`docker image inspect -f '{{.Config.Entrypoint}} {{.Config.Cmd}}' IMAGE` shows
+them). For an image that has `wget`:
+
+```yaml
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until wget -q -T 2 -O /dev/null http://127.0.0.1:8000/v1/vpn/status; do sleep 1; done
+        exec /app/indexer --its-own-options   # the image's own entrypoint and command
+```
+
+With basic auth on the control API (below), `wget` takes its "Unauthorized" for a failure: use
+`curl -s -o /dev/null -m 2`, as `compose.yaml` does, which accepts any answer. Do not set a CPU
+limit below 1 (`cpus`) on the vpn service: it slows piavpn's start, and `piavpn check` warns
+about it.
+
 **Basic auth on the control API (optional).** The API can stop and restart the tunnel (never
 open the network), and only containers sharing the vpn container's network reach it. If you
 add containers there besides qBittorrent, keep them out of it with three lines in `.env`, then

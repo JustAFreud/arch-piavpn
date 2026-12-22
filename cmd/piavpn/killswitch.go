@@ -29,9 +29,10 @@ var errNetworkOpen = errors.New("neither the routing nor the firewall is in plac
 // It is an interface so the daemon can be tested without root.
 type killSwitch interface {
 	// Close installs the routing, the fully closed firewall and, where the
-	// kernel can load it, the egress filter. Nothing is open to the LAN. An
-	// error wrapping errNetworkOpen means nothing holds traffic in.
-	Close(ctx context.Context) error
+	// kernel can load it, the egress filter. Nothing is open to the LAN. It
+	// logs when the routing is in, which is when traffic is first held in.
+	// An error wrapping errNetworkOpen means nothing holds traffic in.
+	Close(ctx context.Context, log *slog.Logger) error
 	// Apply applies a firewall spec (inbound ports, tunnel, ...), and the
 	// routing its inbound ports need.
 	Apply(ctx context.Context, spec firewall.Spec) error
@@ -116,7 +117,7 @@ func inboundOf(spec firewall.Spec) netcfg.Inbound {
 // cannot load the firewall still gets a closed namespace, not an open one.
 // Then the egress filter, for frames that bypass both layers, on kernels
 // that can load it.
-func (k *systemKillSwitch) Close(ctx context.Context) error {
+func (k *systemKillSwitch) Close(ctx context.Context, log *slog.Logger) error {
 	var errs []error
 	k.routing.Lock()
 	k.inbound = netcfg.Inbound{}
@@ -124,6 +125,8 @@ func (k *systemKillSwitch) Close(ctx context.Context) error {
 	k.routing.Unlock()
 	if routingErr != nil {
 		errs = append(errs, fmt.Errorf("routing: %w", routingErr))
+	} else {
+		log.Info("routing installed: nothing can reach the internet")
 	}
 	firewallErr := k.fw.Apply(ctx, firewall.Spec{})
 	if firewallErr != nil {
