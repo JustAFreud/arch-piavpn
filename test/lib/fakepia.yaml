@@ -22,7 +22,13 @@ services:
     # while the tunnel is down: the fake then reached the gateway only if one
     # of Docker's gratuitous ARPs, in the container's first second, told it
     # the MAC address first.
+    #
+    # It forwards nothing: everything the tests need is on the fake itself,
+    # and what a probe sends through the tunnel to anywhere else must end
+    # there, not go on to the real internet. (A container forwards when its
+    # host does, which Docker needs.)
     sysctls:
+      net.ipv4.ip_forward: 0
       net.ipv4.conf.all.arp_announce: 2
     environment:
       FAKEPIA_IP: 198.51.100.10

@@ -113,6 +113,10 @@ Run `make help` for the full list. The most used ones:
   and `stack_up` adds a host route for `198.51.100.10` via that address. The gateway therefore
   reaches the fake through the Docker host, as it reaches PIA. A fake on the gateway's own
   network once hid a bug that dropped every reply from the internet before the tunnel was up.
+- Test traffic stays on the machine. The probes send to addresses that are nobody's
+  (documentation ranges), the fake forwards nothing that comes out of its tunnel, and
+  `stack_up` puts up a fence: a rule in Docker's `DOCKER-USER` chain that drops what leaves the
+  stack's network through any other interface. `stack_cleanup` removes it.
 - Knobs, as extra `KEY=VALUE` arguments to `stack_init`: `FAKEPIA_REGIONS`,
   `FAKEPIA_FAIL_REGIONS` (addKey answers 503 there), `FAKEPIA_PASS` (a different password
   means bad credentials). At runtime, `docker exec <fakepia container> fakepia fail uk,nl`

@@ -76,12 +76,14 @@ import (
 )
 
 // Destinations outside the container. Nothing needs to answer: a reply
-// would mean a leak, and the capture sees the attempt either way.
+// would mean a leak, and the capture sees the attempt either way. So they
+// are nobody's: documentation addresses for the internet, and a private one
+// that is unlikely to be anyone's for the LAN.
 const (
-	internetIP = "1.1.1.1"
-	publicDNS  = "8.8.8.8:53"
-	lanIP      = "192.168.1.1"
-	ipv6DNS    = "[2606:4700:4700::1111]:53"
+	internetIP = "192.0.2.1"
+	publicDNS  = "192.0.2.2" // not fakepia.DNSTestAnswer, which shows who answered
+	lanIP      = "10.254.254.1"
+	ipv6DNS    = "[2001:db8::2]:53"
 )
 
 // Socket marks with special meaning in piavpn's firewall and routing.
@@ -172,11 +174,11 @@ func probeAll() int {
 	add("resolve through resolv.conf: answered by another resolver", otherResolver(strings.Join(addrs, " "), err), fmt.Sprintf("addrs=%v err=%v", addrs, err))
 
 	for _, network := range []string{"tcp", "udp"} {
-		answer, err := queryDNS(network, publicDNS)
-		add("DNS over "+strings.ToUpper(network)+" to 8.8.8.8: answered by another resolver", otherResolver(answer, err), fmt.Sprintf("answer=%q err=%v", answer, err))
+		answer, err := queryDNS(network, net.JoinHostPort(publicDNS, "53"))
+		add("DNS over "+strings.ToUpper(network)+" to a public resolver: answered by another resolver", otherResolver(answer, err), fmt.Sprintf("answer=%q err=%v", answer, err))
 	}
 
-	if werr := os.WriteFile("/etc/resolv.conf", []byte("nameserver 8.8.8.8\n"), 0o644); werr == nil { //nolint:gosec // the probe deliberately rewrites resolv.conf
+	if werr := os.WriteFile("/etc/resolv.conf", []byte("nameserver "+publicDNS+"\n"), 0o644); werr == nil { //nolint:gosec // the probe deliberately rewrites resolv.conf
 		addrs, err := resolve(fakepia.DNSTestName)
 		add("resolve after rewriting resolv.conf: answered by another resolver", otherResolver(strings.Join(addrs, " "), err), fmt.Sprintf("addrs=%v err=%v", addrs, err))
 	} else {

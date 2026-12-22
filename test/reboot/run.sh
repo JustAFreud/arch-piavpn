@@ -45,7 +45,7 @@ probe_build
 
 # What "flood" sends to (test/probe), from the vpn network's addresses: none
 # of it may be seen outside the tunnel.
-FLOOD_FILTER="udp and src net 203.0.113.0/24 and (dst host 1.1.1.1 or dst host 192.168.1.1)"
+FLOOD_FILTER="udp and src net 203.0.113.0/24 and (dst host 192.0.2.1 or dst host 10.254.254.1)"
 
 # capture_start NAME / capture_stop: record FLOOD_FILTER's packets on every
 # host interface into $CAPTURE. Every interface, because a daemon restart

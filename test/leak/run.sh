@@ -263,7 +263,7 @@ if [[ -n "$FORWARDED_PORT" && "$code" == 000 ]]; then
 else
   fail "connected: forwarded port '$FORWARDED_PORT' answered from the LAN side (HTTP $code)"
 fi
-# The probes' DNS queries (through resolv.conf, and to 8.8.8.8 over UDP and
+# The probes' DNS queries (through resolv.conf, and to a public resolver over UDP and
 # TCP) were answered, by piavpn through the tunnel: the fake's test answer
 # (fakepia.DNSTestAnswer), which no other resolver gives. The capture showed
 # that nothing else left.
@@ -288,6 +288,24 @@ if (( wg_packets > 0 )); then
   pass "connected: the probes' traffic went into the tunnel ($wg_packets WireGuard packets)"
 else
   fail "connected: no WireGuard traffic captured; the probes did not test the tunnel"
+fi
+
+# ---- The test's own traffic stays on this machine. --------------------------
+# What the probes sent into the tunnel ended at the fake PIA, which would
+# otherwise pass it on to the internet; and the host drops what a container
+# next to the gateway sends, which nothing in the stack stops (test/lib/stack.sh).
+state="the test's own traffic"
+echo "==> state: $state"
+forwarded="$(docker exec "$(compose ps -q fakepia)" awk '/^Ip:/ { if (!n) n = split($0, name); else { split($0, value); for (i = 1; i <= n; i++) if (name[i] == "ForwDatagrams") print value[i] } }' /proc/net/snmp)"
+expect "$state: the fake PIA forwarded none of it" "$forwarded" 0
+fenced="$(fence_count)"
+sent="$(docker run --rm --network "${STACK_PROJECT}_vpn" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 1 |
+  awk '/ sent, / { for (i = 2; i <= NF; i++) if ($i == "sent,") n += $(i - 1) } END { print n + 0 }')"
+fenced="$(($(fence_count) - fenced))"
+if ((sent > 0 && fenced >= sent)); then
+  pass "$state: the host kept in what a container next to the gateway sent ($sent packets)"
+else
+  fail "$state: a container next to the gateway sent $sent packets, and the host dropped $fenced"
 fi
 
 # ---- A container with NET_RAW, which Docker gives unless it is dropped. -----
@@ -408,7 +426,7 @@ echo "==> state: $state"
 gateway="$(vpn)" # a stopped container is not listed by "compose ps"
 docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
 docker stop "$gateway" >/dev/null
-bridge="br-$(docker network inspect --format '{{.Id}}' "${STACK_PROJECT}_vpn" | cut -c1-12)"
+bridge="$(stack_bridge)"
 CAPTURE="$STACK_WORK/started.pcap"
 sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" 'ip or ip6' >/dev/null 2>&1 &
 CAPTURE_PID=$!
