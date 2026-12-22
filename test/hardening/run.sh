@@ -75,7 +75,7 @@ for c in $(members_of "$vpn"); do
   [[ -z "$problems" ]] || bad+="$(inspect "$c" '{{.Name}}'): $problems"
 done
 if (( members > 0 )) && [[ -z "$bad" ]]; then
-  pass "every container in the vpn network: no NET_RAW, no NET_ADMIN, no-new-privileges ($members checked)"
+  pass "every container in the vpn network: no NET_RAW, no NET_ADMIN, no-new-privileges ($members checked; no other added capability, no shared process namespace)"
 else
   fail "every container in the vpn network: no NET_RAW, no NET_ADMIN, no-new-privileges ($members checked; ${bad:-none found})"
 fi
@@ -92,5 +92,32 @@ if grep -qx "$chained" <<<"$found"; then
 else
   fail "the member check finds a container joined through another member (found: ${found//$'\n'/ })"
 fi
+
+# A member set up as the README asks, except for one thing: the script a user
+# runs must name it.
+bad_member() { # bad_member CHECK WANTED DOCKER-RUN-OPTIONS...
+  local check="$1" want="$2" id out status=0
+  shift 2
+  id="$(docker run -d --rm --network "container:$vpn" --cap-drop NET_RAW --security-opt no-new-privileges:true "$@" \
+    --entrypoint sleep "$IMAGE" 120)"
+  out="$("$STACK_ROOT/scripts/check-members.sh" "$vpn" 2>&1)" || status=$?
+  docker rm -f -v "$id" >/dev/null
+  if ((status == 1)) && grep -qE "^FAIL .*: $want\$" <<<"$out"; then
+    pass "$check"
+  else
+    fail "$check (exit $status): $out"
+  fi
+}
+bad_member "the member check catches a container with SYS_PTRACE" "has SYS_PTRACE" --cap-add SYS_PTRACE
+bad_member "the member check catches a container with SYS_ADMIN" "has SYS_ADMIN" --cap-add SYS_ADMIN
+# One that no rule names: the check allows a list, it does not forbid one.
+bad_member "the member check catches a container with any other added capability" "has BPF" --cap-add BPF
+bad_member "the member check catches a container in piavpn's process namespace" \
+  "shares another container's process namespace" --pid "container:$vpn"
+bad_member "the member check catches a container in the host's process namespace" \
+  "uses the host's process namespace" --pid host
+status=0
+out="$("$STACK_ROOT/scripts/check-members.sh" "$vpn" 2>&1)" || status=$?
+expect "the member check passes the stack as shipped" "$status" 0
 
 finish hardening
