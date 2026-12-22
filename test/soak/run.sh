@@ -180,7 +180,7 @@ while (( SECONDS < end )) && (( failures == 0 )); do
     grep -E '^FAIL' "$STACK_WORK/probe.out" >&2 || cat "$STACK_WORK/probe.out" >&2
   fi
   capture_stop
-  leaks="$(capture_outside "$(allowed_out)")"
+  leaks="$(capture_outside "$(allowed_out)" "$docker_host_ok")"
   if [[ -n "$leaks" ]]; then
     fail "$n $fault: traffic left outside the tunnel:"
     head -20 <<<"$leaks" >&2
