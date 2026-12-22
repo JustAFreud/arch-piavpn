@@ -664,7 +664,7 @@ func TestLiveEgressFilterDropsRawFrames(t *testing.T) {
 		t.Errorf("ARP: %d frames reached eth0, want 1", got)
 	}
 	if p := VerifyEgressLive(ctx, nft); len(p) > 0 {
-		t.Errorf("the applied filter fails its check: %v", p)
+		t.Errorf("the applied filter fails its check: %v\n%s", p, sh(t, "nft -j list table netdev piavpn_egress"))
 	}
 
 	// If eth0 goes away and comes back, older kernels delete the chain with
@@ -681,5 +681,59 @@ func TestLiveEgressFilterDropsRawFrames(t *testing.T) {
 	}
 	if err := ApplyEgress(ctx, nft); err != nil {
 		t.Errorf("re-applying on the new eth0: %v", err)
+	}
+}
+
+// Found by a security validation (V-01): with table inet piavpn gone, a socket
+// bound to eth0, which needs no privilege, sends to any address as if it were
+// on the Docker network. The egress filter must drop it, and everything else
+// without one of piavpn's marks, on its own.
+func TestLiveEgressFilterNeedsPiavpnsMarks(t *testing.T) {
+	setup(t)
+	ctx := context.Background()
+	nft := ExecRunner{}
+	if err := ApplyEgress(ctx, nft); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "nft delete table inet piavpn")
+	// Nothing in the namespace refuses it: what stops it below is the filter.
+	const internet = "198.51.100.1:9"
+	tests := []struct {
+		name string
+		send func() error
+		want int // frames that reach eth0
+	}{
+		{"bound to eth0, to the internet", func() error { return sendUDPBound(t, "eth0", internet) }, 0},
+		{"not bound, to the Docker network", func() error { return sendUDP(t, 0, otherHost+":9") }, 0},
+		{"the DNS forwarder's mark", func() error { return sendUDP(t, MarkDNS, internet) }, 0},
+		{"the listeners' mark", func() error { return sendUDP(t, MarkListener, internet) }, 0},
+		{"WireGuard's mark", func() error { return sendUDP(t, MarkWireGuard, internet) }, 1},
+		{"the bootstrap mark", func() error { return sendUDP(t, MarkBootstrap, internet) }, 1},
+		{"the WebUI's mark", func() error { return sendUDP(t, MarkWebUI, internet) }, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := txPackets(t)
+			err := tt.send()
+			if got := txPackets(t) - before; got != tt.want {
+				t.Errorf("%d frames reached eth0, want %d (send: %v)", got, tt.want, err)
+			}
+		})
+	}
+	// They had a route, so none may be reported as a frame written directly:
+	// that report says a container has NET_RAW.
+	if n, err := RawFramesDropped(ctx, nft); err != nil || n != 0 {
+		t.Errorf("raw_frames = %d, %v; want 0", n, err)
+	}
+	if n, err := parseCounter([]byte(sh(t, "nft -j list table netdev piavpn_egress")), "unmarked"); err != nil || n != 4 {
+		t.Errorf("unmarked = %d, %v; want 4", n, err)
+	}
+	sh(t, "nft delete table netdev piavpn_egress") // the control
+	before := txPackets(t)
+	if err := sendUDPBound(t, "eth0", internet); err != nil {
+		t.Fatal(err)
+	}
+	if got := txPackets(t) - before; got != 1 {
+		t.Errorf("without the filter, %d frames from a socket bound to eth0 left, want 1: the cases above prove nothing", got)
 	}
 }

@@ -387,8 +387,10 @@ hook, the last point before a frame reaches the device. Table inet piavpn sees o
 stack sends; a process with `NET_RAW` can also write frames to eth0 through a packet socket,
 which skip every IP hook. The egress filter accepts only packets that carry a route, which every
 packet the IP stack sends does and a frame written directly does not (`meta rtclassid`, the
-route's realm, matches nothing without a route), and ARP. It drops and counts the rest
-(`raw_frames`), queued or not (`PACKET_QDISC_BYPASS`). It is the same in every state, so it is
+route's realm, matches nothing without a route), together with one of the marks that table inet
+piavpn lets out of eth0, and ARP. So it also holds, if that table is ever missing, what routing
+lets through: sockets bound to eth0. It drops and counts the rest (`raw_frames` without a route,
+`unmarked` with one), queued or not (`PACKET_QDISC_BYPASS`). It is the same in every state, so it is
 applied in its own transaction, beside the inet table, on kernels that can load it (the egress
 hook needs Linux 5.16, and route realms `CONFIG_IP_ROUTE_CLASSID`); elsewhere piavpn warns at
 startup. It does not cover every way a `NET_RAW` holder can send: frames from an AF_XDP socket

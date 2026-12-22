@@ -153,7 +153,9 @@ and last error.
 - piavpn could not install one of the kill switch's two layers, so it does nothing else and
   retries every 5 seconds. The layer that is in place keeps traffic in meanwhile. Usually the
   firewall is the one missing (the error starts `firewall:`): the routing alone then keeps
-  everything from the internet, though the Docker network and the Docker host stay reachable.
+  traffic from the internet, though the Docker network and the Docker host stay reachable, and
+  so does whatever they answer for: on a host with proxy ARP, a program that binds its socket to
+  eth0 gets out. Do not leave it running like this: fix it, or `docker compose down`.
   The container reports unhealthy, so `docker compose up` does not start qBittorrent.
 - **Confirm:** the error after `err=` in the log. `firewall:` errors from `nft` usually mean the
   host kernel lacks nftables support (the `nf_tables` module).

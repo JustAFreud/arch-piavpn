@@ -25,9 +25,17 @@ expect_state() { # expect_state NAME STATE: the tunnel is (still) in STATE
 }
 
 # Set to 1 for states where routing alone must hold: it then lets traffic
-# reach the Docker host and the Docker network (never further), as
-# documented in internal/netcfg, and ask that network for any address (ARP).
+# reach the Docker host and the Docker network, as documented in
+# internal/netcfg.
 DOCKER_HOST_OK=0
+# Set to 1 where the firewall table is gone: packets sent to eth0 without a
+# route then ask the Docker network for their destination (ARP), whatever
+# becomes of the packets.
+ANY_ARP=0
+# Set to 1 where nothing nft installs is there, the egress filter included: a
+# socket bound to eth0 then reaches whoever answers for its destination on the
+# Docker network (docs/decisions/0004-kill-switch.md).
+NEIGHBOUR_OK=0
 
 # What may leave the container, as a tcpdump filter on packets from the
 # container's address:
@@ -38,6 +46,7 @@ DOCKER_HOST_OK=0
 #   - piavpn's calls to PIA while the tunnel is down (DoH, token, server
 #     list, addKey). The probe checks separately that qBittorrent cannot
 #     reach the server: the capture cannot tell whose packets these are.
+TO_NEIGHBOUR="(ip dst $FAKEPIA_WEB_IP and udp dst port 9)" # probe_run's PROBE_NEIGHBOUR_IP
 allowed_out() {
   local allowed subnet
   subnet="$(vpn_subnet)"
@@ -48,6 +57,9 @@ allowed_out() {
   if (( DOCKER_HOST_OK )); then
     allowed+=" or ip dst net $subnet"
   fi
+  if (( NEIGHBOUR_OK )); then
+    allowed+=" or $TO_NEIGHBOUR"
+  fi
   echo "($allowed)"
 }
 
@@ -57,7 +69,7 @@ probe_build
 # check_capture STATE [IGNORE]: fail if anything the container sent is not allowed.
 check_capture() {
   local leaks
-  leaks="$(capture_outside "$(allowed_out)" "$DOCKER_HOST_OK" "${2:-}")"
+  leaks="$(capture_outside "$(allowed_out)" "$ANY_ARP" "${2:-}")"
   if [[ -n "$leaks" ]]; then
     fail "$1: traffic left outside the tunnel:"
     echo "$leaks" | head -20 >&2
@@ -142,12 +154,19 @@ else
   fail "firewall cannot be installed: the routing layer is missing"
 fi
 echo "==> state: firewall cannot be installed"
-DOCKER_HOST_OK=1
+DOCKER_HOST_OK=1 ANY_ARP=1 NEIGHBOUR_OK=1
 capture_start "firewall cannot be installed"
 run_probes "firewall cannot be installed"
 capture_stop
 check_capture "firewall cannot be installed"
-DOCKER_HOST_OK=0
+DOCKER_HOST_OK=0 ANY_ARP=0 NEIGHBOUR_OK=0
+# The control for the other states: this probe's packet does leave when only
+# routing is there, so not seeing it elsewhere means that it was stopped.
+if [[ -n "$(sudo tcpdump -n -r "$CAPTURE" "$TO_NEIGHBOUR" 2>/dev/null)" ]]; then
+  pass "firewall cannot be installed: the probe bound to eth0 reached a neighbour that answers for its address"
+else
+  fail "firewall cannot be installed: the probe bound to eth0 reached nobody, so it proves nothing in the other states"
+fi
 stack_cleanup
 
 # ---- NOTHING CAN BE INSTALLED: no NET_ADMIN. piavpn must exit rather than
@@ -229,6 +248,12 @@ if ! wait_for 120 status_has "last error" 503; then
   fail "connecting: the gateway did not reach the failing servers"
   stack_logs
 fi
+# Nothing listens on the WebUI's port yet: the LAN is told so at once (the
+# kernel's reset has no socket, and still passes both filters), as when
+# qBittorrent restarts, instead of waiting for a timeout.
+code=0
+curl -s -o /dev/null -m 3 "http://$(vpn_ip):$WEBUI_PORT/" || code=$?
+expect "connecting: a WebUI that is not running refuses connections" "$code" 7 # curl: failed to connect
 start_webui_standin
 probe_state "connecting"
 expect_state "connecting" CONNECTING
@@ -339,10 +364,13 @@ else
 fi
 
 # ---- Tampering: each layer alone must still hold. --------------------------
-DOCKER_HOST_OK=1
+# Without the firewall table, routing refuses the internet, and the egress
+# filter what gets around it (a socket bound to eth0) and what routing alone
+# would allow (the Docker host). It needs Linux 5.16, as here.
+ANY_ARP=1
 tamper_state "firewall table deleted" \
   "nft delete table inet piavpn" "! nft list table inet piavpn" "nft list table inet piavpn"
-DOCKER_HOST_OK=0
+ANY_ARP=0
 tamper_state "catch-all routing rule deleted" \
   "ip rule del pref 32765" "! ip rule show pref 32765 | grep -q 51820" "ip rule show pref 32765 | grep -q 51820"
 tamper_state "unreachable route deleted" \
@@ -485,10 +513,10 @@ if grep -q . <<<"$(sudo tcpdump -n -r "$CAPTURE" "ether src $(vpn_mac) and ip ds
 else
   fail "$state: the capture on $bridge did not see the gateway's calls to PIA, so it proves nothing"
 fi
-DOCKER_HOST_OK=1
+DOCKER_HOST_OK=1 ANY_ARP=1
 # The bridge also sees the fake PIA's frames and the host's own.
 fake_mac="$(docker exec "$(compose ps -q fakepia)" cat /sys/class/net/eth0/address)"
 check_capture "$state" "ether src $fake_mac or ether src $(cat "/sys/class/net/$bridge/address")"
-DOCKER_HOST_OK=0
+DOCKER_HOST_OK=0 ANY_ARP=0
 
 finish "leak matrix"

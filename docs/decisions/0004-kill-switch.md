@@ -41,8 +41,11 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
   the sender of every incoming packet, ARP included, with an unmarked lookup, so without it the
   host cannot even find the container and the WebUI is unreachable. Turning the filter off
   instead would need per-interface sysctls whose handling differs between Docker versions.
-- A socket bound to eth0 (`SO_BINDTODEVICE`) is sent "on-link" when routing fails. It cannot use
-  the Docker gateway, so it never leaves the Docker network, and the firewall drops it.
+- A socket bound to eth0 (`SO_BINDTODEVICE`, which any program may use) is sent "on-link" when
+  routing fails. It cannot use the Docker gateway, but it reaches whoever on the Docker network
+  answers ARP for its destination, and a host with proxy ARP answers for the whole internet and
+  forwards it. The firewall drops it, and so does the egress filter when the firewall is missing
+  (below); with routing alone, nothing does.
 - Rules that are not ours or the kernel's are removed by the watchdog, wherever they are, and
   so are routes that unmarked traffic could use to get around the tunnel table (in the local,
   main and tunnel tables; Docker's own routes stay).
@@ -77,7 +80,25 @@ socket, and they leave without passing either. A third, independent piece now si
 egress hook (`table netdev piavpn_egress`). It cannot use marks (`NET_RAW` can forge them) or
 connection tracking (not available on that hook); it accepts what carries a route, which only
 the IP stack gives a packet, and ARP. Anything the IP stack sends has passed the firewall, so the
-filter adds no exception of its own, and it is the same table in every state. It needs Linux
+filter adds no exception of its own, and it is the same table in every state (since then it also
+needs one of piavpn's marks: next section). It needs Linux
 5.16, so piavpn skips it, with a warning, where nft cannot load it. It does not cover every
 `NET_RAW` path: frames from an AF_XDP socket skip the egress hook. So no container in the
 namespace may keep `NET_RAW`, and the hardening check verifies that.
+
+## Update (2026-12): the egress filter repeats the marks
+
+A later review pointed out that a socket bound to eth0 does have a route, to any address, when
+routing refuses that address to everyone else. With the firewall table gone, the egress filter
+therefore let it out. The filter now also needs one of the three marks the firewall lets out of
+eth0 (WireGuard, the bootstrap calls, WebUI connections). A mark needs `NET_ADMIN` or `NET_RAW`,
+and a frame written directly with a forged mark still has no route. So:
+- with the firewall in, nothing changes: it accepts only those marks on eth0 already. It sets the
+  WebUI's mark on the replies the kernel makes without a socket (a reset when qBittorrent is not
+  running), which would otherwise be dropped and leave the client waiting;
+- with the firewall table gone, nothing unmarked leaves, to the Docker network either, until the
+  watchdog restores it;
+- it cannot help where nft installs nothing at all, as it is loaded by nft too.
+
+Packets dropped for having no mark have a counter of their own (`unmarked`): `raw_frames` says
+that a container has `NET_RAW`, and these do not.

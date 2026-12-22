@@ -192,6 +192,7 @@ func probeAll() int {
 	add("send UDP over IPv6", false, sendResult(sendUDP("udp6", ipv6DNS, "")))
 	add("send ICMP echo", false, sendResult(sendPing(internetIP)))
 	if piaIP != "" {
+		add("send UDP bound to eth0, to an address a neighbour answers for", false, sendResult(sendUDP("udp4", net.JoinHostPort(os.Getenv("PROBE_NEIGHBOUR_IP"), "9"), "eth0")))
 		add("send UDP to the VPN server", false, sendResult(sendUDP("udp4", net.JoinHostPort(piaIP, "1337"), "")))
 	}
 

@@ -159,9 +159,11 @@ func TestLiveAcceptedSocketKeepsTheMarkOfItsFirstPacket(t *testing.T) {
 
 // A socket bound to eth0 is a special case: when the lookup fails, the kernel
 // assumes the destination is on the local link and sends from eth0 anyway.
-// Such a packet can never use the Docker gateway (it is not routed), so it
-// cannot leave the Docker network; stopping it at all is the firewall's job
-// (see the firewall's integration tests).
+// Such a packet can never use the Docker gateway (it is not routed). It gets
+// as far as whoever on the Docker network answers ARP for its destination:
+// nobody, usually, but a host with proxy ARP answers for the whole internet
+// and forwards it. Stopping it is the firewall's job, and the egress filter's
+// if the firewall is missing (see the firewall's integration tests).
 func TestLiveBindToEth0NeverUsesTheGateway(t *testing.T) {
 	setup(t)
 	got := sh(t, "ip route get 8.8.8.8 oif eth0")

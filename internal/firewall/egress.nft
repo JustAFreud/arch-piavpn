@@ -10,6 +10,13 @@
 # stack sends carries its route, and a frame written directly has none.
 # "meta rtclassid" reads the route's realm (0 here: nothing sets realms) and
 # does not match at all when there is no route.
+#
+# A route is not enough: a socket bound to eth0 gets one to any address, even
+# when routing refuses the address to everyone else. So a packet also needs one
+# of the three marks that table inet piavpn lets out of eth0, which only piavpn
+# sets. While that table is there this repeats what it did; if it is ever
+# missing, nothing unmarked leaves until the watchdog has put it back. A mark
+# alone is not enough either: NET_RAW can forge one, on a frame without a route.
 
 table netdev piavpn_egress
 delete table netdev piavpn_egress
@@ -17,13 +24,17 @@ delete table netdev piavpn_egress
 table netdev piavpn_egress {
 	# Frames that were written to eth0 directly, bypassing the IP stack.
 	counter raw_frames {}
+	# Packets from the IP stack that no rule of table inet piavpn let out.
+	counter unmarked {}
 
 	chain eth0 {
 		type filter hook egress device "eth0" priority filter; policy drop;
-		# Packets the IP stack routed: they went through table inet piavpn.
-		meta rtclassid 0 accept
+		# Packets the IP stack routed, with the mark of WireGuard, of piavpn's
+		# calls to PIA while the tunnel is down, or of a WebUI connection.
+		meta mark { 0x0000ca6c, 0x00005150, 0x00000001 } meta rtclassid 0 accept
 		# Address resolution on the Docker network, which has no route.
 		ether type arp accept
+		meta rtclassid 0 counter name "unmarked" drop
 		counter name "raw_frames" drop
 	}
 }

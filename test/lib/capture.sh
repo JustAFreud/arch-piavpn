@@ -85,9 +85,14 @@ capture_outside() {
 
 capture_count() { sudo tcpdump -n -r "$CAPTURE" 2>/dev/null | wc -l; }
 
+# PROBE_NEIGHBOUR_IP: an address off the Docker network that something on it
+# answers ARP for, as a host with proxy ARP does for every address (Linux
+# answers for all of its addresses on any interface, so the fake PIA does).
+# A packet sent to eth0 without a route gets there, where any other would
+# wait for an answer and never be sent, or seen.
 probe_run() {
   docker run --rm --network "container:$(vpn)" \
     --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -e "PROBE_DOCKER_HOST_OK=${1:-0}" -e "PROBE_PIA_IP=$FAKEPIA_IP" \
+    -e "PROBE_DOCKER_HOST_OK=${1:-0}" -e "PROBE_PIA_IP=$FAKEPIA_IP" -e "PROBE_NEIGHBOUR_IP=$FAKEPIA_WEB_IP" \
     -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" >"$STACK_WORK/probe.out" 2>&1
 }

@@ -10,8 +10,10 @@ import (
 
 // The egress filter (egress.nft) drops frames written to eth0 without the
 // IP stack, which table inet piavpn cannot see: a container in the
-// namespace with NET_RAW can send them through a packet socket. It holds no
-// state, so it is the same table in every state of the gateway.
+// namespace with NET_RAW can send them through a packet socket. It also drops
+// what the IP stack sends without one of the marks that table lets out, which
+// matters if the table is ever missing. It holds no state, so it is the same
+// table in every state of the gateway.
 //
 //go:embed egress.nft
 var egressScript string
@@ -22,12 +24,16 @@ const (
 	rawFramesCounter = "raw_frames"
 )
 
-// egressShapes are the accepts the egress chain may have: packets with a
-// route (the realm of every route here is 0, which nft lists by its name in
-// iproute2's rt_realms, "cosmos"), and ARP.
+// egressMarks is how nft lists the marks that may leave: MarkWebUI,
+// MarkBootstrap and MarkWireGuard.
+const egressMarks = `meta mark == {"set":[1,20816,51820]}`
+
+// egressShapes are the accepts the egress chain may have: packets with one of
+// the marks and a route (the realm of every route here is 0, which nft lists
+// by its name in iproute2's rt_realms, "cosmos"), and ARP.
 var egressShapes = [][]string{
-	{`meta rtclassid == 0`},
-	{`meta rtclassid == "cosmos"`},
+	{egressMarks, `meta rtclassid == 0`},
+	{egressMarks, `meta rtclassid == "cosmos"`},
 	{`ether type == "arp"`},
 }
 
@@ -70,7 +76,7 @@ func listEgress(ctx context.Context, nft Runner) ([]byte, error) {
 
 // VerifyEgress checks a live egress table ("nft -j list table netdev
 // piavpn_egress"): its chain is a filter chain on eth0's egress hook with
-// policy drop, and accepts only packets with a route, and ARP. A chain whose
+// policy drop, and accepts only marked packets with a route, and ARP. A chain whose
 // device went away (the interface was removed) lists no device, and fails.
 func VerifyEgress(liveJSON []byte) []string {
 	rs, err := parseRuleset(liveJSON)
