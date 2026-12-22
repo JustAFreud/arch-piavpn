@@ -20,6 +20,10 @@ var (
 	coreStopTimeout = 10 * time.Second
 )
 
+// firewallTries is how often the parent tries to install the firewall, with
+// retryDelay in between, before it gives up and exits.
+const firewallTries = 3
+
 // coreProcess is a running "piavpn core".
 type coreProcess interface {
 	Wait() error
@@ -52,9 +56,11 @@ func (p execProcess) Signal(sig os.Signal) error { return p.cmd.Process.Signal(s
 // runs the core and restarts it whenever it exits, handing each core the
 // same sockets (ports.go). It never exits on errors: without it the container would
 // stop and leave qBittorrent with no network. The one exception is a network
-// it cannot close at all (no NET_ADMIN, say): then exiting is the safe
-// choice, because Docker removes the namespace's interface when the
-// container stops, so nothing can use the open network. On shutdown it stops
+// it cannot close: at once if neither layer goes in (no NET_ADMIN, say), and
+// after firewallTries if the firewall does not (no nf_tables on the host).
+// Then exiting is the safe choice, because Docker removes the namespace's
+// interface when the container stops, so nothing can use the network that
+// is open, or held by the routing alone. On shutdown it stops
 // the core and leaves the firewall and routing in place, so the namespace
 // stays closed.
 func runParent(ctx context.Context, logOut io.Writer) int {
@@ -71,13 +77,18 @@ func runParent(ctx context.Context, logOut io.Writer) int {
 	// Then close the network, before the configuration is read: Docker may
 	// start qBittorrent at the same moment.
 	ks := newKillSwitch()
-	for {
+	for try := 1; ; try++ {
 		err := ks.Close(ctx, log)
 		if err == nil {
 			break
 		}
 		if errors.Is(err, errNetworkOpen) {
 			log.Error("cannot close the network: exiting, so that nothing can use it open", "err", err)
+			return 1
+		}
+		if errors.Is(err, errNoFirewall) && try >= firewallTries {
+			log.Error("cannot install the firewall: exiting, so that nothing uses a network that only the routing closes",
+				"err", err, "tries", try)
 			return 1
 		}
 		log.Error("closing the network failed; retrying, while the layer that is in place keeps traffic in",

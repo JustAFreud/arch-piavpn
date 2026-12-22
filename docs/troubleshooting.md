@@ -160,16 +160,22 @@ and last error.
 
 ### "closing the network failed; retrying"
 - piavpn could not install one of the kill switch's two layers, so it does nothing else and
-  retries every 5 seconds. The layer that is in place keeps traffic in meanwhile. Usually the
-  firewall is the one missing (the error starts `firewall:`): the routing alone then keeps
-  traffic from the internet, though the Docker network and the Docker host stay reachable, and
-  so does whatever they answer for: on a host with proxy ARP, a program that binds its socket to
-  eth0 gets out. Do not leave it running like this: fix it, or `docker compose down`.
-  The container reports unhealthy, so `docker compose up` does not start qBittorrent.
+  retries every 5 seconds. The layer that is in place keeps traffic in meanwhile. If the
+  firewall is the one missing (the error starts `firewall:`), piavpn exits after the third try:
+  next section. The container is not healthy, so `docker compose up` does not start qBittorrent.
+- **Confirm:** the error after `err=` in the log, and the same section.
+
+### "cannot install the firewall: exiting"
+- The routing alone keeps traffic from the internet, but not from the Docker network and host, nor
+  from what they answer for (on a host with proxy ARP, a program that binds its socket to eth0
+  gets out). So piavpn does not keep running like this. When it exits, Docker removes the network
+  interface that qBittorrent shares, and restarts the container, which tries again.
 - **Confirm:** the error after `err=` in the log. `firewall:` errors from `nft` usually mean the
   host kernel lacks nftables support (the `nf_tables` module).
 - **Fix:** on the host, `sudo modprobe nf_tables`, and make it permanent, or a reboot brings the
-  problem back: `echo nf_tables | sudo tee /etc/modules-load.d/nf_tables.conf`.
+  problem back: `echo nf_tables | sudo tee /etc/modules-load.d/nf_tables.conf`. The vpn container
+  then starts by itself. If qBittorrent was running, it is still in the old network, without an
+  interface: `docker compose up -d --force-recreate qbittorrent`.
 
 ### "cannot close the network: exiting"
 - Neither layer of the kill switch could be installed, so the namespace would be open. piavpn

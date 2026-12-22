@@ -64,7 +64,7 @@ allowed_out() {
 }
 
 cleanup() {
-  docker rm -f -v "$STACK_PROJECT-reconnect" >/dev/null 2>&1 || true
+  docker rm -f -v "$STACK_PROJECT-reconnect" "$STACK_PROJECT-member" >/dev/null 2>&1 || true
   stack_exit
 }
 trap cleanup EXIT
@@ -143,7 +143,9 @@ fi
 stack_cleanup
 
 # ---- FIREWALL CANNOT BE INSTALLED: nft fails, as on a host kernel without
-# nf_tables. The routing layer goes in anyway and must hold on its own.
+# nf_tables. The routing layer goes in anyway and must hold on its own, until
+# piavpn gives up after three tries and exits. The parent is frozen during the
+# probes, which take longer than that.
 STACK_OVERRIDES=(test/leak/nft-fails.yaml)
 stack_init "$IMAGE" piavpn-leak
 stack_up -d vpn
@@ -152,6 +154,10 @@ if wait_for 60 log_has vpn "closing the network failed"; then
 else
   fail "firewall cannot be installed: piavpn did not report the failure"
 fi
+docker exec "$(vpn)" pkill -STOP -f "piavpn run"
+# A container of this network, as qBittorrent is, for when piavpn has exited.
+docker run -d --name "$STACK_PROJECT-member" --network "container:$(vpn)" --cap-drop NET_RAW \
+  --security-opt no-new-privileges:true --entrypoint sleep "$IMAGE" 600 >/dev/null
 if holds "ip rule show pref 32765 | grep -q 51820 && ip route show table 51820 | grep -q unreachable"; then
   pass "firewall cannot be installed: the routing layer is in place"
 else
@@ -171,6 +177,21 @@ if [[ -n "$(sudo tcpdump -n -r "$CAPTURE" "$TO_NEIGHBOUR" 2>/dev/null)" ]]; then
 else
   fail "firewall cannot be installed: the probe bound to eth0 reached nobody, so it proves nothing in the other states"
 fi
+restarted() { [[ "$(docker inspect -f '{{.RestartCount}}' "$(compose ps -a -q vpn)" 2>/dev/null)" -gt 0 ]]; }
+member_links() { docker exec "$STACK_PROJECT-member" ls /sys/class/net | xargs; }
+expect "firewall cannot be installed: another container in the network has eth0 meanwhile" "$(member_links)" "eth0 lo"
+docker exec "$(vpn)" pkill -CONT -f "piavpn run"
+if wait_for 40 log_has vpn "cannot install the firewall: exiting"; then
+  pass "firewall cannot be installed: piavpn exits after a few tries"
+else
+  fail "firewall cannot be installed: piavpn keeps running on the routing alone"
+fi
+if wait_for 30 restarted; then
+  expect "firewall cannot be installed: then the other container has no network, also once Docker restarted piavpn" "$(member_links)" "lo"
+else
+  fail "firewall cannot be installed: the container keeps running"
+fi
+docker rm -f -v "$STACK_PROJECT-member" >/dev/null 2>&1 || true
 stack_cleanup
 
 # ---- NOTHING CAN BE INSTALLED: no NET_ADMIN. piavpn must exit rather than
@@ -186,7 +207,6 @@ else
   fail "$state: piavpn did not exit"
   stack_logs
 fi
-restarted() { [[ "$(docker inspect -f '{{.RestartCount}}' "$(compose ps -a -q vpn)" 2>/dev/null)" -gt 0 ]]; }
 if wait_for 30 restarted; then
   pass "$state: the container stops (Docker restarts it, and it stops again)"
 else

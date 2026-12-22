@@ -17,7 +17,8 @@ Everything below happens inside that one namespace.
 
 ## Processes
 
-`piavpn run` is the container's main process: a small **parent** that never exits on errors.
+`piavpn run` is the container's main process: a small **parent** that never exits on errors,
+except when it cannot close the network ("Startup order").
 It takes piavpn's own ports and closes the network, then starts `piavpn core` and restarts it
 whenever it exits, after 1 s and then up to once a minute (a core that ran for 5 minutes starts
 the backoff over). If the container itself exited, qBittorrent would be left with no network
@@ -50,8 +51,10 @@ On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and rem
    in `compose.yaml` it waits until the control API answers (step 6). piavpn logs "routing
    installed" and "network closed", so the log shows when each was in. If one layer fails, piavpn logs the
    error and retries every 5 seconds; nothing else happens until both are in. If neither can be
-   installed (no `NET_ADMIN`), the parent exits: Docker then removes the namespace's interface,
-   which is safer than running with it open.
+   installed (no `NET_ADMIN`), or the firewall still cannot at the third try (no `nf_tables` on
+   the host), the parent exits: Docker then removes the namespace's interface, which is safer
+   than running with it open, or closed by the routing alone. Docker restarts the container, which
+   tries again in a new namespace; other containers stay in the old one, without a network.
 3. **Start the watchdog** (every 30 s, below).
 4. **Check the setup:** the configuration and the container (capabilities, sysctls, WireGuard,
    Docker subnet). A broken setup is logged and checked again every hour. The network stays

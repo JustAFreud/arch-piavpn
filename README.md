@@ -315,8 +315,9 @@ container restarts. A restart, by contrast, returns to the same server and forwa
 
 piavpn looks after itself: a lost tunnel is reconnected, a server whose port forwarding or DNS
 keeps failing is left for another one, and a changed firewall or routing table is put back.
-Docker's health status (`docker compose ps`) shows when something is wrong; the container never
-exits because of it, so qBittorrent never loses the kill switch.
+Docker's health status (`docker compose ps`) shows when something is wrong; the container does not
+exit because of it, so qBittorrent keeps the kill switch. It exits only if it cannot install the
+kill switch in the first place: Docker then takes the network away from qBittorrent too.
 
 ## Upgrading and rolling back
 

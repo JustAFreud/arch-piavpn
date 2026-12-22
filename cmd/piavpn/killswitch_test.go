@@ -101,6 +101,9 @@ func TestCloseInstallsRoutingWhenTheFirewallFails(t *testing.T) {
 	if errors.Is(err, errNetworkOpen) {
 		t.Errorf("Close reports an open network although the routing is in place: %v", err)
 	}
+	if !errors.Is(err, errNoFirewall) {
+		t.Errorf("Close does not say that only the routing holds: %v", err)
+	}
 	if p := netcfg.Check(nl, netcfg.Inbound{}); len(p) > 0 {
 		t.Errorf("routing not installed: %v (calls %v)", p, calls)
 	}
@@ -130,8 +133,8 @@ func TestCloseWithAnEarlierTableIsNotOpen(t *testing.T) {
 	var calls []string
 	ks := newSystemKillSwitch(scriptedNFT{calls: &calls, live: live}, &recordingNetlink{calls: &calls, fail: true})
 	err = ks.Close(context.Background(), slog.New(slog.DiscardHandler))
-	if err == nil || errors.Is(err, errNetworkOpen) {
-		t.Errorf("Close = %v; want an error that is not errNetworkOpen", err)
+	if err == nil || errors.Is(err, errNetworkOpen) || errors.Is(err, errNoFirewall) {
+		t.Errorf("Close = %v; want an error, but the firewall is there", err)
 	}
 }
 
