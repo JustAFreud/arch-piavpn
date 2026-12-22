@@ -33,7 +33,7 @@ services:
       PORT_FORWARDING: ${PORT_FORWARDING:-true}
       WEBUI_PORT: ${WEBUI_PORT:-8080}
       INBOUND_PORTS: ${INBOUND_PORTS:-}
-      WEBUI_ALLOWED_CIDRS: ${WEBUI_ALLOWED_CIDRS:-}
+      WEBUI_ALLOWED_CIDRS: ${WEBUI_ALLOWED_CIDRS:-}  # empty: private and home VPN networks
       WG_MTU: ${WG_MTU:-1420}
       DNS_MODE: ${DNS_MODE:-doh}
       DNS_PROVIDER: ${DNS_PROVIDER:-quad9}

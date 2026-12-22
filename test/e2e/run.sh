@@ -154,6 +154,21 @@ fi
 stack_cleanup
 STACK_OVERRIDES=()
 
+echo "==> the networks the WebUI answers"
+# By default, private and home VPN ranges only. The Docker host's own address
+# on this test's network is not in them (it stands for the internet here); a
+# private address, given to the host's loopback for this, is.
+start WEBUI_ALLOWED_CIDRS=
+standin "$WEBUI_PORT"
+webui_from() { # webui_from ADDRESS: the WebUI's answer to a client there (000: none)
+  curl -s -o /dev/null -m 3 -w '%{http_code}' --interface "$1" "http://203.0.113.2:$WEBUI_PORT/" || true
+}
+sudo ip addr add 10.254.254.2/32 dev lo
+expect "a client with a private address is answered" "$(webui_from 10.254.254.2)" 200
+expect "one with an internet address is not" "$(webui_from 203.0.113.1)" 000
+sudo ip addr del 10.254.254.2/32 dev lo
+stack_cleanup
+
 echo "==> DNS"
 start
 expect "a name resolves through resolv.conf, as qBittorrent resolves names" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"

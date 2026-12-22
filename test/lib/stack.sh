@@ -46,6 +46,10 @@ stack_init() {
     echo "PIA_REGIONS=uk,nl"
     echo "WEBUI_PORT=$WEBUI_PORT"
     echo "WEBUI_BIND=127.0.0.1"
+    # The tests reach the WebUI from the Docker host, whose address on the
+    # stack's network is not a private one here (VPN_SUBNET, below), as it is
+    # on a user's.
+    echo "WEBUI_ALLOWED_CIDRS=203.0.113.0/24"
     # Documentation ranges, which piavpn's checks accept as public, like
     # PIA's addresses (see test/lib/fakepia.yaml).
     echo "VPN_SUBNET=203.0.113.0/24"

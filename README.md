@@ -68,7 +68,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `PORT_FORWARDING` | `true` | Obtain and keep a forwarded port. Only regions with port forwarding are used; with `false`, the others (such as most US regions) are too. |
 | `WEBUI_PORT` | `8080` | qBittorrent's WebUI port, reachable from the LAN. Must match qBittorrent's own setting. |
 | `INBOUND_PORTS` | *(none)* | Extra TCP ports reachable from the LAN, comma-separated. |
-| `WEBUI_ALLOWED_CIDRS` | *(any)* | IPv4 networks allowed to reach the WebUI, e.g. `192.168.1.0/24`. |
+| `WEBUI_ALLOWED_CIDRS` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` | IPv4 networks allowed to reach the WebUI and `INBOUND_PORTS`: by default the private ranges, and the one home VPNs such as Tailscale use. Narrow it to your LAN, e.g. `192.168.1.0/24`. To reach the WebUI from an internet address, add that address; `0.0.0.0/0` allows any. |
 | `WG_MTU` | `1420` | WireGuard MTU, 1280-1500. Lower it if large transfers stall. |
 | `DNS_MODE` | `doh` | `doh` (DNS-over-HTTPS), `plain` (plain DNS through the tunnel) or `pia` (PIA's resolver). |
 | `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
@@ -257,7 +257,7 @@ to `wg0`. Log in to the WebUI with your usual password.
 | `STRICT_PORT_FORWARD=yes` | `PORT_FORWARDING=true`, the default |
 | `STRICT_PORT_FORWARD=no` | `PORT_FORWARDING=false` and `GLUETUN_INCOMING_PORT=no` |
 | `USERSPACE_WIREGUARD` | Not supported: the WireGuard kernel module is required. |
-| `LAN_NETWORK` | Not needed: the WebUI answers any address. To allow only those networks, as before, set `WEBUI_ALLOWED_CIDRS` to the same value. |
+| `LAN_NETWORK` | Usually not needed: the WebUI answers private addresses. To allow only those networks, as before, set `WEBUI_ALLOWED_CIDRS` to the same value. |
 | `NAME_SERVERS` | `DNS_MODE`, `DNS_PROVIDER`, `DNS_UPSTREAMS` |
 | `VPN_INPUT_PORTS` | `INBOUND_PORTS`, with the ports published on the vpn service |
 | `VPN_OUTPUT_PORTS` | No equivalent. |

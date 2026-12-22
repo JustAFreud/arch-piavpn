@@ -38,7 +38,7 @@ type PIA struct {
 type Network struct {
 	WebUIPort         uint16
 	InboundPorts      []uint16       // extra TCP ports reachable from the LAN
-	WebUIAllowedCIDRs []netip.Prefix // empty means any source
+	WebUIAllowedCIDRs []netip.Prefix // where the LAN may be: none contains another
 	WGMTU             int
 }
 
@@ -162,7 +162,7 @@ func (l *loader) loadPIA(p *PIA) {
 func (l *loader) loadNetwork(n *Network) {
 	n.WebUIPort = parse(l, "WEBUI_PORT", "8080", parsePort)
 	n.InboundPorts = parse(l, "INBOUND_PORTS", "", parsePortList)
-	n.WebUIAllowedCIDRs = parse(l, "WEBUI_ALLOWED_CIDRS", "", parseCIDRList)
+	n.WebUIAllowedCIDRs = parse(l, "WEBUI_ALLOWED_CIDRS", homeNetworks, parseCIDRList)
 	n.WGMTU = parse(l, "WG_MTU", "1420", parseMTU)
 	for _, p := range n.InboundPorts {
 		if p == n.WebUIPort {

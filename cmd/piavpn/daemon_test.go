@@ -71,7 +71,7 @@ func (f *fakeKillSwitch) Apply(_ context.Context, spec firewall.Spec) error {
 
 func (f *fakeKillSwitch) Watch(context.Context, *slog.Logger) { f.record("watch") }
 
-func (f *fakeKillSwitch) Problems(context.Context) []string { return f.problems }
+func (f *fakeKillSwitch) Problems(context.Context, firewall.Spec) []string { return f.problems }
 
 // log returns the recorded events, leaving out "watch": the watchdog runs in
 // its own goroutine, so its position in the list is not deterministic.
