@@ -103,6 +103,9 @@ image, qBittorrent's pinned image, and the GitHub Actions.
   required check on `main`, or GitHub's auto-merge would not wait for it. A base image you
   pick by hand waits the same way; to ship a fix sooner, pick an Arch image at least 3 days
   old that has it.
+- **Security updates wait for you.** Renovate opens them at once (label `security`), without
+  the 3 days, so it does not merge them. Check that the new release is the one the advisory
+  names, then merge. If nothing is urgent, let the release reach 3 days first.
 - **Waiting for you:** other updates, and always the GitHub Actions and the images that build
   the release (BuildKit, its SBOM scanner): they run with the signing token or shape what is
   signed. Read the pull request (what changed upstream, and that the source is the project's
