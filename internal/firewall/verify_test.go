@@ -139,6 +139,16 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 		{"redirected traffic accepted to any address", func(d map[string]any) {
 			addRule(d, "output", 99, `[{"match":{"op":"in","left":{"ct":{"key":"status"}},"right":"dnat"}},{"accept":null}]`)
 		}, "not one of the allowed ones"},
+		// Right but for one condition: each accept needs all of its own.
+		{"webui replies in either direction", func(d map[string]any) {
+			addRule(d, "output", 99, `[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"eth0"}},{"match":{"op":"==","left":{"ct":{"key":"mark"}},"right":1}},{"accept":null}]`)
+		}, "not one of the allowed ones"},
+		{"dns to any address", func(d map[string]any) {
+			addRule(d, "output", 99, `[{"match":{"op":"==","left":{"payload":{"protocol":"th","field":"dport"}},"right":53}},{"accept":null}]`)
+		}, "not one of the allowed ones"},
+		{"dns to the forwarder, not redirected", func(d map[string]any) {
+			addRule(d, "output", 99, `[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"127.0.0.1"}},{"match":{"op":"==","left":{"payload":{"protocol":"th","field":"dport"}},"right":53}},{"accept":null}]`)
+		}, "not one of the allowed ones"},
 		{"forward accept", func(d map[string]any) { addRule(d, "forward", 0, `[{"accept":null}]`) }, "chain forward: accept rule"},
 		{"input accepts all of eth0", func(d map[string]any) {
 			addRule(d, "input", 99, `[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"eth0"}},{"accept":null}]`)
