@@ -34,16 +34,21 @@ service. The VPN container never exits because of tunnel problems; it reconnects
   qbittorrent`).
 - After a host reboot, Docker starts the VPN container and every container in its network
   together. Each joins the new namespace, but none waits for the VPN container to be healthy:
-  Docker does not apply `depends_on` then. Nothing orders piavpn's kill switch before another
-  container's first packet, so the protection is a race, which piavpn wins by closing the
-  network as its first action. The routing layer goes in first and needs no `nft`, so traffic
-  is refused even before the firewall is in.
+  Docker does not apply `depends_on` then. So qBittorrent waits by itself: its `command` in
+  `compose.yaml` starts the image only once piavpn's control API answers, which it does after the
+  network is closed. The README asks the same of containers a user adds.
+
+  For a container that does not wait, nothing orders piavpn's kill switch before its first
+  packet, so the protection is a race, which piavpn wins by closing the network as its first
+  action. The routing layer goes in first and needs no `nft`, so traffic is refused even before
+  the firewall is in.
 
   The nightly reboot test (`test/reboot/run.sh`) checks this. It restarts the Docker daemon 5
-  times, with containers that send, and try to take piavpn's ports, from their first instant.
-  On GitHub's runners piavpn closed the network 168–228 ms after its container started, and a
-  container's first send came 56–89 ms after the close; it was refused, and nothing was seen
-  outside the tunnel. With the close delayed by 100 ms the test fails: the first send was
-  accepted, and traffic seen outside the tunnel, in 8 of 10 rounds over two runs. A slower host
-  narrows the margin.
+  times, with containers that do not wait: they send, and try to take piavpn's ports, from their
+  first instant. On GitHub's runners the routing was in 124–139 ms after piavpn's container
+  started and the firewall about 40 ms later, and a container's first send came 87–96 ms after
+  the routing; it was refused, and nothing was seen outside the tunnel. With the close delayed by 100 ms the test fails: the first send was
+  accepted, and traffic seen outside the tunnel, in 8 of 10 rounds over two runs. A busy host slows
+  both sides alike, but a CPU limit on the vpn service slows only piavpn: with 0.05 of a CPU it
+  lost the race in 2 of 8 restarts. So the setup checks warn about a limit below one CPU.
 - DNS can only be configured on the vpn service (Docker rejects `dns:` with `network_mode`).

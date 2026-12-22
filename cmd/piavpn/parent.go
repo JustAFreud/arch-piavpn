@@ -72,7 +72,7 @@ func runParent(ctx context.Context, logOut io.Writer) int {
 	// start qBittorrent at the same moment.
 	ks := newKillSwitch()
 	for {
-		err := ks.Close(ctx)
+		err := ks.Close(ctx, log)
 		if err == nil {
 			break
 		}

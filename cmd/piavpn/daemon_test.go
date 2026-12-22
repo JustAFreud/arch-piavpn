@@ -50,7 +50,7 @@ func (f *fakeKillSwitch) record(e string) {
 	f.events = append(f.events, e)
 }
 
-func (f *fakeKillSwitch) Close(context.Context) error {
+func (f *fakeKillSwitch) Close(context.Context, *slog.Logger) error {
 	f.record("close")
 	f.mu.Lock()
 	defer f.mu.Unlock()

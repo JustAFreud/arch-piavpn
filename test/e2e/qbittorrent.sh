@@ -105,6 +105,28 @@ else
   fail "piavpn reconnect did not give a new port (from $old)"
 fi
 
+echo "==> qBittorrent waits for piavpn before it starts"
+# As at a host reboot, where Docker starts it whether or not piavpn is ready:
+# here piavpn's core is frozen, so its control API does not answer, and
+# Docker restarts the container.
+image_cmd="$(docker image inspect -f '{{join .Config.Cmd " "}}' "$(docker inspect -f '{{.Config.Image}}' "$(qbt)")")"
+expect "the wait ends with the image's own command" \
+  "$(docker inspect -f '{{index .Config.Cmd 2}}' "$(qbt)" | grep . | tail -1)" "exec $image_cmd"
+docker exec "$(vpn)" pkill -STOP -f "piavpn core"
+since="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+docker restart "$(qbt)" >/dev/null
+restarted_at="$(docker inspect -f '{{.State.StartedAt}}' "$(qbt)")"
+sleep 10
+if [[ "$restarted_at" > "$since" ]]; then pass "Docker restarted it"; else fail "Docker did not restart it, so nothing was tested"; fi
+expect "it only waits" "$(docker logs --since "$restarted_at" "$(qbt)" 2>&1)" "waiting for piavpn (the vpn service) to close the network"
+docker exec "$(vpn)" pkill -CONT -f "piavpn core"
+if wait_status CONNECTED 120 && wait_port "" 90 >/dev/null; then
+  check_port "once piavpn answers"
+else
+  fail "the tunnel did not come back after the core was frozen"
+  stack_logs
+fi
+
 echo "==> the WebUI password from .env"
 # QBITTORRENT_WEBUI_PASSWORD is qBittorrent's password, and the image never
 # logs it. Without it, the image would make up a new one at every start.

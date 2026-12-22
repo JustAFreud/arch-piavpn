@@ -40,7 +40,7 @@ func runCore(ctx context.Context, logOut io.Writer, recheck time.Duration) int {
 	defer sockets.Close()
 
 	ks := newKillSwitch()
-	if !retry(ctx, log, "closing the network", func() error { return ks.Close(ctx) }) {
+	if !retry(ctx, log, "closing the network", func() error { return ks.Close(ctx, log) }) {
 		return stopping(log)
 	}
 	log.Info("network closed: firewall and routing installed")

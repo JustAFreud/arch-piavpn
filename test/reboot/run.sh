@@ -11,8 +11,10 @@
 #     must take none, and receive nothing.
 # After each restart every container must be in the gateway's new network
 # namespace, and the gateway must become healthy again. Each round prints the
-# margin: when piavpn closed the network and when the first send came, in ms
-# after the gateway's container started.
+# margin: when piavpn's routing was in (from then on nothing reaches the
+# internet), when the network was fully closed, and when the first send came,
+# in ms after the gateway's container started. qBittorrent, which waits for
+# piavpn (compose.yaml), must start only after the network was closed.
 #
 # This restarts the Docker daemon, which stops every container on the
 # machine, so it runs only where CI=true or PIAVPN_RESTART_DOCKER=yes.
@@ -74,6 +76,12 @@ captured() {
   grep -c . <<<"$out" || true
 }
 
+# logged_at SINCE TEXT: the time of the gateway's first line with TEXT. awk
+# reads to the end: one that stopped early would leave docker logs a broken
+# pipe (pipefail).
+logged_at() {
+  docker logs --since "$1" "$gateway" 2>&1 | awk -v text="$2" 'index($0, text) && !t { t = $1; sub(/^time=/, "", t) } END { print t }'
+}
 # ms FROM TO: milliseconds from one RFC 3339 time to another.
 ms() { echo $((($(date -d "$2" +%s%N) - $(date -d "$1" +%s%N)) / 1000000)); }
 started() { docker inspect -f '{{.State.StartedAt}}' "$1"; }
@@ -98,7 +106,7 @@ if ! stack_up -d --wait --wait-timeout 300 vpn qbittorrent flood squat; then
 fi
 gateway="$(vpn)"
 members=("$(compose ps -q qbittorrent)" "$(compose ps -q flood)" "$(compose ps -q squat)")
-flood="${members[1]}" squat="${members[2]}"
+qbittorrent="${members[0]}" flood="${members[1]}" squat="${members[2]}"
 pass "the gateway, qBittorrent and two members run"
 
 echo "==> the capture sees what a container on the vpn network sends"
@@ -137,22 +145,23 @@ for round in $(seq 1 "$ROUNDS"); do
     fail "round $round: the gateway was not restarted, so nothing was tested"
     continue
   fi
-  # The first "network closed" is the parent's. awk reads to the end: one
-  # that stopped early would leave docker logs a broken pipe (pipefail).
-  closed="$(docker logs --since "$since" "$gateway" 2>&1 | awk '/network closed/ && !t { t = $1; sub(/^time=/, "", t) } END { print t }')"
+  # The first line of each kind is the parent's.
+  routed="$(logged_at "$since" "routing installed")"
+  closed="$(logged_at "$since" "network closed")"
   flood_log="$(docker logs --since "$since" "$flood" 2>&1)"
   first="$(sed -n 's/^flood: first send //p' <<<"$flood_log")"
   first_at="${first% *}" verdict="${first##* }"
-  if [[ -z "$closed" || -z "$first" ]]; then
-    fail "round $round: no 'network closed' ('$closed') or first send ('$first') in the logs"
+  if [[ -z "$routed" || -z "$closed" || -z "$first" ]]; then
+    fail "round $round: no 'routing installed' ('$routed'), 'network closed' ('$closed') or first send ('$first') in the logs"
     continue
   fi
-  margin="$(ms "$closed" "$first_at")"
+  margin="$(ms "$routed" "$first_at")"
   margins+=("$margin")
-  echo "      network closed +$(ms "$vpn_started" "$closed") ms; flood started +$(ms "$vpn_started" "$(started "$flood")") ms," \
-    "first send +$(ms "$vpn_started" "$first_at") ms ($margin ms after the close), $verdict"
+  echo "      routing installed +$(ms "$vpn_started" "$routed") ms; network closed +$(ms "$vpn_started" "$closed") ms;" \
+    "flood started +$(ms "$vpn_started" "$(started "$flood")") ms, first send +$(ms "$vpn_started" "$first_at") ms" \
+    "($margin ms after the routing), $verdict"
 
-  # A send the kernel accepts after the close went into the tunnel, which
+  # A send the kernel accepts after the routing is in went into the tunnel, which
   # is up a moment later: a member that started late, on a busy machine. It
   # shows nothing about the race, and the capture below still decides whether
   # anything left.
@@ -194,6 +203,17 @@ for round in $(seq 1 "$ROUNDS"); do
     fail "round $round: the gateway did not become healthy (state '$(vpn_status state)')"
     stack_logs
   fi
+  # What qBittorrent's image logs after its wait is over. Only from its new
+  # start: the old one logs its shutdown, when the daemon stops it.
+  qbt_log="$(docker logs -t --since "$(started "$qbittorrent")" "$qbittorrent" 2>&1 | grep -v "waiting for piavpn" || true)"
+  qbt_first="${qbt_log%% *}"
+  if [[ -z "$qbt_first" ]]; then
+    fail "round $round: qBittorrent did not start"
+  elif (($(ms "$closed" "$qbt_first") > 0)); then
+    pass "round $round: qBittorrent started after the network was closed ($(ms "$closed" "$qbt_first") ms)"
+  else
+    fail "round $round: qBittorrent started before the network was closed ($(ms "$closed" "$qbt_first") ms)"
+  fi
 done
 
 if ((exercised > 0)); then
@@ -202,6 +222,6 @@ else
   fail "no round tested the race: every first send came after the tunnel was up"
 fi
 if ((${#margins[@]} > 0)); then
-  echo "first send after the close, ms: ${margins[*]} (smallest $(printf '%s\n' "${margins[@]}" | sort -n | awk 'NR == 1'))"
+  echo "first send after the routing was in, ms: ${margins[*]} (smallest $(printf '%s\n' "${margins[@]}" | sort -n | awk 'NR == 1'))"
 fi
 finish "reboot test"

@@ -78,6 +78,13 @@ and last error.
   `compose.yaml`, then `docker compose up -d --force-recreate`. Check with
   `docker compose exec vpn grep ExtServers /etc/resolv.conf`: it shows `[127.0.0.1]`.
 
+### "the container may use only … of a CPU" warning
+- **Cause:** a CPU limit (`cpus` or `deploy.resources.limits.cpus`) on the vpn service. After a
+  host reboot Docker starts all containers in the vpn network at once. With little CPU time,
+  piavpn may close the network only after another container has sent its first packets.
+- **Fix:** remove the limit, or set it to 1 or more, then `docker compose up -d`. piavpn uses
+  little CPU; WireGuard's own work is done by the kernel, outside the limit.
+
 ### "no eth0 interface"
 - The `vpn` service was started with `network_mode: host` or without a network. Use the provided
   `compose.yaml`; the firewall and routes must live in the container's own namespace.
@@ -451,9 +458,19 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 - **To avoid it:** apply changes with `docker compose up -d` for the whole project, and restart
   with `docker compose restart vpn`. Both restart qBittorrent too. A host reboot is fine: Docker
   starts the vpn container and qBittorrent together, and qBittorrent joins the new network.
-  Docker does not wait for the vpn container to be healthy then, so closing the network is the
-  first thing piavpn does. A nightly test restarts Docker to check that piavpn wins that race
-  (`docs/decisions/0002-shared-network-namespace.md`).
+  Docker does not wait for the vpn container to be healthy then, so qBittorrent waits by itself
+  (next section), and closing the network is the first thing piavpn does. A nightly test restarts
+  Docker to check both (`docs/decisions/0002-shared-network-namespace.md`).
+
+### qBittorrent's log stops at "waiting for piavpn (the vpn service) to close the network"
+- **Cause:** qBittorrent starts only once piavpn's control API answers, and it does not. Either
+  piavpn is not that far (`docker compose logs vpn` says why: a failed setup check, or a firewall
+  that cannot be installed), or qBittorrent is in the network of an earlier vpn container (the
+  section above).
+- **Fix:** fix what the vpn container's log reports; qBittorrent then starts by itself. If the
+  vpn container is healthy, `docker compose up -d --force-recreate qbittorrent`.
+- **With another image in `QBT_IMAGE`:** the `command` in `compose.yaml` ends with the start
+  command of `binhex/arch-qbittorrent`. Another image needs its own there.
 
 ### Rolling back an upgrade
 - Set `VPN_IMAGE` in `.env` to the image that worked (`docker compose images` lists the current

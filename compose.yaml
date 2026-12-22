@@ -62,6 +62,17 @@ services:
       vpn:
         condition: service_healthy
         restart: true               # "compose restart vpn" restarts qBittorrent too (its network is vpn's)
+    # After a host reboot Docker starts this container together with vpn, and
+    # ignores depends_on. So it waits here until piavpn's control API gives any
+    # answer, which it does only once the network is closed. The last line is
+    # the image's own command.
+    command:
+      - /bin/bash
+      - -c
+      - |
+        echo "waiting for piavpn (the vpn service) to close the network"
+        until curl -s -o /dev/null -m 2 http://127.0.0.1:8000/v1/vpn/status; do sleep 1; done
+        exec /bin/bash init.sh
     # Required of every container in the vpn network: with NET_RAW it could
     # send raw frames that no firewall rule sees, and forge socket marks. It
     # has no NET_ADMIN, so it cannot change the firewall or routes.
