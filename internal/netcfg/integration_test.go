@@ -43,12 +43,18 @@ func setup(t *testing.T) {
 	_, _ = run("ip link del eth0; ip link del wg0; ip route flush table 51820")
 	sh(t, "ip link add eth0 type dummy && ip addr add 192.0.2.2/24 dev eth0 && ip link set eth0 up")
 	sh(t, "ip route replace default via 192.0.2.1 dev eth0")
-	if err := Ensure(SystemNetlink{}); err != nil {
+	if err := Ensure(SystemNetlink{}, webUI); err != nil {
 		t.Fatal(err)
 	}
-	if p := Check(SystemNetlink{}); len(p) != 0 {
+	if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
 		t.Fatalf("after Ensure: %v", p)
 	}
+}
+
+// webUI is what these tests open: two ports, to two private ranges.
+var webUI = Inbound{
+	Ports:   []uint16{8080, 9117},
+	Sources: []netip.Prefix{netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("10.0.0.0/8")},
 }
 
 // unreachable is how "ip route get" reports the unreachable route.
@@ -57,7 +63,16 @@ const unreachable = "No route to host"
 // routeGet asks the kernel how it would route a packet.
 func routeGet(t *testing.T, dst string, mark uint32) string {
 	t.Helper()
+	return routeGetFrom(t, dst, mark, 0)
+}
+
+// routeGetFrom is routeGet for a TCP packet from a source port (0: any).
+func routeGetFrom(t *testing.T, dst string, mark uint32, port int) string {
+	t.Helper()
 	cmd := "ip route get " + dst
+	if port != 0 {
+		cmd += fmt.Sprintf(" ipproto tcp sport %d dport 443", port)
+	}
 	if mark != 0 {
 		cmd += fmt.Sprintf(" mark 0x%x", mark)
 	}
@@ -74,24 +89,29 @@ func TestLiveRoutingDecisions(t *testing.T) {
 		name string
 		dst  string
 		mark uint32
+		port int    // source port; 0: not TCP
 		want string // substring of "ip route get" output
 	}{
-		{"unmarked traffic with the tunnel down is unreachable", "8.8.8.8", 0, unreachable},
-		{"WireGuard packets use the normal route", "198.51.100.7", firewall.MarkWireGuard, "dev eth0"},
-		{"bootstrap calls use the normal route", "203.0.113.10", firewall.MarkBootstrap, "dev eth0"},
-		{"WebUI replies use the normal route", "192.168.1.50", firewall.MarkWebUI, "dev eth0"},
-		// Rule 110 does not look at the destination: a WebUI client
-		// anywhere is answered through eth0 (see the next test for which
-		// sockets carry the mark).
-		{"WebUI replies reach a client on the internet too", "8.8.8.8", firewall.MarkWebUI, "dev eth0"},
-		{"DNS forwarder traffic goes to the tunnel table", "9.9.9.9", firewall.MarkDNS, unreachable},
-		{"the Docker subnet stays reachable", "192.0.2.1", 0, "dev eth0"},
-		{"LAN addresses do not leak to the Docker gateway", "192.168.1.50", 0, unreachable},
+		{"unmarked traffic with the tunnel down is unreachable", "8.8.8.8", 0, 0, unreachable},
+		{"WireGuard packets use the normal route", "198.51.100.7", firewall.MarkWireGuard, 0, "dev eth0"},
+		{"bootstrap calls use the normal route", "203.0.113.10", firewall.MarkBootstrap, 0, "dev eth0"},
+		{"WebUI replies use the normal route", "192.168.1.50", firewall.MarkWebUI, 8080, "dev eth0"},
+		{"so do those of another inbound port, to another network", "10.9.9.9", firewall.MarkWebUI, 9117, "dev eth0"},
+		// A socket accepted on an inbound port keeps its mark (next test),
+		// and its program can connect it again: from another port, or from
+		// the same one to anywhere.
+		{"an accepted socket connected again, from another port", "192.168.1.50", firewall.MarkWebUI, 40000, unreachable},
+		{"an accepted socket connected again, to the internet", "8.8.8.8", firewall.MarkWebUI, 40000, unreachable},
+		{"the same, from the WebUI's port", "8.8.8.8", firewall.MarkWebUI, 8080, unreachable},
+		{"the WebUI's port without the mark", "192.168.1.50", 0, 8080, unreachable},
+		{"DNS forwarder traffic goes to the tunnel table", "9.9.9.9", firewall.MarkDNS, 0, unreachable},
+		{"the Docker subnet stays reachable", "192.0.2.1", 0, 0, "dev eth0"},
+		{"LAN addresses do not leak to the Docker gateway", "192.168.1.50", 0, 0, unreachable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := routeGet(t, tt.dst, tt.mark); !strings.Contains(got, tt.want) {
-				t.Errorf("ip route get %s mark 0x%x = %q, want %q", tt.dst, tt.mark, got, tt.want)
+			if got := routeGetFrom(t, tt.dst, tt.mark, tt.port); !strings.Contains(got, tt.want) {
+				t.Errorf("ip route get %s mark 0x%x sport %d = %q, want %q", tt.dst, tt.mark, tt.port, got, tt.want)
 			}
 		})
 	}
@@ -109,10 +129,8 @@ func TestLiveRoutingDecisions(t *testing.T) {
 
 // With net.ipv4.tcp_fwmark_accept, which the setup checks require, a socket
 // accepted on a listening socket takes the mark of the connection's first
-// packet, and keeps it. With the firewall gone, nothing marks new
-// connections, so only WebUI connections accepted while it was in place
-// still route by the main table (rule 110), each to the client that opened
-// it: a connected socket has no other destination.
+// packet, and keeps it, also when its program disconnects it and connects it
+// elsewhere. So the rules at 110 look at more than the mark.
 func TestLiveAcceptedSocketKeepsTheMarkOfItsFirstPacket(t *testing.T) {
 	setup(t)
 	sh(t, "sysctl -qw net.ipv4.tcp_fwmark_accept=1")
@@ -177,6 +195,8 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 		"catch-all rule deleted":     "ip rule del pref 32765",
 		"bootstrap rule deleted":     "ip rule del pref 100",
 		"rogue rule at our priority": "ip rule add pref 110 lookup main",
+		"WebUI rule widened":         "ip rule del pref 110 && ip rule add pref 110 fwmark 0x1 lookup main",
+		"WebUI rules removed":        "while ip rule del pref 110 2>/dev/null; do :; done",
 		"unreachable route deleted":  "ip route del unreachable default table 51820",
 		"WebUI rule replaced":        "ip rule del pref 110 && ip rule add pref 110 lookup main",
 		"suppress rule replaced":     "ip rule del pref 32764 && ip rule add pref 32764 lookup main",
@@ -186,13 +206,13 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			setup(t)
 			sh(t, cmd)
-			if p := Check(SystemNetlink{}); len(p) == 0 {
+			if p := Check(SystemNetlink{}, webUI); len(p) == 0 {
 				t.Fatal("tampering not detected")
 			}
-			if err := Ensure(SystemNetlink{}); err != nil {
+			if err := Ensure(SystemNetlink{}, webUI); err != nil {
 				t.Fatal(err)
 			}
-			if p := Check(SystemNetlink{}); len(p) != 0 {
+			if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
 				t.Errorf("still wrong after Ensure: %v", p)
 			}
 			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
@@ -247,13 +267,13 @@ func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
 			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, c.want) {
 				t.Fatalf("the change does not route around the tunnel table (%q); the case is wrong", got)
 			}
-			if p := Check(SystemNetlink{}); len(p) == 0 {
+			if p := Check(SystemNetlink{}, webUI); len(p) == 0 {
 				t.Fatal("not detected")
 			}
-			if err := Ensure(SystemNetlink{}); err != nil {
+			if err := Ensure(SystemNetlink{}, webUI); err != nil {
 				t.Fatal(err)
 			}
-			if p := Check(SystemNetlink{}); len(p) != 0 {
+			if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
 				t.Errorf("still wrong after Ensure: %v", p)
 			}
 			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, after) {
@@ -286,7 +306,7 @@ func TestLiveRuleActionsAreRead(t *testing.T) {
 	for _, r := range rules {
 		seen[r.Priority] = r.Type
 	}
-	for _, want := range Rules {
+	for _, want := range rulesFor(webUI) {
 		if seen[want.Priority] != 1 {
 			t.Errorf("rule %d: action %d, want 1 (to table)", want.Priority, seen[want.Priority])
 		}
@@ -303,7 +323,7 @@ func TestLiveExpectedRoutesAreNotDrift(t *testing.T) {
 	t.Cleanup(func() { _, _ = run("ip link del wg0") })
 	sh(t, "ip link add eth1 type dummy && ip addr add 198.18.5.2/24 dev eth1 && ip link set eth1 up") // a second Docker network
 	t.Cleanup(func() { _, _ = run("ip link del eth1") })
-	if p := Check(SystemNetlink{}); len(p) != 0 {
+	if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
 		t.Errorf("reported: %v", p)
 	}
 }

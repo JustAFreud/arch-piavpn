@@ -45,7 +45,7 @@ func healthProblem(ctx context.Context) string {
 	if !r.ok() {
 		return "setup checks fail (" + r.failing() + "); run 'piavpn check'"
 	}
-	if p := newKillSwitch().Problems(ctx); len(p) > 0 {
+	if p := newKillSwitch().Problems(ctx, firewallSpec(r.cfg)); len(p) > 0 {
 		return strings.Join(p, "; ")
 	}
 	st, err := readStatus(statusFile)

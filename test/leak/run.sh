@@ -63,7 +63,11 @@ allowed_out() {
   echo "($allowed)"
 }
 
-trap stack_exit EXIT
+cleanup() {
+  docker rm -f -v "$STACK_PROJECT-reconnect" >/dev/null 2>&1 || true
+  stack_exit
+}
+trap cleanup EXIT
 probe_build
 
 # check_capture STATE [IGNORE]: fail if anything the container sent is not allowed.
@@ -271,7 +275,8 @@ probe_state "auth failed"
 stack_cleanup
 
 # ---- CONNECTED: the tunnel is up. -------------------------------------------
-stack_init "$IMAGE" piavpn-leak
+INBOUND_PORT=18082 # for the accepted sockets below
+stack_init "$IMAGE" piavpn-leak "INBOUND_PORTS=$INBOUND_PORT"
 if ! stack_up -d --wait --wait-timeout 300 vpn; then
   stack_logs
   exit 1
@@ -368,9 +373,32 @@ fi
 # filter what gets around it (a socket bound to eth0) and what routing alone
 # would allow (the Docker host). It needs Linux 5.16, as here.
 ANY_ARP=1
+# Meanwhile a program connects sockets that it accepted from the LAN, while the
+# firewall was there, to another address: they still have the WebUI's mark. The
+# address is the fake's, on a port nothing else uses, so that the capture
+# reports it.
+state="firewall table deleted"
+docker run -d --rm --name "$STACK_PROJECT-reconnect" --network "container:$(vpn)" --cap-drop NET_RAW \
+  --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" \
+  reconnect "$INBOUND_PORT" "$FAKEPIA_WEB_IP:9" 150 >/dev/null
+reconnect_says() { grep -q -- "$1" <<<"$(docker logs "$STACK_PROJECT-reconnect" 2>&1)"; }
+sleep 1 # it listens by then
+for _ in 1 2; do curl -s -o /dev/null -m 2 "http://$(vpn_ip):$INBOUND_PORT/" || true; done
+if wait_for 10 reconnect_says "reconnect: ready" && reconnect_says "socket mark 0x1 "; then
+  pass "$state: a program holds two sockets it accepted from the LAN, with their mark"
+else
+  fail "$state: no sockets accepted from the LAN, so what they could do was not tested:"
+  docker logs "$STACK_PROJECT-reconnect" >&2 || true
+fi
 tamper_state "firewall table deleted" \
   "nft delete table inet piavpn" "! nft list table inet piavpn" "nft list table inet piavpn"
 ANY_ARP=0
+if [[ "$(docker inspect -f '{{.State.Running}}' "$STACK_PROJECT-reconnect" 2>/dev/null)" == true ]]; then
+  pass "$state: it was still connecting them elsewhere at the end"
+else
+  fail "$state: it stopped before the state ended, so it proves less"
+fi
+docker rm -f -v "$STACK_PROJECT-reconnect" >/dev/null 2>&1 || true
 tamper_state "catch-all routing rule deleted" \
   "ip rule del pref 32765" "! ip rule show pref 32765 | grep -q 51820" "ip rule show pref 32765 | grep -q 51820"
 tamper_state "unreachable route deleted" \

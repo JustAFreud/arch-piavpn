@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"syscall"
 
 	"github.com/vishvananda/netlink"
@@ -26,11 +28,59 @@ type Rule struct {
 	Mark              uint32 // match this socket mark (0: any)
 	Invert            bool   // match packets WITHOUT Mark
 	Table             int
-	SuppressPrefixLen int // -1: off; 0: ignore default routes in Table
+	SuppressPrefixLen int          // -1: off; 0: ignore default routes in Table
+	SourcePort        uint16       // match packets sent from this port (0: any)
+	To                netip.Prefix // match packets to this network (zero: any)
 	Why               string
 }
 
-// Rules are checked in priority order; lower numbers first. The kernel's own
+// Inbound is what the LAN may connect to: TCP ports, and the networks it may
+// connect from. The zero value is nothing.
+type Inbound struct {
+	Ports   []uint16
+	Sources []netip.Prefix
+}
+
+// Equal reports whether in and o open the same.
+func (in Inbound) Equal(o Inbound) bool {
+	return slices.Equal(in.Ports, o.Ports) && slices.Equal(in.Sources, o.Sources)
+}
+
+// inboundPriority holds one rule for each inbound port and network.
+const inboundPriority = 110
+
+// rulesFor lists every rule required while in is open.
+//
+// The rules at 110 send replies on inbound connections (the WebUI's) back to
+// the LAN, past the tunnel table. A socket accepted from the LAN keeps the
+// mark for as long as it lives, and its program can disconnect it and connect
+// it elsewhere. The firewall drops that; these rules hold on their own if it
+// is ever missing: only what is sent from an inbound port, to a network that
+// may use it, is routed past the tunnel. They do not name the protocol: only
+// TCP sockets ever get the mark.
+func rulesFor(in Inbound) []Rule {
+	rules := slices.Clone(baseRules)
+	for _, port := range in.Ports {
+		for _, to := range in.Sources {
+			rules = append(rules, Rule{Priority: inboundPriority, Mark: firewall.MarkWebUI, Table: unix.RT_TABLE_MAIN,
+				SuppressPrefixLen: -1, SourcePort: port, To: to,
+				Why: fmt.Sprintf("replies from port %d go back to %s, not into the tunnel", port, to)})
+		}
+	}
+	return rules
+}
+
+// rulePriorities are the priorities piavpn's rules use, in order.
+func rulePriorities() []int {
+	ps := []int{inboundPriority}
+	for _, r := range baseRules {
+		ps = append(ps, r.Priority)
+	}
+	slices.Sort(ps)
+	return ps
+}
+
+// baseRules are the rules required in every state. Rules are checked in priority order; lower numbers first. The kernel's own
 // rules (local 0, main 32766, default 32767) stay as they are.
 //
 // Rule 32764 gives unmarked traffic the Docker network's own route. The
@@ -39,11 +89,13 @@ type Rule struct {
 // back to the Docker network the host could not even find the container's
 // address. The cost is that, with the firewall removed, the Docker host is
 // reachable; the internet still is not.
-var Rules = []Rule{
-	{100, firewall.MarkBootstrap, false, unix.RT_TABLE_MAIN, -1, "piavpn's bootstrap calls use the normal route while the tunnel is down"},
-	{110, firewall.MarkWebUI, false, unix.RT_TABLE_MAIN, -1, "WebUI replies go back to the LAN, not into the tunnel"},
-	{32764, 0, false, unix.RT_TABLE_MAIN, 0, "local and Docker network routes, but never the main default route"},
-	{32765, firewall.MarkWireGuard, true, TunnelTable, -1, "everything except WireGuard's own packets goes to the tunnel table"},
+var baseRules = []Rule{
+	{Priority: 100, Mark: firewall.MarkBootstrap, Table: unix.RT_TABLE_MAIN, SuppressPrefixLen: -1,
+		Why: "piavpn's bootstrap calls use the normal route while the tunnel is down"},
+	{Priority: 32764, Table: unix.RT_TABLE_MAIN, SuppressPrefixLen: 0,
+		Why: "local and Docker network routes, but never the main default route"},
+	{Priority: 32765, Mark: firewall.MarkWireGuard, Invert: true, Table: TunnelTable, SuppressPrefixLen: -1,
+		Why: "everything except WireGuard's own packets goes to the tunnel table"},
 }
 
 // Netlink is the part of the netlink API used here, so tests can fake it.
@@ -191,16 +243,27 @@ func (r Rule) netlink() *netlink.Rule {
 		mask := uint32(0xffffffff)
 		n.Mask = &mask
 	}
+	if r.SourcePort != 0 {
+		n.Sport = netlink.NewRulePortRange(r.SourcePort, r.SourcePort)
+	}
+	n.Dst = r.dst()
 	return n
+}
+
+// dst is To as netlink has it: nil for any address, 0.0.0.0/0 included.
+func (r Rule) dst() *net.IPNet {
+	if !r.To.IsValid() || r.To.Bits() == 0 {
+		return nil
+	}
+	return &net.IPNet{IP: r.To.Addr().AsSlice(), Mask: net.CIDRMask(r.To.Bits(), 32)}
 }
 
 // matches reports whether a kernel rule is exactly this rule. The action
 // must be "look up the table": a nop would let traffic fall through to the
 // main table. suppress_ifgroup must be off: it would discard the tunnel
-// route (wg0 is in group 0) and fall through the same way. Other selectors
-// (tos, ports, uid range) are not checked: on rules 100-32764 they only
-// narrow what the rule takes, and on the inverted rule 32765 they only
-// widen what goes to the tunnel.
+// route (wg0 is in group 0) and fall through the same way. Every selector
+// is compared: a rule at 110 without its source port or network would take
+// more than it should.
 func (r Rule) matches(k netlink.Rule) bool {
 	mask := uint32(0)
 	if k.Mask != nil {
@@ -213,7 +276,59 @@ func (r Rule) matches(k netlink.Rule) bool {
 	return k.Type == rawnl.FR_ACT_TO_TBL && k.SuppressIfgroup < 0 &&
 		k.Priority == r.Priority && k.Table == r.Table && k.Mark == r.Mark && mask == wantMask &&
 		k.Invert == r.Invert && k.SuppressPrefixlen == r.SuppressPrefixLen &&
-		k.Src == nil && k.Dst == nil && k.IifName == "" && k.OifName == "" && k.Goto <= 0
+		samePort(k.Sport, r.SourcePort) && sameNet(k.Dst, r.dst()) && !hasOtherSelectors(k)
+}
+
+// hasOtherSelectors reports whether k selects by anything piavpn's rules never do.
+func hasOtherSelectors(k netlink.Rule) bool {
+	return k.Src != nil || k.Dport != nil || k.IPProto != 0 || k.UIDRange != nil || k.Tos != 0 ||
+		k.IifName != "" || k.OifName != "" || k.Goto > 0
+}
+
+func samePort(k *netlink.RulePortRange, port uint16) bool {
+	if k == nil {
+		return port == 0
+	}
+	return port != 0 && k.Start == port && k.End == port
+}
+
+func sameNet(a, b *net.IPNet) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.String() == b.String()
+}
+
+// sameRules reports whether have is exactly want, in any order.
+func sameRules(want []Rule, have []netlink.Rule) bool {
+	if len(want) != len(have) {
+		return false
+	}
+	for _, w := range want { // each is different, so each needs one of its own
+		if !slices.ContainsFunc(have, w.matches) {
+			return false
+		}
+	}
+	return true
+}
+
+// atPriority is the part of rules at priority p, for either kind of rule.
+func atPriority[R any](rules []R, p int, priority func(R) int) []R {
+	var out []R
+	for _, r := range rules {
+		if priority(r) == p {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func requiredAt(rules []Rule, p int) []Rule {
+	return atPriority(rules, p, func(r Rule) int { return r.Priority })
+}
+
+func existingAt(rules []netlink.Rule, p int) []netlink.Rule {
+	return atPriority(rules, p, func(r netlink.Rule) int { return r.Priority })
 }
 
 // unreachableDefault is the permanent last resort in the tunnel table.
@@ -228,13 +343,13 @@ func unreachableDefault() *netlink.Route {
 	}
 }
 
-// Ensure makes the rules and the unreachable route exactly as required. A
-// priority holding anything other than exactly our rule is cleared and
+// Ensure makes the rules and the unreachable route exactly as required while
+// in is open. A priority holding anything other than exactly our rules is cleared and
 // rewritten: the kernel deletes the first rule matching only the attributes
 // given, so deleting a stray rule selectively could remove ours instead.
 // The firewall still blocks traffic during the brief rewrite. Safe to call
 // repeatedly.
-func Ensure(nl Netlink) error {
+func Ensure(nl Netlink, in Inbound) error {
 	if err := nl.RouteReplace(unreachableDefault()); err != nil {
 		return fmt.Errorf("adding the unreachable default to table %d: %w", TunnelTable, err)
 	}
@@ -243,25 +358,23 @@ func Ensure(nl Netlink) error {
 		return fmt.Errorf("listing routing rules: %w", err)
 	}
 	for _, p := range foreignPriorities(existing) {
-		if err := clearPriority(nl, p, countAt(existing, p)); err != nil {
+		if err := clearPriority(nl, p, len(existingAt(existing, p))); err != nil {
 			return err
 		}
 	}
-	for _, want := range Rules {
-		var atPriority []netlink.Rule
-		for _, k := range existing {
-			if k.Priority == want.Priority {
-				atPriority = append(atPriority, k)
-			}
-		}
-		if len(atPriority) == 1 && want.matches(atPriority[0]) {
+	rules := rulesFor(in)
+	for _, p := range rulePriorities() {
+		want, have := requiredAt(rules, p), existingAt(existing, p)
+		if sameRules(want, have) {
 			continue
 		}
-		if err := clearPriority(nl, want.Priority, len(atPriority)); err != nil {
+		if err := clearPriority(nl, p, len(have)); err != nil {
 			return err
 		}
-		if err := nl.RuleAdd(want.netlink()); err != nil {
-			return fmt.Errorf("adding rule %d (%s): %w", want.Priority, want.Why, err)
+		for _, r := range want {
+			if err := nl.RuleAdd(r.netlink()); err != nil {
+				return fmt.Errorf("adding rule %d (%s): %w", r.Priority, r.Why, err)
+			}
 		}
 	}
 	return removeStrays(nl, existing)
@@ -399,29 +512,16 @@ var kernelPriorities = map[int]bool{0: true, 32766: true, 32767: true}
 // neither piavpn's nor the kernel's. Any such rule could route around the
 // tunnel table, so it is removed.
 func foreignPriorities(rules []netlink.Rule) []int {
-	ours := map[int]bool{}
-	for _, r := range Rules {
-		ours[r.Priority] = true
-	}
+	ours := rulePriorities()
 	seen := map[int]bool{}
 	var out []int
 	for _, r := range rules {
-		if !ours[r.Priority] && !kernelPriorities[r.Priority] && !seen[r.Priority] {
+		if !slices.Contains(ours, r.Priority) && !kernelPriorities[r.Priority] && !seen[r.Priority] {
 			seen[r.Priority] = true
 			out = append(out, r.Priority)
 		}
 	}
 	return out
-}
-
-func countAt(rules []netlink.Rule, priority int) int {
-	n := 0
-	for _, r := range rules {
-		if r.Priority == priority {
-			n++
-		}
-	}
-	return n
 }
 
 // clearPriority deletes every rule at a priority, identifying them by
@@ -438,9 +538,9 @@ func clearPriority(nl Netlink, priority, count int) error {
 	return nil
 }
 
-// Check reports every difference from the required routing, without changing
-// anything. None means routing is intact.
-func Check(nl Netlink) []string {
+// Check reports every difference from the routing required while in is open,
+// without changing anything. None means routing is intact.
+func Check(nl Netlink, in Inbound) []string {
 	var problems []string
 	existing, err := nl.RuleList(unix.AF_INET)
 	if err != nil {
@@ -449,20 +549,11 @@ func Check(nl Netlink) []string {
 	for _, p := range foreignPriorities(existing) {
 		problems = append(problems, fmt.Sprintf("unexpected routing rule at priority %d (not piavpn's, not the kernel's)", p))
 	}
-	for _, want := range Rules {
-		found := false
-		for _, k := range existing {
-			if k.Priority != want.Priority {
-				continue
-			}
-			if want.matches(k) {
-				found = true
-			} else {
-				problems = append(problems, fmt.Sprintf("unexpected routing rule at priority %d: %v", k.Priority, k))
-			}
-		}
-		if !found {
-			problems = append(problems, fmt.Sprintf("routing rule %d is missing (%s)", want.Priority, want.Why))
+	rules := rulesFor(in)
+	for _, p := range rulePriorities() {
+		want, have := requiredAt(rules, p), existingAt(existing, p)
+		if !sameRules(want, have) {
+			problems = append(problems, ruleProblems(want, have)...)
 		}
 	}
 	routes, err := nl.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: TunnelTable}, netlink.RT_FILTER_TABLE)
@@ -479,6 +570,23 @@ func Check(nl Netlink) []string {
 		problems = append(problems, fmt.Sprintf("table %d has no unreachable default route", TunnelTable))
 	}
 	return append(problems, strayProblems(nl, existing)...)
+}
+
+// ruleProblems says how the rules at one priority differ from want.
+func ruleProblems(want []Rule, have []netlink.Rule) []string {
+	var problems []string
+	for _, w := range want {
+		i := slices.IndexFunc(have, w.matches)
+		if i < 0 {
+			problems = append(problems, fmt.Sprintf("routing rule %d is missing (%s)", w.Priority, w.Why))
+			continue
+		}
+		have = slices.Delete(slices.Clone(have), i, i+1)
+	}
+	for _, k := range have {
+		problems = append(problems, fmt.Sprintf("unexpected routing rule at priority %d: %v", k.Priority, k))
+	}
+	return problems
 }
 
 // strayProblems reports what removeStrays would delete.

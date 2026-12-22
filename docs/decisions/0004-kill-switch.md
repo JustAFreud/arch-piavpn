@@ -32,10 +32,11 @@ rules live in the same namespace). A watchdog re-applies it if it drifts.
 ## Consequences
 - Deleting either layer alone still leaks nothing to the internet; the leak matrix
   (`test/leak/run.sh`) removes each one in turn and captures what leaves. With the firewall
-  removed, WebUI connections it accepted keep answering their clients, wherever they are: the
-  kernel gave each one's socket the connection's mark when it was accepted, and rule 110 routes
-  that mark by the main table. A connected socket reaches only its own client, and nothing marks
-  new connections without the firewall.
+  removed, WebUI connections it accepted keep answering their clients: the kernel gave each
+  one's socket the connection's mark when it was accepted, and the rules at 110 route that mark by
+  the main table. The socket keeps the mark if its program connects it somewhere else, so those
+  rules also need an inbound port as the source and a network of `WEBUI_ALLOWED_CIDRS` as the
+  destination. Nothing marks new connections without the firewall.
 - With the firewall removed, routing alone still lets unmarked traffic reach the Docker network
   (in practice, the Docker host). The kernel's reverse-path filter needs that route: it checks
   the sender of every incoming packet, ARP included, with an unmarked lookup, so without it the
@@ -102,3 +103,19 @@ and a frame written directly with a forged mark still has no route. So:
 
 Packets dropped for having no mark have a counter of their own (`unmarked`): `raw_frames` says
 that a container has `NET_RAW`, and these do not.
+
+## Update (2026-12): where WebUI replies may go
+
+The same review showed that an accepted socket is not tied to its client: a program can disconnect
+it and connect it anywhere, and it keeps mark `0x1`. The firewall drops that, but with the
+firewall table gone, a rule on the mark alone sent it out of eth0, to the internet too. Now:
+- the rules at 110 are made from the configuration, one for each inbound port and allowed network,
+  and match the mark, the source port and the destination. The drift check compares all of them;
+- `WEBUI_ALLOWED_CIDRS` defaults to private and home VPN ranges, not to any address. An allowed
+  internet address, or `0.0.0.0/0`, is one that such a socket could reach in those 30 seconds, so
+  allowing any is a choice the user makes;
+- the parent closes the network without these rules. Nothing carries the mark before the firewall
+  is in, and nothing is open to the LAN before the configuration is read.
+
+The rules do not name the protocol: only TCP connections ever get the mark, and the netlink library
+writes that field in a way the kernel logs a warning about on the host, once for every rule.

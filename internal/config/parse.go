@@ -75,8 +75,15 @@ func parsePortList(s string) ([]uint16, error) {
 	return ports, nil
 }
 
+// homeNetworks is the default WEBUI_ALLOWED_CIDRS: the private ranges of home
+// and Docker networks, and the shared range that home VPNs such as Tailscale
+// use. No address on the internet is in them.
+const homeNetworks = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
+
 // parseCIDRList accepts IPv4 networks such as 192.168.1.0/24. A bare address
 // means that single host. IPv6 is refused because the container disables it.
+// A network inside another one listed is left out: it adds nothing, and nft
+// refuses overlapping networks.
 func parseCIDRList(s string) ([]netip.Prefix, error) {
 	items := splitList(s)
 	if len(items) > maxListItems {
@@ -99,7 +106,25 @@ func parseCIDRList(s string) ([]netip.Prefix, error) {
 		}
 		out = append(out, p.Masked())
 	}
-	return out, nil
+	return withoutContained(out), nil
+}
+
+// withoutContained drops each network that another one contains, and all but
+// one of equal ones.
+func withoutContained(nets []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for i, p := range nets {
+		redundant := false
+		for j, q := range nets {
+			if i != j && q.Overlaps(p) && (q.Bits() < p.Bits() || (q == p && j < i)) {
+				redundant = true
+			}
+		}
+		if !redundant {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // regionID matches PIA region ids such as "de-frankfurt" or "ca_toronto".

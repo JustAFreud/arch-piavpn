@@ -3,6 +3,7 @@ package netcfg
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -117,26 +118,26 @@ func kernelDefaults() []netlink.Rule {
 
 func TestEnsureOnAFreshNamespace(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults()}
-	if p := Check(nl); len(p) != len(Rules)+1 {
-		t.Errorf("fresh namespace: %d problems, want %d (all rules and the route): %v", len(p), len(Rules)+1, p)
+	if p := Check(nl, Inbound{}); len(p) != len(baseRules)+1 {
+		t.Errorf("fresh namespace: %d problems, want %d (all rules and the route): %v", len(p), len(baseRules)+1, p)
 	}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
-	if p := Check(nl); len(p) != 0 {
+	if p := Check(nl, Inbound{}); len(p) != 0 {
 		t.Errorf("after Ensure: %v", p)
 	}
-	if len(nl.rules) != 3+len(Rules) {
+	if len(nl.rules) != 3+len(baseRules) {
 		t.Errorf("got %d rules, want the kernel's 3 plus ours", len(nl.rules))
 	}
-	if err := Ensure(nl); err != nil || len(nl.rules) != 3+len(Rules) {
+	if err := Ensure(nl, Inbound{}); err != nil || len(nl.rules) != 3+len(baseRules) {
 		t.Errorf("second Ensure changed things: err=%v rules=%d", err, len(nl.rules))
 	}
 }
 
 func TestEnsureReplacesWrongRules(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults()}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
 	// Tamper: the catch-all rule now sends everything to main, and an extra
@@ -146,29 +147,29 @@ func TestEnsureReplacesWrongRules(t *testing.T) {
 			nl.rules[i].Table = unix.RT_TABLE_MAIN
 		}
 	}
-	nl.rules = append(nl.rules, *Rules[0].netlink())
-	p := Check(nl)
+	nl.rules = append(nl.rules, *baseRules[0].netlink())
+	p := Check(nl, Inbound{})
 	if !strings.Contains(strings.Join(p, "\n"), "unexpected routing rule at priority 32765") {
 		t.Errorf("changed rule not reported: %v", p)
 	}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
-	if p := Check(nl); len(p) != 0 {
+	if p := Check(nl, Inbound{}); len(p) != 0 {
 		t.Errorf("after Ensure: %v", p)
 	}
-	if len(nl.rules) != 3+len(Rules) {
+	if len(nl.rules) != 3+len(baseRules) {
 		t.Errorf("duplicate not removed: %d rules", len(nl.rules))
 	}
 }
 
 func TestCheckReportsMissingUnreachableRoute(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults()}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
 	nl.routes = nil
-	if p := Check(nl); len(p) != 1 || !strings.Contains(p[0], "no unreachable default") {
+	if p := Check(nl, Inbound{}); len(p) != 1 || !strings.Contains(p[0], "no unreachable default") {
 		t.Errorf("got %v", p)
 	}
 }
@@ -192,19 +193,19 @@ func TestErrorsAreReported(t *testing.T) {
 		{"delete fails", &fakeNetlink{rules: tampered(), failDel: denied}, "clearing routing rules at priority 100"},
 	}
 	for _, tt := range tests {
-		if err := Ensure(tt.nl); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if err := Ensure(tt.nl, Inbound{}); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: Ensure err = %v, want %q", tt.name, err, tt.want)
 		}
 	}
-	if p := Check(&fakeNetlink{failList: denied}); len(p) != 1 || !strings.Contains(p[0], "cannot list routing rules") {
+	if p := Check(&fakeNetlink{failList: denied}, Inbound{}); len(p) != 1 || !strings.Contains(p[0], "cannot list routing rules") {
 		t.Errorf("Check with list failure: %v", p)
 	}
 	nl := &fakeNetlink{rules: kernelDefaults()}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
 	nl.failRoute = denied
-	if p := Check(nl); len(p) != 1 || !strings.Contains(p[0], "cannot list the tunnel table") {
+	if p := Check(nl, Inbound{}); len(p) != 1 || !strings.Contains(p[0], "cannot list the tunnel table") {
 		t.Errorf("Check with route failure: %v", p)
 	}
 }
@@ -213,7 +214,7 @@ func TestErrorsAreReported(t *testing.T) {
 // tunnel catch-all) would route around the tunnel; it must be found and removed.
 func TestForeignRulesAreRemoved(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults()}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, prio := range []int{50, 32000, 32000} {
@@ -221,22 +222,22 @@ func TestForeignRulesAreRemoved(t *testing.T) {
 		rogue.Priority, rogue.Table = prio, unix.RT_TABLE_MAIN
 		nl.rules = append(nl.rules, *rogue)
 	}
-	p := Check(nl)
+	p := Check(nl, Inbound{})
 	if len(p) != 2 || !strings.Contains(p[0], "priority 50") || !strings.Contains(p[1], "priority 32000") {
 		t.Errorf("Check = %v, want one problem each for priorities 50 and 32000", p)
 	}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
-	if p := Check(nl); len(p) != 0 {
+	if p := Check(nl, Inbound{}); len(p) != 0 {
 		t.Errorf("after Ensure: %v", p)
 	}
-	if len(nl.rules) != len(kernelDefaults())+len(Rules) {
+	if len(nl.rules) != len(kernelDefaults())+len(baseRules) {
 		t.Errorf("%d rules left, want only the kernel's and ours: %v", len(nl.rules), nl.rules)
 	}
 }
 
-// Rules and routes that unmarked traffic could take around the tunnel table
+// baseRules and routes that unmarked traffic could take around the tunnel table
 // are reported and removed; the kernel's and Docker's are not (the kernel
 // tests in integration_test.go check the same on a real kernel).
 func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
@@ -274,18 +275,18 @@ func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
 	rogue.Priority, rogue.Table = 0, unix.RT_TABLE_MAIN
 
 	nl := &fakeNetlink{rules: kernelDefaults(), wgIndex: 7, addrs: []netlink.Addr{*eth0}}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
 	nl.routes = append(append([]netlink.Route(nil), expected...), stray...)
 	nl.rules = append(nl.rules, *rogue)
-	if p := Check(nl); len(p) != len(stray)+1 {
+	if p := Check(nl, Inbound{}); len(p) != len(stray)+1 {
 		t.Errorf("Check = %d problems, want %d: %v", len(p), len(stray)+1, p)
 	}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
-	if p := Check(nl); len(p) != 0 {
+	if p := Check(nl, Inbound{}); len(p) != 0 {
 		t.Errorf("after Ensure: %v", p)
 	}
 	if len(nl.routes) != len(expected) {
@@ -297,7 +298,7 @@ func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
 
 	// Without wg0, a route out of its old index is not the tunnel's.
 	nl.wgIndex = 0
-	if p := Check(nl); len(p) != 1 {
+	if p := Check(nl, Inbound{}); len(p) != 1 {
 		t.Errorf("without wg0: %v, want the old tunnel route reported", p)
 	}
 }
@@ -315,7 +316,7 @@ func TestRuleActionsAndSuppressorsAreChecked(t *testing.T) {
 	for name, tamper := range tampers {
 		t.Run(name, func(t *testing.T) {
 			nl := &fakeNetlink{rules: kernelDefaults()}
-			if err := Ensure(nl); err != nil {
+			if err := Ensure(nl, Inbound{}); err != nil {
 				t.Fatal(err)
 			}
 			for i := range nl.rules {
@@ -323,13 +324,13 @@ func TestRuleActionsAndSuppressorsAreChecked(t *testing.T) {
 					tamper(&nl.rules[i])
 				}
 			}
-			if p := Check(nl); !strings.Contains(strings.Join(p, "\n"), "unexpected routing rule at priority 32765") {
+			if p := Check(nl, Inbound{}); !strings.Contains(strings.Join(p, "\n"), "unexpected routing rule at priority 32765") {
 				t.Errorf("not reported: %v", p)
 			}
-			if err := Ensure(nl); err != nil {
+			if err := Ensure(nl, Inbound{}); err != nil {
 				t.Fatal(err)
 			}
-			if p := Check(nl); len(p) != 0 {
+			if p := Check(nl, Inbound{}); len(p) != 0 {
 				t.Errorf("after Ensure: %v", p)
 			}
 		})
@@ -338,14 +339,14 @@ func TestRuleActionsAndSuppressorsAreChecked(t *testing.T) {
 
 func TestAddressListingFails(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults(), failAddr: errors.New("netlink: busy")}
-	if err := Ensure(nl); err == nil || !strings.Contains(err.Error(), "listing addresses") {
+	if err := Ensure(nl, Inbound{}); err == nil || !strings.Contains(err.Error(), "listing addresses") {
 		t.Errorf("Ensure err = %v", err)
 	}
 }
 
 func TestStrayRoutesListingFails(t *testing.T) {
 	nl := &fakeNetlink{rules: kernelDefaults()}
-	if err := Ensure(nl); err != nil {
+	if err := Ensure(nl, Inbound{}); err != nil {
 		t.Fatal(err)
 	}
 	nl.failRoute = errors.New("netlink: busy")
@@ -435,5 +436,92 @@ func TestListRulesWithActions(t *testing.T) {
 	changing := dump(ruleMessage(unix.FR_ACT_TO_TBL, -1), ruleMessage(unix.FR_ACT_NOP, 200))
 	if _, err := listRulesWithActions(unix.AF_INET, list, changing); err == nil || !strings.Contains(err.Error(), "kept changing") {
 		t.Errorf("changing rules: %v", err)
+	}
+}
+
+// lan is an inbound configuration with two ports and two networks.
+var lan = Inbound{
+	Ports:   []uint16{8080, 9117},
+	Sources: []netip.Prefix{netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("10.0.0.0/8")},
+}
+
+// The rules at 110 follow what is open: one for each port and network, and
+// none when nothing is.
+func TestInboundRulesFollowTheConfiguration(t *testing.T) {
+	nl := &fakeNetlink{rules: kernelDefaults()}
+	for _, step := range []struct {
+		name string
+		in   Inbound
+		want int
+	}{{"closed", Inbound{}, 0}, {"open", lan, 4}, {"again", lan, 4}, {"one port", Inbound{Ports: lan.Ports[:1], Sources: lan.Sources}, 2}, {"closed again", Inbound{}, 0}} {
+		if err := Ensure(nl, step.in); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if p := Check(nl, step.in); len(p) != 0 {
+			t.Errorf("%s: after Ensure: %v", step.name, p)
+		}
+		at110 := existingAt(nl.rules, inboundPriority)
+		if len(at110) != step.want {
+			t.Errorf("%s: %d rules at 110, want %d", step.name, len(at110), step.want)
+		}
+		for _, r := range at110 {
+			if r.Sport == nil || r.Dst == nil || r.Mark == 0 {
+				t.Errorf("%s: a rule at 110 takes more than one port's replies to one network: %+v", step.name, r)
+			}
+		}
+	}
+	if p := Check(nl, lan); len(p) != 4 || !strings.Contains(p[0], "is missing") {
+		t.Errorf("four missing rules: %v", p)
+	}
+}
+
+// 0.0.0.0/0 is no selector in the kernel, and must not look like drift.
+func TestInboundFromAnywhere(t *testing.T) {
+	nl := &fakeNetlink{rules: kernelDefaults()}
+	in := Inbound{Ports: []uint16{8080}, Sources: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
+	if err := Ensure(nl, in); err != nil {
+		t.Fatal(err)
+	}
+	if r := existingAt(nl.rules, inboundPriority); len(r) != 1 || r[0].Dst != nil || r[0].Sport == nil {
+		t.Errorf("rules at 110: %+v", r)
+	}
+	if p := Check(nl, in); len(p) != 0 {
+		t.Errorf("reported: %v", p)
+	}
+}
+
+// Every selector of a rule is compared: a rule at 110 that lost one, or got
+// another, is reported and replaced.
+func TestChangedSelectorsAreFound(t *testing.T) {
+	other := &net.IPNet{IP: net.IP{8, 0, 0, 0}, Mask: net.CIDRMask(8, 32)}
+	tampers := map[string]func(*netlink.Rule){
+		"no source port":     func(r *netlink.Rule) { r.Sport = nil },
+		"another port":       func(r *netlink.Rule) { r.Sport = netlink.NewRulePortRange(443, 443) },
+		"a range of ports":   func(r *netlink.Rule) { r.Sport = netlink.NewRulePortRange(1, 65535) },
+		"no network":         func(r *netlink.Rule) { r.Dst = nil },
+		"another network":    func(r *netlink.Rule) { r.Dst = other },
+		"a source":           func(r *netlink.Rule) { r.Src = other },
+		"a destination port": func(r *netlink.Rule) { r.Dport = netlink.NewRulePortRange(443, 443) },
+		"a protocol":         func(r *netlink.Rule) { r.IPProto = unix.IPPROTO_UDP },
+		"a user":             func(r *netlink.Rule) { r.UIDRange = netlink.NewRuleUIDRange(0, 0) },
+		"a type of service":  func(r *netlink.Rule) { r.Tos = 8 },
+	}
+	for name, tamper := range tampers {
+		t.Run(name, func(t *testing.T) {
+			nl := &fakeNetlink{rules: kernelDefaults()}
+			if err := Ensure(nl, lan); err != nil {
+				t.Fatal(err)
+			}
+			tamper(&nl.rules[slices.IndexFunc(nl.rules, func(r netlink.Rule) bool { return r.Priority == inboundPriority })])
+			if p := strings.Join(Check(nl, lan), "\n"); !strings.Contains(p, "routing rule 110 is missing") || !strings.Contains(p, "unexpected routing rule at priority 110") {
+				t.Errorf("not reported: %q", p)
+			}
+			if err := Ensure(nl, lan); err != nil {
+				t.Fatal(err)
+			}
+			if p := Check(nl, lan); len(p) != 0 || len(existingAt(nl.rules, inboundPriority)) != 4 {
+				t.Errorf("after Ensure: %v, rules %v", p, nl.rules)
+			}
+		})
 	}
 }

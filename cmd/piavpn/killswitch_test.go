@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 
+	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 )
 
@@ -98,7 +100,7 @@ func TestCloseInstallsRoutingWhenTheFirewallFails(t *testing.T) {
 	if errors.Is(err, errNetworkOpen) {
 		t.Errorf("Close reports an open network although the routing is in place: %v", err)
 	}
-	if p := netcfg.Check(nl); len(p) > 0 {
+	if p := netcfg.Check(nl, netcfg.Inbound{}); len(p) > 0 {
 		t.Errorf("routing not installed: %v (calls %v)", p, calls)
 	}
 	first := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "nft") })
@@ -208,12 +210,12 @@ func TestRepairEgress(t *testing.T) {
 	if slices.Contains(calls, "egress -f -") || logs.Len() > 0 {
 		t.Errorf("an intact filter was touched: %q %s", calls, logs.String())
 	}
-	if p := ks.Problems(context.Background()); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress") }) {
+	if p := ks.Problems(context.Background(), firewall.Spec{}); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress") }) {
 		t.Errorf("intact filter reported: %v", p)
 	}
 
 	nft.live = strings.Replace(live, `"policy": "drop"`, `"policy": "accept"`, 1)
-	if p := ks.Problems(context.Background()); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress filter: chain eth0") }) {
+	if p := ks.Problems(context.Background(), firewall.Spec{}); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress filter: chain eth0") }) {
 		t.Errorf("a changed filter is not a problem: %v", p)
 	}
 	_ = ks.repairEgress(context.Background(), log)
@@ -235,7 +237,7 @@ func TestRepairEgress(t *testing.T) {
 	if slices.Contains(calls, "egress -f -") {
 		t.Errorf("tried to restore a filter this kernel cannot load: %q", calls)
 	}
-	if p := ks.Problems(context.Background()); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress") }) {
+	if p := ks.Problems(context.Background(), firewall.Spec{}); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "egress") }) {
 		t.Errorf("a kernel without the egress hook is reported as a problem: %v", p)
 	}
 }
@@ -298,7 +300,7 @@ func TestWatchRoundRecordsFailedRepairs(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "firewall: applying firewall") {
 		t.Fatalf("repair file = %q, %v", data, err)
 	}
-	if p := ks.Problems(ctx); !slices.ContainsFunc(p, func(s string) bool {
+	if p := ks.Problems(ctx, firewall.Spec{}); !slices.ContainsFunc(p, func(s string) bool {
 		return strings.HasPrefix(s, "the watchdog cannot restore the kill switch: firewall:")
 	}) {
 		t.Errorf("Problems = %v, want the failed repair", p)
@@ -324,5 +326,48 @@ func TestRepairProblemIsShortened(t *testing.T) {
 	p := ks.repairProblem()
 	if len(p) > 600 || !strings.HasSuffix(p, "...") || strings.Contains(p, "\n") {
 		t.Errorf("repairProblem = %d bytes: %q", len(p), p[:min(len(p), 80)])
+	}
+}
+
+// Apply opens the routing for the inbound ports, once, and Close takes it
+// away again: until the configuration is read nothing is open to the LAN.
+func TestApplyOpensTheInboundRouting(t *testing.T) {
+	var calls []string
+	nl := &recordingNetlink{calls: &calls}
+	ks := newSystemKillSwitch(scriptedNFT{calls: &calls}, nl)
+	ctx := context.Background()
+	spec := firewall.Spec{InboundPorts: []uint16{8080}, WebUISources: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	opened := inboundOf(spec)
+
+	_ = ks.Close(ctx)
+	if p := netcfg.Check(nl, netcfg.Inbound{}); len(p) > 0 {
+		t.Errorf("closed: %v", p)
+	}
+	_ = ks.Apply(ctx, spec) // this nft fails; the routing is there all the same
+	if p := netcfg.Check(nl, opened); len(p) > 0 {
+		t.Errorf("opened: %v", p)
+	}
+	if p := ks.Problems(ctx, spec); slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "routing rule") }) {
+		t.Errorf("Problems reports the routing: %v", p)
+	}
+	if p := ks.Problems(ctx, firewall.Spec{}); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "priority 110") }) {
+		t.Errorf("Problems = %v, want the rule nothing asked for", p)
+	}
+
+	calls = nil
+	_ = ks.Apply(ctx, spec)
+	if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "netlink") }) {
+		t.Errorf("the same ports again changed the routing: %v", calls)
+	}
+
+	nl.fail = true
+	spec.InboundPorts = []uint16{8080, 9117}
+	if err := ks.Apply(ctx, spec); err == nil || !strings.Contains(err.Error(), "routing for the inbound ports") {
+		t.Errorf("Apply = %v, want the routing's failure", err)
+	}
+	nl.fail = false
+	_ = ks.Apply(ctx, spec)
+	if !slices.ContainsFunc(nl.rules, func(r netlink.Rule) bool { return r.Sport != nil && r.Sport.Start == 9117 }) {
+		t.Errorf("a failed change was not tried again: %v", nl.rules)
 	}
 }

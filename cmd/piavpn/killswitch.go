@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
@@ -28,18 +29,20 @@ var errNetworkOpen = errors.New("neither the routing nor the firewall is in plac
 // It is an interface so the daemon can be tested without root.
 type killSwitch interface {
 	// Close installs the routing, the fully closed firewall and, where the
-	// kernel can load it, the egress filter. An error wrapping
-	// errNetworkOpen means nothing holds traffic in.
+	// kernel can load it, the egress filter. Nothing is open to the LAN. An
+	// error wrapping errNetworkOpen means nothing holds traffic in.
 	Close(ctx context.Context) error
-	// Apply applies a firewall spec (inbound ports, tunnel, ...).
+	// Apply applies a firewall spec (inbound ports, tunnel, ...), and the
+	// routing its inbound ports need.
 	Apply(ctx context.Context, spec firewall.Spec) error
 	// Watch restores the firewall, egress filter and routing whenever they
 	// drift, and logs frames the egress filter dropped.
 	Watch(ctx context.Context, log *slog.Logger)
 	// Problems checks the live firewall and routing against their
-	// invariants, without needing state (used by the health check), and
-	// reports a repair the watchdog could not make in its last round.
-	Problems(ctx context.Context) []string
+	// invariants, without needing state (used by the health check, which
+	// passes what the configuration opens), and reports a repair the
+	// watchdog could not make in its last round.
+	Problems(ctx context.Context, opened firewall.Spec) []string
 }
 
 var newKillSwitch = func() killSwitch {
@@ -60,6 +63,51 @@ type systemKillSwitch struct {
 	nft        firewall.Runner
 	nl         netcfg.Netlink
 	repairFile string
+
+	routing sync.Mutex     // held while the routing is checked or changed
+	inbound netcfg.Inbound // what the routing was last asked to open
+	stale   bool           // that has not been installed yet
+}
+
+// openInbound installs the routing for in, unless it already is.
+func (k *systemKillSwitch) openInbound(in netcfg.Inbound) error {
+	k.routing.Lock()
+	defer k.routing.Unlock()
+	if !in.Equal(k.inbound) {
+		k.inbound, k.stale = in, true
+	}
+	if !k.stale {
+		return nil
+	}
+	return k.ensureRouting()
+}
+
+// ensureRouting installs the routing; k.routing must be held.
+func (k *systemKillSwitch) ensureRouting() error {
+	err := netcfg.Ensure(k.nl, k.inbound)
+	k.stale = err != nil
+	return err
+}
+
+// repairRouting restores the routing if it drifted, and returns the error if
+// that failed.
+func (k *systemKillSwitch) repairRouting(log *slog.Logger) error {
+	k.routing.Lock()
+	defer k.routing.Unlock()
+	p := netcfg.Check(k.nl, k.inbound)
+	if len(p) == 0 {
+		return nil
+	}
+	log.Error("routing drift detected; restoring it", "problems", p)
+	if err := k.ensureRouting(); err != nil {
+		log.Error("restoring routing failed; will retry", "err", err)
+		return err
+	}
+	return nil
+}
+
+func inboundOf(spec firewall.Spec) netcfg.Inbound {
+	return netcfg.Inbound{Ports: spec.InboundPorts, Sources: spec.WebUISources}
 }
 
 // Close installs both layers, each even if the other fails. Routing goes
@@ -70,7 +118,10 @@ type systemKillSwitch struct {
 // that can load it.
 func (k *systemKillSwitch) Close(ctx context.Context) error {
 	var errs []error
-	routingErr := netcfg.Ensure(k.nl)
+	k.routing.Lock()
+	k.inbound = netcfg.Inbound{}
+	routingErr := k.ensureRouting()
+	k.routing.Unlock()
 	if routingErr != nil {
 		errs = append(errs, fmt.Errorf("routing: %w", routingErr))
 	}
@@ -96,10 +147,13 @@ func (k *systemKillSwitch) Close(ctx context.Context) error {
 // anyLayerHolds reports whether the firewall or the routing in the kernel,
 // perhaps left by an earlier run, keeps traffic in.
 func (k *systemKillSwitch) anyLayerHolds(ctx context.Context) bool {
-	return len(firewall.VerifyLive(ctx, k.nft)) == 0 || len(netcfg.Check(k.nl)) == 0
+	return len(firewall.VerifyLive(ctx, k.nft)) == 0 || len(netcfg.Check(k.nl, netcfg.Inbound{})) == 0
 }
 
 func (k *systemKillSwitch) Apply(ctx context.Context, spec firewall.Spec) error {
+	if err := k.openInbound(inboundOf(spec)); err != nil {
+		return fmt.Errorf("routing for the inbound ports: %w", err)
+	}
 	return k.fw.Apply(ctx, spec)
 }
 
@@ -135,12 +189,8 @@ func (k *systemKillSwitch) watchRound(ctx context.Context, log *slog.Logger, raw
 		failed = append(failed, fmt.Errorf("egress filter: %w", err))
 	}
 	rawFrames = k.watchRawFrames(ctx, log, rawFrames)
-	if p := netcfg.Check(k.nl); len(p) > 0 {
-		log.Error("routing drift detected; restoring it", "problems", p)
-		if err := netcfg.Ensure(k.nl); err != nil {
-			log.Error("restoring routing failed; will retry", "err", err)
-			failed = append(failed, fmt.Errorf("routing: %w", err))
-		}
+	if err := k.repairRouting(log); err != nil {
+		failed = append(failed, fmt.Errorf("routing: %w", err))
 	}
 	k.recordRepairs(log, failed)
 	return rawFrames
@@ -213,8 +263,8 @@ func (k *systemKillSwitch) watchRawFrames(ctx context.Context, log *slog.Logger,
 	return n
 }
 
-func (k *systemKillSwitch) Problems(ctx context.Context) []string {
-	problems := append(firewall.VerifyLive(ctx, k.nft), netcfg.Check(k.nl)...)
+func (k *systemKillSwitch) Problems(ctx context.Context, opened firewall.Spec) []string {
+	problems := append(firewall.VerifyLive(ctx, k.nft), netcfg.Check(k.nl, inboundOf(opened))...)
 	if p := firewall.VerifyEgressLive(ctx, k.nft); len(p) > 0 && firewall.EgressSupported(ctx, k.nft) == nil {
 		problems = append(problems, p...)
 	}

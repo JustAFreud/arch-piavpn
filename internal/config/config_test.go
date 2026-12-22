@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/netip"
@@ -57,6 +58,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"port forwarding on", cfg.PIA.PortForwarding},
 		{"WebUI port 8080", cfg.Network.WebUIPort == 8080},
 		{"MTU 1420", cfg.Network.WGMTU == 1420},
+		{"WebUI from home networks only", fmt.Sprint(cfg.Network.WebUIAllowedCIDRs) == "[10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10]"},
 		{"DoH mode", cfg.DNS.Mode == DNSModeDoH},
 		{"Quad9 provider", cfg.DNS.Provider == "quad9" && len(cfg.DNS.Upstreams) == 2},
 		{"API auth off", cfg.ControlAPI.Username == ""},
@@ -78,7 +80,7 @@ func TestLoadValidSettings(t *testing.T) {
 		"PORT_FORWARDING":      " On ",
 		"WEBUI_PORT":           "8090",
 		"INBOUND_PORTS":        "6881, 6881,9000",
-		"WEBUI_ALLOWED_CIDRS":  "192.168.1.7/24, 10.0.0.5",
+		"WEBUI_ALLOWED_CIDRS":  "192.168.1.7/24, 10.0.0.5, 192.168.1.128/25, 192.168.1.0/24",
 		"WG_MTU":               "1380",
 		"DNS_PROVIDER":         "custom",
 		"DNS_UPSTREAMS":        "https://9.9.9.9/dns-query#dns.quad9.net",
@@ -100,10 +102,8 @@ func TestLoadValidSettings(t *testing.T) {
 		t.Errorf("inbound ports = %v, want duplicates removed", cfg.Network.InboundPorts)
 	}
 	wantCIDRs := []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("10.0.0.5/32")}
-	for i, p := range wantCIDRs {
-		if cfg.Network.WebUIAllowedCIDRs[i] != p {
-			t.Errorf("CIDR %d = %v, want %v", i, cfg.Network.WebUIAllowedCIDRs[i], p)
-		}
+	if got := cfg.Network.WebUIAllowedCIDRs; !slices.Equal(got, wantCIDRs) {
+		t.Errorf("CIDRs = %v, want %v (none inside another)", got, wantCIDRs)
 	}
 	if u := cfg.DNS.Upstreams[0]; u.URL() != "https://9.9.9.9/dns-query" || u.TLSName != "dns.quad9.net" {
 		t.Errorf("upstream = %+v", u)
@@ -267,5 +267,21 @@ func TestLoadWarnsEvenWhenInvalid(t *testing.T) {
 	assertFieldError(t, err, "PIA_REGIONS", "required")
 	if !strings.Contains(strings.Join(warnings, "\n"), "unknown setting PIA_REGION ") {
 		t.Errorf("typo warning missing: %q", warnings)
+	}
+}
+
+// compose.yaml passes the variable empty when .env does not set it.
+func TestEmptyWebUINetworksMeanTheDefault(t *testing.T) {
+	env := map[string]string{"PIA_REGIONS": "uk", "WEBUI_ALLOWED_CIDRS": ""}
+	cfg, _, err := Load(testSource(env, validFiles()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Network.WebUIAllowedCIDRs) != 4 {
+		t.Errorf("networks = %v, want the default", cfg.Network.WebUIAllowedCIDRs)
+	}
+	env["WEBUI_ALLOWED_CIDRS"] = "0.0.0.0/0"
+	if cfg, _, err = Load(testSource(env, validFiles())); err != nil || fmt.Sprint(cfg.Network.WebUIAllowedCIDRs) != "[0.0.0.0/0]" {
+		t.Errorf("any address: %v, %v", cfg, err)
 	}
 }

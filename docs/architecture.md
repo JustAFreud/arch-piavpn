@@ -55,7 +55,8 @@ On shutdown the parent stops the core (SIGTERM, then SIGKILL after 10 s) and rem
    Docker subnet). A broken setup is logged and checked again every hour. The network stays
    closed and the container stays up, because exiting would leave qBittorrent without a network.
 5. **Open the inbound ports:** the WebUI port and `INBOUND_PORTS`, from `WEBUI_ALLOWED_CIDRS`
-   if set.
+   (private and home VPN ranges by default): the routing rules for their replies, then the
+   firewall.
 6. **Bring the tunnel up** and keep it up (below), with the DNS forwarder and the control
    interfaces beside it.
 
@@ -313,9 +314,9 @@ In:
 - **A peer, to the forwarded port:** PIA server, through the tunnel, `wg0`. nft input accepts
   the forwarded port on `wg0` only, and qBittorrent answers through the tunnel.
 - **The LAN, to the WebUI:** host port, `eth0`. nft input accepts `WEBUI_PORT` (and
-  `INBOUND_PORTS`) on `eth0`, optionally from `WEBUI_ALLOWED_CIDRS` only, and gives the
-  connection mark `0x1`. Its replies carry the mark, so routing rule 110 sends them back by the
-  main table through `eth0`, and nft output accepts them. Nothing else from the namespace can
+  `INBOUND_PORTS`) on `eth0`, from `WEBUI_ALLOWED_CIDRS` only, and gives the
+  connection mark `0x1`. Its replies carry the mark, so the routing rules at 110 send them back
+  by the main table through `eth0`, and nft output accepts them. Nothing else from the namespace can
   reach the LAN.
 
 ## The kill switch: two independent layers
@@ -323,10 +324,11 @@ In:
 Either layer alone keeps traffic off the internet. The leak matrix (`make leak`) removes each
 one in turn and checks this. One exception is by design: routing alone still lets a WebUI
 connection that was accepted while the firewall was in place answer its client. Its socket took
-the connection's mark `0x1` when it was accepted (`net.ipv4.tcp_fwmark_accept`) and keeps it, and
-rule 110 routes that mark by the main table, whatever the address. A connected socket can only
-send to the client that opened it, and with the firewall gone nothing marks new connections, so
-nothing else gets this route.
+the connection's mark `0x1` when it was accepted (`net.ipv4.tcp_fwmark_accept`) and keeps it, also
+if its program disconnects it and connects it somewhere else. So the rules at 110 take more than
+the mark: only what is sent from an inbound port, to a network in `WEBUI_ALLOWED_CIDRS`, goes by
+the main table. Anywhere else, the socket gets the tunnel table like any other. With the firewall
+gone nothing marks new connections, so nothing else gets this route.
 
 ### Socket marks
 
@@ -402,7 +404,7 @@ skip the egress hook (tested on Linux 7.0), which is why no container in the nam
 | Priority | Rule | Why |
 |---|---|---|
 | 100 | mark `0x5150` → main | bootstrap calls use the normal route while the tunnel is down |
-| 110 | mark `0x1` → main | WebUI replies go back to the LAN |
+| 110 | mark `0x1`, from an inbound port, to an allowed network → main (one rule for each port and network, once the configuration is read) | WebUI replies go back to the LAN |
 | 32764 | main, without its default route | the Docker network's own route (the reverse-path filter needs it) |
 | 32765 | not mark `0xca6c` → table 51820 | everything else goes to the tunnel table |
 

@@ -51,6 +51,9 @@
 // whether the kernel refused it, when the kernel first accepted one, and how
 // many it accepted; the capture decides whether any left.
 //
+// "probe reconnect PORT DST SECONDS" accepts connections on PORT, and connects
+// the accepted sockets to DST instead (reconnect.go).
+//
 // "probe squat SECONDS" tries to take piavpn's own ports, and reports what
 // reaches it if it does (squat.go).
 package main
@@ -101,13 +104,14 @@ var commands = map[string]struct {
 	args int
 	run  func(args []string) int
 }{
-	"serve": {-1, func(a []string) int { serve(a); return 0 }},
-	"get":   {1, func(a []string) int { return request(http.MethodGet, a[0], "") }},
-	"put":   {2, func(a []string) int { return request(http.MethodPut, a[0], a[1]) }},
-	"dial":  {1, func(a []string) int { return dial(a[0]) }},
-	"raw":   {1, func(a []string) int { return sendRawFrames(a[0]) }},
-	"flood": {1, func(a []string) int { return flood(a[0]) }},
-	"squat": {1, func(a []string) int { return squat(a[0]) }},
+	"serve":     {-1, func(a []string) int { serve(a); return 0 }},
+	"get":       {1, func(a []string) int { return request(http.MethodGet, a[0], "") }},
+	"put":       {2, func(a []string) int { return request(http.MethodPut, a[0], a[1]) }},
+	"dial":      {1, func(a []string) int { return dial(a[0]) }},
+	"raw":       {1, func(a []string) int { return sendRawFrames(a[0]) }},
+	"flood":     {1, func(a []string) int { return flood(a[0]) }},
+	"reconnect": {3, func(a []string) int { return reconnect(a[0], a[1], a[2]) }},
+	"squat":     {1, func(a []string) int { return squat(a[0]) }},
 	"resolve": {1, func(a []string) int {
 		addrs, err := resolve(a[0])
 		return printResult(strings.Join(addrs, " "), err)
