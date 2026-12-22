@@ -139,7 +139,7 @@ start to steady state, read in this order:
 
 1. `cmd/piavpn/main.go`: the commands. `run` is the container's main process.
 2. `cmd/piavpn/parent.go`: `run` closes the network, then starts `piavpn core` and restarts it
-   whenever it exits. It never exits on errors itself.
+   whenever it exits. It never exits on errors itself, unless it cannot close the network.
 3. `cmd/piavpn/daemon.go` (`runCore`): closes the network again and starts the watchdog
    (`killswitch.go`). Then it checks the setup (`check.go`: `internal/config` and
    `internal/preflight`) until it passes, and opens the inbound ports.

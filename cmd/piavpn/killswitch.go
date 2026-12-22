@@ -25,13 +25,20 @@ const watchInterval = 30 * time.Second
 // route and no firewall.
 var errNetworkOpen = errors.New("neither the routing nor the firewall is in place")
 
+// errNoFirewall means the firewall could not be installed and none is in the
+// kernel from before, but the routing holds. That keeps traffic from the
+// internet, not from the Docker network, nor from what answers there for
+// internet addresses.
+var errNoFirewall = errors.New("only the routing is in place")
+
 // killSwitch is the fail-closed network: the firewall plus policy routing.
 // It is an interface so the daemon can be tested without root.
 type killSwitch interface {
 	// Close installs the routing, the fully closed firewall and, where the
 	// kernel can load it, the egress filter. Nothing is open to the LAN. It
 	// logs when the routing is in, which is when traffic is first held in.
-	// An error wrapping errNetworkOpen means nothing holds traffic in.
+	// An error wrapping errNetworkOpen means nothing holds traffic in, and
+	// one wrapping errNoFirewall that only the routing does.
 	Close(ctx context.Context, log *slog.Logger) error
 	// Apply applies a firewall spec (inbound ports, tunnel, ...), and the
 	// routing its inbound ports need.
@@ -137,20 +144,17 @@ func (k *systemKillSwitch) Close(ctx context.Context, log *slog.Logger) error {
 			errs = append(errs, fmt.Errorf("egress filter: %w", err))
 		}
 	}
+	err := errors.Join(errs...)
+	// A layer that could not be installed may be in the kernel already, from
+	// an earlier run.
 	switch {
-	case len(errs) == 0:
-		return nil
-	case routingErr != nil && firewallErr != nil && !k.anyLayerHolds(ctx):
-		return fmt.Errorf("%w: %w", errNetworkOpen, errors.Join(errs...))
+	case firewallErr == nil || len(firewall.VerifyLive(ctx, k.nft)) == 0:
+		return err
+	case routingErr == nil || len(netcfg.Check(k.nl, netcfg.Inbound{})) == 0:
+		return fmt.Errorf("%w: %w", errNoFirewall, err)
 	default:
-		return errors.Join(errs...)
+		return fmt.Errorf("%w: %w", errNetworkOpen, err)
 	}
-}
-
-// anyLayerHolds reports whether the firewall or the routing in the kernel,
-// perhaps left by an earlier run, keeps traffic in.
-func (k *systemKillSwitch) anyLayerHolds(ctx context.Context) bool {
-	return len(firewall.VerifyLive(ctx, k.nft)) == 0 || len(netcfg.Check(k.nl, netcfg.Inbound{})) == 0
 }
 
 func (k *systemKillSwitch) Apply(ctx context.Context, spec firewall.Spec) error {

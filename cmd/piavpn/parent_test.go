@@ -185,12 +185,37 @@ func TestParentExitsWhenTheNetworkCannotBeClosed(t *testing.T) {
 	}
 }
 
-// When one layer is in place the parent keeps retrying the other.
+// With the routing alone, the parent tries the firewall a few times, then
+// exits. No core runs meanwhile.
+func TestParentExitsWithoutAFirewall(t *testing.T) {
+	ks := useFakes(t, nil, "")
+	cores, _ := useFakeCores(t)
+	defer retryDelayForTest(retryDelayForTest(time.Millisecond))
+	ks.closeErr = fmt.Errorf("%w: firewall: operation not supported", errNoFirewall)
+	logs := &syncBuffer{}
+	if code := runParent(context.Background(), logs); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	if n := strings.Count(strings.Join(ks.log(), " "), "close"); n != firewallTries {
+		t.Errorf("tried %d times, want %d", n, firewallTries)
+	}
+	if !strings.Contains(logs.String(), "cannot install the firewall: exiting") {
+		t.Errorf("log does not say why:\n%s", logs)
+	}
+	select {
+	case <-cores:
+		t.Error("the core was started without a firewall")
+	default:
+	}
+}
+
+// While the firewall is in place the parent keeps retrying what is not, for
+// as long as it takes.
 func TestParentRetriesAPartlyClosedNetwork(t *testing.T) {
 	ks := useFakes(t, nil, "")
 	cores, _ := useFakeCores(t)
 	defer retryDelayForTest(retryDelayForTest(time.Millisecond))
-	ks.closeErrs = 2
+	ks.closeErrs = 2 * firewallTries
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
 	done := make(chan int)
@@ -200,8 +225,8 @@ func TestParentRetriesAPartlyClosedNetwork(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Errorf("exit code %d", code)
 	}
-	if n := strings.Count(logs.String(), "closing the network failed; retrying"); n != 2 {
-		t.Errorf("%d retries logged, want 2:\n%s", n, logs)
+	if n := strings.Count(logs.String(), "closing the network failed; retrying"); n != 2*firewallTries {
+		t.Errorf("%d retries logged, want %d:\n%s", n, 2*firewallTries, logs)
 	}
 }
 

@@ -119,3 +119,21 @@ firewall table gone, a rule on the mark alone sent it out of eth0, to the intern
 
 The rules do not name the protocol: only TCP connections ever get the mark, and the netlink library
 writes that field in a way the kernel logs a warning about on the host, once for every rule.
+
+## Update (2026-12): no firewall, no network
+
+Until now piavpn kept running, and trying, for as long as nft could install nothing: the routing
+alone keeps traffic from the internet. But a socket bound to eth0 gets a route to any address, and
+where something on the Docker network answers for internet addresses, its packets leave. The egress
+filter stops that only where nft works. So the parent now tries the firewall three times, 10
+seconds in all, and then exits, as it does when neither layer goes in.
+
+Exiting takes the network away from every container in the namespace: when the container that made
+it stops, Docker removes eth0 from it, also while others still use it. The leak matrix checks that
+("firewall cannot be installed"). Docker's restart policy then starts piavpn again, in a new
+namespace; the others stay in the old one, without an interface, until they are recreated.
+
+The price is that qBittorrent has to be recreated once the host is fixed. That is acceptable: it
+could not reach anything before either, and a host does not usually lose `nf_tables` while it runs.
+A firewall that was installed and fails later is another case: its table stays in the kernel, and
+the watchdog keeps trying to restore it.
