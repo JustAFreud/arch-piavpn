@@ -41,8 +41,8 @@ them without breaking what they run, and an old image must stay available to rol
 - **What reaches a release without a person:** Renovate automerges patch and digest updates
   after 3 days, and the signature-checked Arch base image weekly, once it is 3 days old (CI's
   base image age check: Renovate has no release dates for ghcr.io images); never the GitHub
-  Actions or the build images (BuildKit, the SBOM scanner). `scripts/renovate-check.sh`
-  enforces this.
+  Actions or the build images (BuildKit, the SBOM scanner), nor a security update, which it
+  opens at once, without the 3 days. `scripts/renovate-check.sh` enforces this.
 
 ## Alternatives considered
 - **A signing key in a repository secret.** It could leak or need rotating, and users would

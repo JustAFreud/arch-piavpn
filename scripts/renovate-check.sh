@@ -5,7 +5,8 @@
 #     age, or, for the Arch base image (Renovate has no release dates for
 #     ghcr.io images), by CI's base image age check, which must exist and be
 #     re-run on waiting pull requests;
-#   - GitHub Actions, BuildKit and its SBOM scanner are never automerged.
+#   - GitHub Actions, BuildKit and its SBOM scanner are never automerged;
+#   - nor are security updates: Renovate opens them without the wait.
 # Renovate applies packageRules in order, the later winning, so each
 # exception must come after the automerge rule.
 # shellcheck disable=SC2016 # the single-quoted $ are jq's, not the shell's
@@ -33,6 +34,10 @@ check "automerged updates wait a minimum release age" \
 check "every automerging rule waits a minimum release age, or is the Arch base image alone" \
   '[.packageRules[] | select(.automerge == true and (.minimumReleaseAge // "") == "")
     | select(.matchDepNames != ["ghcr.io/archlinux/archlinux"])] | length == 0'
+# Renovate's own defaults for security updates have no minimum release age, and
+# vulnerabilityAlerts is applied over every package rule.
+check "security updates, which do not wait, are not automerged" \
+  '.vulnerabilityAlerts.automerge == false'
 # grep_check DESCRIPTION FILE PATTERN: FILE has a line matching PATTERN.
 grep_check() {
   if grep -qE -- "$3" "$2"; then echo "ok    $1"; else echo "FAIL  $1" >&2; failed=1; fi

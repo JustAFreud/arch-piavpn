@@ -37,7 +37,7 @@
       "matchStrings": ["[A-Z0-9_]+_IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"]
     }
   ],
-  "vulnerabilityAlerts": { "labels": ["security"], "schedule": ["at any time"] },
+  "vulnerabilityAlerts": { "labels": ["security"], "automerge": false },
   "packageRules": [
     {
       "description": "Patch and digest updates merge automatically once they are 3 days old (time for a compromised release to be found and pulled) and every CI gate passes.",
