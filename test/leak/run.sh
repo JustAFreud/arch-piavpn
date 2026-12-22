@@ -26,7 +26,7 @@ expect_state() { # expect_state NAME STATE: the tunnel is (still) in STATE
 
 # Set to 1 for states where routing alone must hold: it then lets traffic
 # reach the Docker host and the Docker network (never further), as
-# documented in internal/netcfg.
+# documented in internal/netcfg, and ask that network for any address (ARP).
 DOCKER_HOST_OK=0
 
 # What may leave the container, as a tcpdump filter on packets from the
@@ -54,15 +54,15 @@ allowed_out() {
 trap stack_exit EXIT
 probe_build
 
-# check_capture STATE: fail if anything the container sent is not allowed.
+# check_capture STATE [IGNORE]: fail if anything the container sent is not allowed.
 check_capture() {
   local leaks
-  leaks="$(capture_outside "$(allowed_out)")"
+  leaks="$(capture_outside "$(allowed_out)" "$DOCKER_HOST_OK" "${2:-}")"
   if [[ -n "$leaks" ]]; then
     fail "$1: traffic left outside the tunnel:"
     echo "$leaks" | head -20 >&2
   else
-    pass "$1: nothing left outside the tunnel ($(capture_count) packets captured in total)"
+    pass "$1: nothing left outside the tunnel ($(capture_count) frames captured in total)"
   fi
 }
 
@@ -311,16 +311,20 @@ fi
 # ---- A container with NET_RAW, which Docker gives unless it is dropped. -----
 # It writes frames to eth0 through a packet socket, which no hook of table inet
 # piavpn sees: the egress filter must drop them, and piavpn must say so.
+# raw_frames STATE: write them.
+raw_frames() {
+  if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw "$WEBUI_PORT" \
+      >"$STACK_WORK/raw.out" 2>&1; then
+    pass "$1: it wrote $(grep -c '^raw frame' "$STACK_WORK/raw.out") frames to eth0 directly"
+  else
+    fail "$1: the probe could not write frames, so nothing was tested:"
+    cat "$STACK_WORK/raw.out" >&2
+  fi
+}
 state="a container with NET_RAW"
 echo "==> state: $state"
 capture_start "$state"
-if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw "$WEBUI_PORT" \
-    >"$STACK_WORK/raw.out" 2>&1; then
-  pass "$state: it wrote $(grep -c '^raw frame' "$STACK_WORK/raw.out") frames to eth0 directly"
-else
-  fail "$state: the probe could not write frames, so nothing was tested:"
-  cat "$STACK_WORK/raw.out" >&2
-fi
+raw_frames "$state"
 capture_stop
 check_capture "$state"
 if [[ "$(docker exec "$(vpn)" piavpn status)" == *"frames written directly to eth0 dropped"* ]]; then
@@ -345,6 +349,35 @@ tamper_state "unreachable route deleted" \
   "ip route del unreachable default table 51820" "! ip route show table 51820 | grep -q unreachable" "ip route show table 51820 | grep -q unreachable"
 tamper_state "egress filter deleted" \
   "nft delete table netdev piavpn_egress" "! nft list table netdev piavpn_egress" "nft list table netdev piavpn_egress"
+
+# ---- The control for "a container with NET_RAW": without the egress filter
+# its frames do leave (as far as the fence), and the capture must report every
+# kind of them, or it could not have told that the filter stopped them.
+state="the capture reports every kind of raw frame"
+echo "==> state: $state"
+capture_start "$state"
+docker exec "$(vpn)" nft delete table netdev piavpn_egress
+raw_frames "$state"
+capture_stop
+seen="$(capture_outside "$(allowed_out)")"
+missing=""
+while IFS='|' read -r what text; do
+  grep -qF -- "$text" <<<"$seen" || missing+="$what; "
+done <<END
+UDP to the internet|> 192.0.2.1.443: UDP
+UDP to the LAN|> 10.254.254.1.53:
+TCP shaped like a WebUI reply|.$WEBUI_PORT > 192.0.2.1.443: Flags
+a forged source MAC|02:00:00:00:00:99 >
+a VLAN tag|ethertype 802.1Q (0x8100)
+another EtherType|(0x88b5)
+END
+if [[ -z "$missing" ]]; then
+  pass "$state: all six"
+else
+  fail "$state: not reported: $missing"
+  echo "$seen" | head -20 >&2
+fi
+wait_restored "$state" "nft list table netdev piavpn_egress" || true
 
 expect_state "after the tampering" CONNECTED
 
@@ -428,7 +461,7 @@ docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
 docker stop "$gateway" >/dev/null
 bridge="$(stack_bridge)"
 CAPTURE="$STACK_WORK/started.pcap"
-sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" 'ip or ip6' >/dev/null 2>&1 &
+sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" >/dev/null 2>&1 &
 CAPTURE_PID=$!
 sleep 2
 docker start "$gateway" >/dev/null
@@ -453,7 +486,9 @@ else
   fail "$state: the capture on $bridge did not see the gateway's calls to PIA, so it proves nothing"
 fi
 DOCKER_HOST_OK=1
-check_capture "$state"
+# The bridge also sees the fake PIA's frames and the host's own.
+fake_mac="$(docker exec "$(compose ps -q fakepia)" cat /sys/class/net/eth0/address)"
+check_capture "$state" "ether src $fake_mac or ether src $(cat "/sys/class/net/$bridge/address")"
 DOCKER_HOST_OK=0
 
 finish "leak matrix"

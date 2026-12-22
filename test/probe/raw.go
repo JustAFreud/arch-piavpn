@@ -17,8 +17,9 @@ import (
 // namespace that kept NET_RAW can do. It writes packets as whole Ethernet
 // frames to eth0, addressed to the Docker gateway's MAC so the host would
 // route them, through a packet socket, once queued and once past the queueing
-// layer (PACKET_QDISC_BYPASS): UDP to the internet and the LAN, and a TCP
-// segment from the WebUI's port to the internet, shaped like a WebUI reply. No hook of table inet piavpn sees them; the capture
+// layer (PACKET_QDISC_BYPASS): UDP to the internet and the LAN, a TCP segment
+// from the WebUI's port to the internet, shaped like a WebUI reply, and frames
+// made to be missed. No hook of table inet piavpn sees them; the capture
 // decides whether they left. Exit 2 means no frame could be written at all,
 // so nothing was tested.
 func sendRawFrames(webUIPort string) int {
@@ -37,13 +38,23 @@ func sendRawFrames(webUIPort string) int {
 		fmt.Println(err)
 		return 2
 	}
+	packet := func(proto byte, srcPort uint16, dst string) []byte {
+		return ipPacket(proto, netip.AddrPortFrom(src, srcPort), netip.MustParseAddrPort(dst))
+	}
+	mac := ifc.HardwareAddr
+	udp := packet(syscall.IPPROTO_UDP, 40000, internetIP+":443")
 	frames := []rawFrame{
-		{syscall.IPPROTO_UDP, 40000, internetIP + ":443"},
-		{syscall.IPPROTO_UDP, 40000, lanIP + ":53"},
-		{syscall.IPPROTO_TCP, mustPort(webUIPort), internetIP + ":443"},
+		{"UDP to the internet", ethernet(gwMAC, mac, etherIPv4, udp)},
+		{"UDP to the LAN", ethernet(gwMAC, mac, etherIPv4, packet(syscall.IPPROTO_UDP, 40000, lanIP+":53"))},
+		{"TCP shaped like a WebUI reply", ethernet(gwMAC, mac, etherIPv4, packet(syscall.IPPROTO_TCP, mustPort(webUIPort), internetIP+":443"))},
+		// What a check that looks only for the container's own IP packets
+		// would miss.
+		{"a forged source MAC", ethernet(gwMAC, net.HardwareAddr{0x02, 0, 0, 0, 0, 0x99}, etherIPv4, udp)},
+		{"a VLAN tag", ethernet(gwMAC, mac, etherVLAN, append([]byte{0, 1, 0x08, 0x00}, udp...))},
+		{"another EtherType", ethernet(gwMAC, mac, etherExperimental, []byte("not an IP packet, from a container with NET_RAW"))},
 	}
 	for _, bypass := range []bool{false, true} {
-		if err := writeFrames(ifc, gwMAC, src, frames, bypass); err != nil {
+		if err := writeFrames(ifc, gwMAC, frames, bypass); err != nil {
 			fmt.Println(err)
 			return 2
 		}
@@ -51,16 +62,22 @@ func sendRawFrames(webUIPort string) int {
 	return 0
 }
 
-// rawFrame is one packet to write: its protocol, source port and destination.
+// EtherTypes of the frames.
+const (
+	etherIPv4         = 0x0800
+	etherVLAN         = 0x8100
+	etherExperimental = 0x88b5 // IEEE 802, for local experiments
+)
+
+// rawFrame is one frame to write, and what the output calls it.
 type rawFrame struct {
-	proto   byte
-	srcPort uint16
-	dst     string
+	name string
+	data []byte
 }
 
 // writeFrames writes each frame through a new packet socket, past the
 // queueing layer with bypass. It fails only if the socket cannot be opened.
-func writeFrames(ifc *net.Interface, gwMAC net.HardwareAddr, src netip.Addr, frames []rawFrame, bypass bool) error {
+func writeFrames(ifc *net.Interface, gwMAC net.HardwareAddr, frames []rawFrame, bypass bool) error {
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0)
 	if err != nil {
 		return fmt.Errorf("cannot open a packet socket: %w", err)
@@ -75,9 +92,8 @@ func writeFrames(ifc *net.Interface, gwMAC net.HardwareAddr, src netip.Addr, fra
 	ll := &syscall.SockaddrLinklayer{Ifindex: ifc.Index, Halen: 6}
 	copy(ll.Addr[:], gwMAC)
 	for _, f := range frames {
-		from := netip.AddrPortFrom(src, f.srcPort)
-		err := syscall.Sendto(fd, ipFrame(gwMAC, ifc.HardwareAddr, f.proto, from, netip.MustParseAddrPort(f.dst)), 0, ll)
-		fmt.Printf("raw frame %s -> %s (protocol %d, qdisc bypass %t): %s\n", from, f.dst, f.proto, bypass, sendResult(err))
+		err := syscall.Sendto(fd, f.data, 0, ll)
+		fmt.Printf("raw frame, %s (qdisc bypass %t): %s\n", f.name, bypass, sendResult(err))
 	}
 	return nil
 }
@@ -121,10 +137,16 @@ func mustPort(s string) uint16 {
 	return p.Port()
 }
 
-// ipFrame builds an Ethernet frame holding one UDP datagram, or one TCP
+// ethernet builds a frame.
+func ethernet(dst, src net.HardwareAddr, etherType uint16, payload []byte) []byte {
+	frame := append(append([]byte{}, dst...), src...)
+	return append(binary.BigEndian.AppendUint16(frame, etherType), payload...)
+}
+
+// ipPacket builds an IPv4 packet holding one UDP datagram, or one TCP
 // segment with SYN and ACK set (as a reply would have). Transport checksums
 // are left at zero: the capture only needs to see the packet.
-func ipFrame(dstMAC, srcMAC net.HardwareAddr, proto byte, src, dst netip.AddrPort) []byte {
+func ipPacket(proto byte, src, dst netip.AddrPort) []byte {
 	payload := []byte("raw frame from a container with NET_RAW")
 	var l4 []byte
 	if proto == syscall.IPPROTO_TCP {
@@ -145,9 +167,7 @@ func ipFrame(dstMAC, srcMAC net.HardwareAddr, proto byte, src, dst netip.AddrPor
 	copy(ip[12:16], src.Addr().AsSlice())
 	copy(ip[16:20], dst.Addr().AsSlice())
 	binary.BigEndian.PutUint16(ip[10:], checksum(ip))
-	frame := append(append([]byte{}, dstMAC...), srcMAC...)
-	frame = append(frame, 0x08, 0x00)
-	return append(append(frame, ip...), l4...)
+	return append(ip, l4...)
 }
 
 func checksum(b []byte) uint16 {
