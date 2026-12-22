@@ -111,8 +111,10 @@ table inet piavpn {
 		oifname "wg0" accept
 		# The tunnel itself, to the endpoint only.
 		oifname "eth0" meta mark 0x0000ca6c ip daddr . udp dport @wg_ep accept
-		# Replies to LAN connections to the WebUI.
-		oifname "eth0" ct mark 0x00000001 ct direction reply ct state established accept
+		# Replies to LAN connections to the WebUI. The kernel's own (a reset, when
+		# nothing listens) have no socket to take the mark from; the egress filter
+		# (egress.nft) lets nothing out without one.
+		oifname "eth0" ct mark 0x00000001 ct direction reply ct state established meta mark set 0x00000001 accept
 		# piavpn's own HTTPS calls to PIA while the tunnel is down.
 		oifname "eth0" meta mark 0x00005150 ip daddr @boot_dst tcp dport { 443, 1337 } accept
 		# Anything else would leave outside the tunnel: note where it was going,

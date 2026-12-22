@@ -92,7 +92,8 @@ privileges, so these limits are tested, not assumed:
 | Layer left | Internet | Docker host and Docker network | Restored by the watchdog |
 |---|---|---|---|
 | Firewall and routing | blocked | only WebUI replies | not needed |
-| Routing only (firewall table deleted) | blocked (no route), except WebUI connections already open, to their client | reachable | within 30 s |
+| Routing and the egress filter (firewall table deleted) | blocked (no route; a socket bound to eth0: dropped by the egress filter), except WebUI connections already open, to their client | blocked by the egress filter | within 30 s |
+| Routing only (nft installs nothing, or, with the firewall table deleted, Linux before 5.16) | blocked (no route), except for a socket bound to eth0 when something on the Docker network answers ARP for internet addresses (proxy ARP on the host, some macvlan networks) | reachable | when nft works again |
 | Firewall only (routing rule or unreachable route deleted) | blocked (dropped) | blocked | within 30 s |
 
 Removing a layer needs `NET_ADMIN` in the vpn container, which qBittorrent does not have (T07).

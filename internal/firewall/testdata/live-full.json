@@ -938,6 +938,16 @@
             }
           },
           {
+            "mangle": {
+              "key": {
+                "meta": {
+                  "key": "mark"
+                }
+              },
+              "value": 1
+            }
+          },
+          {
             "accept": null
           }
         ]

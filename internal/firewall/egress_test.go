@@ -37,7 +37,7 @@ func TestVerifyEgressFindsChanges(t *testing.T) {
 		`{"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "udp"}}, {"accept": null}]}}, `
 	const jump = `{"rule": {"family": "netdev", "table": "piavpn_egress", "chain": "eth0", "handle": 9, "expr": [` +
 		`{"jump": {"target": "elsewhere"}}]}}, `
-	firstRule := `{"rule": {"family": "netdev", "table": "piavpn_egress", "chain": "eth0", "handle": 3`
+	firstRule := `{"rule": {"family": "netdev", "table": "piavpn_egress", "chain": "eth0", "handle": 5`
 	tests := []struct {
 		name, old, new, want string
 	}{
@@ -48,6 +48,8 @@ func TestVerifyEgressFindsChanges(t *testing.T) {
 		{"chain renamed", `"name": "eth0", "handle": 1`, `"name": "other", "handle": 1`, "chain eth0 is missing"},
 		{"an accept of its own", firstRule, anyUDP + firstRule, "accept rule is not one of the allowed ones"},
 		{"a jump", firstRule, jump + firstRule, "passes packets on"},
+		{"any routed packet, whatever its mark", `{"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": {"set": [1, 20816, 51820]}}}, `, ``, "accept rule is not one of the allowed ones"},
+		{"another mark", `"set": [1, 20816, 51820]`, `"set": [0, 1, 20816, 51820]`, "accept rule is not one of the allowed ones"},
 		{"another realm", `"right": "cosmos"`, `"right": 7`, "accept rule is not one of the allowed ones"},
 	}
 	for _, tt := range tests {
