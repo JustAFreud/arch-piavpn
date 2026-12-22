@@ -98,7 +98,7 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
    which adds each address to the set just before it dials it; nothing else opens the set. Each
    call makes a new connection: one kept from an earlier attempt would be cut by this reset and
    hang. From step 6 until the next attempt or a stop, the same calls (a token renewed after a
-   401, a server list asked for over the control API) go through the tunnel instead, and the
+   401, a server list asked for over the command socket) go through the tunnel instead, and the
    set stays empty: the supervisor makes that choice for each call, under the lock it changes
    the firewall with.
 2. The server list: reused for 6 hours, fetched through DoH and verified with PIA's pinned key,

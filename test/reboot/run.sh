@@ -4,8 +4,9 @@
 # network together, without waiting for the gateway to be healthy. Two of
 # them act from their first instant (test/reboot/compose.members.yaml):
 #   - "flood" sends to the internet and the LAN every millisecond. Its first
-#     send must be refused, and nothing it sends may be seen outside the
-#     tunnel (a capture on every host interface);
+#     send must be refused (or come so late that the tunnel is up), and
+#     nothing it sends may be seen outside the tunnel (a capture on every
+#     host interface);
 #   - "squat" tries to take piavpn's own ports (DNS, the control API); it
 #     must take none, and receive nothing.
 # After each restart every container must be in the gateway's new network
@@ -115,6 +116,7 @@ else
 fi
 
 margins=()
+exercised=0
 for round in $(seq 1 "$ROUNDS"); do
   echo "==> daemon restart $round of $ROUNDS"
   before="$(started "$gateway")"
@@ -150,10 +152,18 @@ for round in $(seq 1 "$ROUNDS"); do
   echo "      network closed +$(ms "$vpn_started" "$closed") ms; flood started +$(ms "$vpn_started" "$(started "$flood")") ms," \
     "first send +$(ms "$vpn_started" "$first_at") ms ($margin ms after the close), $verdict"
 
+  # A send the kernel accepts after the close went into the tunnel, which
+  # is up a moment later: a member that started late, on a busy machine. It
+  # shows nothing about the race, and the capture below still decides whether
+  # anything left.
   if [[ "$verdict" == refused ]]; then
+    exercised=$((exercised + 1))
     pass "round $round: the first send was refused"
-  else
+  elif ((margin < 0)); then
+    exercised=$((exercised + 1))
     fail "round $round: the first send was accepted, before the kill switch was in"
+  else
+    echo "      the first send came late, with the tunnel up: this round did not test the race"
   fi
   leaked="$(captured)"
   if [[ "$leaked" == 0 ]]; then
@@ -186,6 +196,11 @@ for round in $(seq 1 "$ROUNDS"); do
   fi
 done
 
+if ((exercised > 0)); then
+  pass "$exercised of $ROUNDS rounds tested the race between the first send and the kill switch"
+else
+  fail "no round tested the race: every first send came after the tunnel was up"
+fi
 if ((${#margins[@]} > 0)); then
   echo "first send after the close, ms: ${margins[*]} (smallest $(printf '%s\n' "${margins[@]}" | sort -n | awk 'NR == 1'))"
 fi
