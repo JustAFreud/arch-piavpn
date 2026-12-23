@@ -25,7 +25,8 @@ decide() { echo "$2" >&2; echo "release=$1"; exit 0; }
 # verify it. Keep in step with the Dockerfile and release.yml.
 IMAGE_INPUTS=(
   Dockerfile go.mod go.sum cmd internal assets tools.env
-  scripts/next-date-tag.sh scripts/verify-release.sh .github/workflows/release.yml
+  scripts/install-tool.sh scripts/verify-base-image.sh scripts/next-date-tag.sh
+  scripts/verify-release.sh .github/workflows/release.yml
   ':(exclude,glob)**/*_test.go' ':(exclude,glob)**/testdata/**'
 )
 

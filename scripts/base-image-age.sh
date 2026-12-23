@@ -23,7 +23,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 min_age=$((3 * 24 * 3600))
-cosign="${COSIGN:-cosign}"
 
 self_test=0
 if [[ "${1:-}" == --self-test ]]; then
@@ -34,14 +33,10 @@ image="${1:-$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile)}"
 [[ -n "$image" ]] || { echo "FAIL  no BASE_IMAGE in the Dockerfile" >&2; exit 1; }
 
 # signed_at IMAGE: when Rekor first logged a signature of IMAGE by Arch
-# Linux's release pipeline (Unix time). The identity is the one the image
-# job in ci.yml and release.yml verify.
+# Linux's release pipeline (Unix time).
 signed_at() {
   local out
-  if ! out="$("$cosign" verify "$1" \
-    --certificate-oidc-issuer https://gitlab.archlinux.org \
-    --certificate-identity-regexp '^https://gitlab\.archlinux\.org/archlinux/archlinux-docker//\.gitlab-ci\.yml@refs/tags/v[0-9.]+$' \
-    2>/dev/null)"; then
+  if ! out="$(scripts/verify-base-image.sh "$1" 2>/dev/null)"; then
     echo "FAIL  $1 is not signed by Arch Linux's release pipeline" >&2
     return 1
   fi

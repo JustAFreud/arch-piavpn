@@ -31,15 +31,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Load pinned tool versions
-        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - name: Install golangci-lint (checksum-verified)
-        run: |
-          name="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-amd64"
-          curl -fsSL -o "$RUNNER_TEMP/golangci-lint.tar.gz" \
-            "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${name}.tar.gz"
-          echo "${GOLANGCI_LINT_SHA256}  $RUNNER_TEMP/golangci-lint.tar.gz" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/golangci-lint.tar.gz" --strip-components=1 "${name}/golangci-lint"
+        run: scripts/install-tool.sh golangci-lint "$RUNNER_TEMP"
       - name: golangci-lint
         run: '"$RUNNER_TEMP/golangci-lint" run ./...'
       - name: Every Go function has a use (deadcode)
@@ -137,11 +130,7 @@ jobs:
       - name: hadolint
         run: docker run --rm -i "$HADOLINT_IMAGE" < Dockerfile
       - name: Install Trivy (checksum-verified)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/trivy.tar.gz" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/trivy.tar.gz" trivy
+        run: scripts/install-tool.sh trivy "$RUNNER_TEMP"
       - name: trivy config
         run: '"$RUNNER_TEMP/trivy" config --severity HIGH,CRITICAL --exit-code 1 .'
 
@@ -154,29 +143,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Load pinned tool versions
-        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - name: Install cosign (checksum-verified)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/cosign" \
-            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
-          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/cosign"
+        run: scripts/install-tool.sh cosign "$RUNNER_TEMP"
       - name: Verify the base image was signed by Arch Linux's release pipeline
-        run: |
-          base="$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile)"
-          "$RUNNER_TEMP/cosign" verify "$base" \
-            --certificate-oidc-issuer https://gitlab.archlinux.org \
-            --certificate-identity-regexp '^https://gitlab\.archlinux\.org/archlinux/archlinux-docker//\.gitlab-ci\.yml@refs/tags/v[0-9.]+$' \
-            > /dev/null
+        run: COSIGN="$RUNNER_TEMP/cosign" scripts/verify-base-image.sh > /dev/null
       - name: Build
         run: docker build --build-arg "VERSION=${GITHUB_SHA::12}" -t arch-piavpn:test .
       - name: Install Trivy (checksum-verified)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/trivy.tar.gz" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/trivy.tar.gz" trivy
+        run: scripts/install-tool.sh trivy "$RUNNER_TEMP"
       - name: Scan for fixable HIGH and CRITICAL vulnerabilities
         run: '"$RUNNER_TEMP/trivy" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 arch-piavpn:test'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -337,14 +311,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Load pinned tool versions
-        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - name: Install cosign (checksum-verified)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/cosign" \
-            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
-          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/cosign"
+        run: scripts/install-tool.sh cosign "$RUNNER_TEMP"
       - name: The check holds an image signed less than 3 days ago
         run: COSIGN="$RUNNER_TEMP/cosign" scripts/base-image-age.sh --self-test
       - name: The base image was signed by Arch Linux at least 3 days ago
