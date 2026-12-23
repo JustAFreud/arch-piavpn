@@ -66,43 +66,39 @@ func setup(t *testing.T) *Firewall {
 	return fw
 }
 
+// sockOpt is a socket's Control that runs set on it before it is used.
+func sockOpt(set func(fd int) error) func(_, _ string, c syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) { serr = set(int(fd)) }); err != nil {
+			return err
+		}
+		return serr
+	}
+}
+
+// withMark gives the socket a mark (0: none, as any socket has).
+func withMark(mark int) func(_, _ string, c syscall.RawConn) error {
+	return sockOpt(func(fd int) error { return syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_MARK, mark) })
+}
+
 // sendUDP sends one datagram with the given socket mark (0: none) and
 // returns the send error. A firewall drop on output shows up as EPERM.
 func sendUDP(t *testing.T, mark int, dst string) error {
 	t.Helper()
-	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) {
-			if mark != 0 {
-				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
-			}
-		}); err != nil {
-			return err
-		}
-		return serr
-	}}
-	conn, err := d.DialContext(context.Background(), "udp4", dst)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	_, err = conn.Write([]byte("leak-test"))
-	return err
+	return sendUDPFrom(net.Dialer{Control: withMark(mark)}, dst)
 }
 
 // sendUDPBound sends one datagram from a socket bound to an interface with
 // SO_BINDTODEVICE, which any process may do (qBittorrent binds to wg0 this way).
 func sendUDPBound(t *testing.T, dev, dst string) error {
 	t.Helper()
-	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) {
-			serr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, dev)
-		}); err != nil {
-			return err
-		}
-		return serr
-	}}
+	return sendUDPFrom(net.Dialer{Control: sockOpt(func(fd int) error {
+		return syscall.SetsockoptString(fd, syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, dev)
+	})}, dst)
+}
+
+func sendUDPFrom(d net.Dialer, dst string) error {
 	conn, err := d.DialContext(context.Background(), "udp4", dst)
 	if err != nil {
 		return err
@@ -116,15 +112,7 @@ func sendUDPBound(t *testing.T, dev, dst string) error {
 // dropped the SYN; a timeout means it left (nothing answers on the dummy link).
 func connectTCP(t *testing.T, mark int, dst string) error {
 	t.Helper()
-	d := net.Dialer{Timeout: 300 * time.Millisecond, Control: func(_, _ string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) {
-			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
-		}); err != nil {
-			return err
-		}
-		return serr
-	}}
+	d := net.Dialer{Timeout: 300 * time.Millisecond, Control: withMark(mark)}
 	conn, err := d.DialContext(context.Background(), "tcp4", dst)
 	if err == nil {
 		_ = conn.Close()
@@ -150,19 +138,11 @@ func TestLiveApplyPassesVerify(t *testing.T) {
 // by eth0, so a test can tell whether a packet was dropped or really left.
 func counters(t *testing.T) (blocked, sent int) {
 	t.Helper()
-	out := sh(t, "nft list counter inet piavpn blocked_egress; cat /sys/class/net/eth0/statistics/tx_packets")
-	fields := strings.Fields(out)
-	for i, f := range fields {
-		if f == "packets" && i+1 < len(fields) {
-			if _, err := fmt.Sscan(fields[i+1], &blocked); err != nil {
-				t.Fatalf("parsing the counter: %v", err)
-			}
-		}
+	_, count, _ := strings.Cut(sh(t, "nft list counter inet piavpn blocked_egress"), "packets ")
+	if _, err := fmt.Sscan(count, &blocked); err != nil {
+		t.Fatalf("parsing the counter: %v", err)
 	}
-	if _, err := fmt.Sscan(fields[len(fields)-1], &sent); err != nil {
-		t.Fatalf("parsing tx_packets: %v", err)
-	}
-	return blocked, sent
+	return blocked, txPackets(t)
 }
 
 // TCP drops cannot be seen in the connect error (the kernel just retries),
@@ -210,17 +190,7 @@ func TestLiveEgressRules(t *testing.T) {
 // listenConfig makes listening sockets with a mark (0: none), as "piavpn
 // run" makes its own with MarkListener.
 func listenConfig(mark int) net.ListenConfig {
-	return net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) {
-			if mark != 0 {
-				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
-			}
-		}); err != nil {
-			return err
-		}
-		return serr
-	}}
+	return net.ListenConfig{Control: withMark(mark)}
 }
 
 // udpAnswered: a datagram to dst comes back from an echo server there.

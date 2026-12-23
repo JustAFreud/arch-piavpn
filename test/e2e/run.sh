@@ -52,8 +52,7 @@ dns_via_tunnel() {
   grep -q "dns: $1 query for $DNS_NAME from $(vpn_status "tunnel ip"):" <<<"$logs"
 }
 
-fakepia_id() { compose ps -q fakepia; }
-pf() { docker exec "$(fakepia_id)" fakepia pf "$@" >/dev/null; } # change the fake's port forwarding
+pf() { fakepia pf "$@"; } # change the fake's port forwarding
 fakepia_logs() { compose logs fakepia 2>&1; }
 
 # wait_port_error TEXT: wait until "piavpn status" shows a port error with TEXT.
@@ -94,7 +93,7 @@ else
 fi
 
 echo "==> core killed"
-tokens_before="$(docker exec "$(compose ps -q fakepia)" fakepia tokens)"
+tokens_before="$(fakepia tokens)"
 # All the while, a program in the namespace tries to take piavpn's own ports:
 # the parent holds them while the core restarts (cmd/piavpn/ports.go).
 squatter 30
@@ -107,7 +106,7 @@ if wait_new_tunnel "$tunnel_ip"; then
   expect "health" "$(healthy)" healthy
   # The token is kept under /run, which outlives the core.
   expect "the restarted core reuses the token (no new login)" \
-    "$(docker exec "$(compose ps -q fakepia)" fakepia tokens)" "$tokens_before"
+    "$(fakepia tokens)" "$tokens_before"
   expect "DNS answers on the same socket" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
 fi
 expect "the state volume holds no token" \
@@ -297,8 +296,7 @@ if first="$(wait_port "")"; then
   expect "the same on the older route" "$(in_vpn get "$API/openvpn/portforwarded")" "{\"port\":$first}"
   expect "the VPN status" "$(in_vpn get "$API/vpn/status")" '{"status":"running"}'
   expect "the public IP route names the region" "$(in_vpn get "$API/publicip/ip")" '{"city":"","country":"","public_ip":"","region":"uk"}'
-  vpn_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)")"
-  expect "the control API is closed to the LAN" "$(curl -s -m 3 "http://$vpn_ip:8000/v1/portforward" || true)" ""
+  expect "the control API is closed to the LAN" "$(curl -s -m 3 "http://$(vpn_ip):8000/v1/portforward" || true)" ""
   expect "and to the tunnel" "$(from_fakepia get "http://$(vpn_status "tunnel ip"):8000/v1/portforward")" ""
   expect "a bad request changes nothing" "$(in_vpn put "$API/vpn/status" '{"status":"paused"}')$(vpn_status state)" \
     '{"error":"status must be \"running\" or \"stopped\""}CONNECTED'
@@ -367,7 +365,7 @@ stack_init "$IMAGE" piavpn-e2e FAKEPIA_TOKEN_STATUS=502
 stack_up -d vpn
 if wait_for 90 status_has "last error" "HTTP 502"; then
   pass "the failure is reported"
-  docker exec "$(fakepia_id)" fakepia token-status 0
+  fakepia token-status 0
   if wait_status CONNECTED 120; then
     pass "connected once PIA answers again"
     expect "traffic goes through the tunnel" "$(through_tunnel)" "$(vpn_status "tunnel ip")"

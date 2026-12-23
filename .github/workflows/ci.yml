@@ -133,7 +133,6 @@ jobs:
       - name: Load pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - name: hadolint
-        if: hashFiles('Dockerfile') != ''
         run: docker run --rm -i "$HADOLINT_IMAGE" < Dockerfile
       - name: Install Trivy (checksum-verified)
         run: |

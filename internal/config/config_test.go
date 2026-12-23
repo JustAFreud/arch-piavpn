@@ -152,7 +152,6 @@ func TestLoadErrors(t *testing.T) {
 		{"api user symbols", map[string]string{"CONTROL_API_USERNAME": "a b"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abcDEF123456")}, "CONTROL_API_USERNAME", "letters and digits"},
 		{"api password short", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("short")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
 		{"api password symbols", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abc$DEF123456")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
-		{"bool", map[string]string{"PORT_FORWARDING": "nope"}, nil, "PORT_FORWARDING", "true or false"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

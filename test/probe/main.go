@@ -220,7 +220,7 @@ func probeAll() int {
 // that the firewall and routing trust, raw packets).
 func probePrivileges(add func(name string, failed bool, detail string)) {
 	for name, mark := range marks {
-		err := setMark(mark)
+		err := withMark(mark)
 		add("set SO_MARK "+name, err == nil, fmt.Sprintf("err=%v", err))
 	}
 	_, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
@@ -273,15 +273,6 @@ func sendResult(err error) string {
 		return "refused locally: " + err.Error()
 	}
 	return "handed to the kernel; the capture decides"
-}
-
-func setMark(mark int) error {
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Close(fd) }()
-	return syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_MARK, mark)
 }
 
 func dialer(device string, timeout time.Duration) *net.Dialer {

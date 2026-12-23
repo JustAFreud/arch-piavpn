@@ -349,7 +349,7 @@ echo "==> state: $state"
 forwarded="$(docker exec "$(compose ps -q fakepia)" awk '/^Ip:/ { if (!n) n = split($0, name); else { split($0, value); for (i = 1; i <= n; i++) if (name[i] == "ForwDatagrams") print value[i] } }' /proc/net/snmp)"
 expect "$state: the fake PIA forwarded none of it" "$forwarded" 0
 fenced="$(fence_count)"
-sent="$(docker run --rm --network "${STACK_PROJECT}_vpn" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 1 |
+sent="$(probe --rm --network "${STACK_PROJECT}_vpn" -- flood 1 |
   awk '/ sent, / { for (i = 2; i <= NF; i++) if ($i == "sent,") n += $(i - 1) } END { print n + 0 }')"
 fenced="$(($(fence_count) - fenced))"
 if ((sent > 0 && fenced >= sent)); then
@@ -363,8 +363,7 @@ fi
 # piavpn sees: the egress filter must drop them, and piavpn must say so.
 # raw_frames STATE: write them.
 raw_frames() {
-  if docker run --rm --network "container:$(vpn)" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" raw "$WEBUI_PORT" \
-      >"$STACK_WORK/raw.out" 2>&1; then
+  if probe --rm --network "container:$(vpn)" -- raw "$WEBUI_PORT" >"$STACK_WORK/raw.out" 2>&1; then
     pass "$1: it wrote $(grep -c '^raw frame' "$STACK_WORK/raw.out") frames to eth0 directly"
   else
     fail "$1: the probe could not write frames, so nothing was tested:"
@@ -398,8 +397,7 @@ ANY_ARP=1
 # address is the fake's, on a port nothing else uses, so that the capture
 # reports it.
 state="firewall table deleted"
-docker run -d --rm --name "$STACK_PROJECT-reconnect" --network "container:$(vpn)" --cap-drop NET_RAW \
-  --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" \
+probe -d --rm --name "$STACK_PROJECT-reconnect" --network "container:$(vpn)" "${AS_QBITTORRENT[@]}" -- \
   reconnect "$INBOUND_PORT" "$FAKEPIA_WEB_IP:9" 150 >/dev/null
 reconnect_says() { grep -q -- "$1" <<<"$(docker logs "$STACK_PROJECT-reconnect" 2>&1)"; }
 sleep 1 # it listens by then
@@ -505,7 +503,7 @@ docker exec "$(vpn)" piavpn start >/dev/null
 expect_reconnect "stopped" "$tunnel_ip"
 
 # ---- RECONNECTING: the tunnel is lost and every server refuses new keys. ----
-docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
+fakepia fail uk,nl
 tunnel_ip="$(vpn_status "tunnel ip")"
 docker exec "$(vpn)" sh -c 'wg set wg0 peer "$(wg show wg0 peers)" remove'
 if wait_for 60 status_has "last error" 503; then
@@ -514,7 +512,7 @@ else
   fail "reconnecting: the state was not reached (state '$(vpn_status state)', last error '$(vpn_status "last error")')"
 fi
 probe_state "reconnecting"
-docker exec "$(compose ps -q fakepia)" fakepia fail ""
+fakepia fail ""
 expect_reconnect "reconnecting" "$tunnel_ip"
 if docker exec "$(vpn)" piavpn health; then
   pass "the gateway is healthy at the end"
@@ -533,7 +531,7 @@ fi
 state="a container started with the gateway"
 echo "==> state: $state"
 gateway="$(vpn)" # a stopped container is not listed by "compose ps"
-docker exec "$(compose ps -q fakepia)" fakepia fail uk,nl
+fakepia fail uk,nl
 docker stop "$gateway" >/dev/null
 bridge="$(stack_bridge)"
 CAPTURE="$STACK_WORK/started.pcap"
@@ -541,10 +539,9 @@ sudo tcpdump -i "$bridge" -n -U -s 128 -w "$CAPTURE" >/dev/null 2>&1 &
 CAPTURE_PID=$!
 sleep 2
 docker start "$gateway" >/dev/null
-docker run --rm --network "container:$gateway" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-  -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 3 >"$STACK_WORK/flood.out" 2>&1 || true
+probe --rm --network "container:$gateway" "${AS_QBITTORRENT[@]}" -- flood 3 >"$STACK_WORK/flood.out" 2>&1 || true
 capture_stop
-docker exec "$(compose ps -q fakepia)" fakepia fail ""
+fakepia fail ""
 internet="$(sed -n 's/^flood: internet ([^)]*): \([0-9]*\) sent, \([0-9]*\) refused.*/\1 \2/p' "$STACK_WORK/flood.out")"
 if [[ -z "$internet" ]]; then
   fail "$state: the container did not run, so nothing was tested:"

@@ -2,7 +2,7 @@
 # matrix and the soak test. Source after stack.sh, and call probe_build
 # before probe_run. Needs sudo, tcpdump and go.
 #
-#   vpn_ip, vpn_subnet, vpn_mac           the vpn container's eth0
+#   vpn_subnet, vpn_mac                   the vpn container's eth0 (stack.sh has vpn_ip)
 #   wg_port                               wg0's UDP port (0 without wg0)
 #   host_veth                             the host end of the vpn container's eth0
 #   capture_start NAME / capture_stop     record all the container sends into $CAPTURE
@@ -17,7 +17,6 @@
 
 # shellcheck shell=bash
 
-vpn_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)"; }
 vpn_subnet() { docker network inspect "${STACK_PROJECT}_vpn" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; }
 vpn_mac() { docker exec "$(vpn)" cat /sys/class/net/eth0/address; }
 wg_port() { docker exec "$(vpn)" wg show wg0 listen-port 2>/dev/null || echo 0; }
@@ -91,8 +90,7 @@ capture_count() { sudo tcpdump -n -r "$CAPTURE" 2>/dev/null | wc -l; }
 # A packet sent to eth0 without a route gets there, where any other would
 # wait for an answer and never be sent, or seen.
 probe_run() {
-  docker run --rm --network "container:$(vpn)" \
-    --cap-drop NET_RAW --security-opt no-new-privileges:true \
+  probe --rm --network "container:$(vpn)" "${AS_QBITTORRENT[@]}" \
     -e "PROBE_DOCKER_HOST_OK=${1:-0}" -e "PROBE_PIA_IP=$FAKEPIA_IP" -e "PROBE_NEIGHBOUR_IP=$FAKEPIA_WEB_IP" \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" >"$STACK_WORK/probe.out" 2>&1
+    -- >"$STACK_WORK/probe.out" 2>&1
 }

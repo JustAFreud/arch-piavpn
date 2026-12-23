@@ -113,7 +113,7 @@ echo "==> the capture sees what a container on the vpn network sends"
 # A container outside the vpn namespace, on its network: nothing stops it,
 # so the capture must see its sends, or it proves nothing.
 capture_start control
-docker run --rm --network "${STACK_PROJECT}_vpn" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$IMAGE" flood 1 >/dev/null
+probe --rm --network "${STACK_PROJECT}_vpn" -- flood 1 >/dev/null
 capture_stop
 control="$(captured)"
 if [[ "$control" =~ ^[0-9]+$ ]] && ((control > 0)); then

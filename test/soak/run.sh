@@ -37,7 +37,6 @@ DNS_NAME=dns-test.fakepia.test
 DNS_ANSWER=192.0.2.53
 TUNNEL_SITE=http://10.13.128.1/   # the fake's web server, inside the tunnel only
 
-fakepia() { docker exec "$(compose ps -q fakepia)" fakepia "$@" >/dev/null; }
 in_core() { docker exec "$(vpn)" sh -c "$1"; }
 
 cleanup() {
