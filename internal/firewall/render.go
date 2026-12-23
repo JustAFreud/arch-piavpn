@@ -30,7 +30,7 @@ const (
 // closed ruleset installed at startup, before the configuration is read.
 type Spec struct {
 	InboundPorts  []uint16       // TCP ports the LAN may reach (WebUI first)
-	WebUISources  []netip.Prefix // empty: any source
+	WebUISources  []netip.Prefix // empty: none
 	WGEndpoint    netip.AddrPort // invalid: no tunnel yet
 	BootstrapIPs  []netip.Addr   // PIA and DoH addresses for bootstrap calls
 	ForwardedPort uint16         // 0: none

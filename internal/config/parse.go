@@ -83,9 +83,13 @@ const homeNetworks = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
 // parseCIDRList accepts IPv4 networks such as 192.168.1.0/24. A bare address
 // means that single host. IPv6 is refused because the container disables it.
 // A network inside another one listed is left out: it adds nothing, and nft
-// refuses overlapping networks.
+// refuses overlapping networks. A list that names none, such as ",", is
+// refused: it would let nobody in.
 func parseCIDRList(s string) ([]netip.Prefix, error) {
 	items := splitList(s)
+	if len(items) == 0 {
+		return nil, errors.New("names no network: leave it empty for the private networks, or list some, e.g. 192.168.1.0/24")
+	}
 	if len(items) > maxListItems {
 		return nil, fmt.Errorf("at most %d networks are allowed", maxListItems)
 	}

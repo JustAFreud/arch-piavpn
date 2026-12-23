@@ -72,7 +72,7 @@ var inputShapes = [][]string{
 	{`meta iifname == "lo"`},
 	{`ct state in "established"`},
 	{`ct state in ["established","related"]`},
-	{`meta iifname == "eth0"`, `tcp dport == "@inbound"`},
+	{`meta iifname == "eth0"`, `tcp dport == "@inbound"`, `ip saddr == "@webui_src"`},
 	{`meta iifname == "wg0"`, `th dport == "@fwd_port"`},
 }
 

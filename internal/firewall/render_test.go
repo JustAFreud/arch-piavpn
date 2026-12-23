@@ -22,7 +22,6 @@ var goldenSpecs = map[string]Spec{
 		BootstrapIPs:  []netip.Addr{netip.MustParseAddr("203.0.113.10"), netip.MustParseAddr("9.9.9.9")},
 		ForwardedPort: 47000,
 	},
-	"webui-any-source": {InboundPorts: []uint16{8080}},
 }
 
 func TestRenderGolden(t *testing.T) {
