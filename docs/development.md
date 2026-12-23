@@ -235,7 +235,8 @@ How it works and why: `docs/decisions/0010-release-pipeline.md`.
   - the release-build check;
   - Trivy: a fixable HIGH or CRITICAL vulnerability, fixed by a newer base image (merge
     Renovate's update, or bump `BASE_IMAGE`);
-  - the signature or attestation check.
+  - the signature or attestation check, after a minute of tries. If `scripts/verify-release.sh`
+    passes on the digest that the run names, the registry was slow: rerun the failed job.
 - **The image's tools:** BuildKit and its SBOM scanner are pinned by digest in `tools.env`
   (`BUILDKIT_IMAGE`, `SYFT_SCANNER_IMAGE`), and Renovate updates them.
 - **Check a published image** with `scripts/verify-release.sh IMAGE`, as users do.
