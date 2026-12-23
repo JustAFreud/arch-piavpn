@@ -15,7 +15,7 @@ in `docs/development.md`.
 | An issue titled "Nightly: …", labelled `nightly` | A scheduled check failed. The issue closes itself when the check passes again. | Nightly checks |
 | Issue #1, "Dependency Dashboard" | Renovate's list of dependency updates. It is always open; it is not a problem. | Dependency updates |
 | A red check on a pull request | The change broke a gate, or a test was unlucky on GitHub's runner. | A pull request's checks fail |
-| A failed "release" run in Actions | The image was not published; `latest` is unchanged. | A release fails |
+| A failed "release" job in a ci run on `main` | The image was not published; `latest` is unchanged. | A release fails |
 | No nightly runs for weeks | GitHub turned the schedule off. | Scheduled runs stop |
 
 ## Is it piavpn, or the test?
@@ -178,7 +178,9 @@ the fix releases again. So does rerunning the failed run, or Actions, ci, Run wo
   - `docker compose ls` lists the leftover projects, named `piavpn-…`;
   - `docker compose -p <name> down -v` removes one;
   - `sudo ip route del 198.51.100.10/32` and `sudo ip route del 198.51.100.11/32` remove the
-    fake PIA's host routes.
+    fake PIA's host routes;
+  - `sudo iptables -S DOCKER-USER` shows the rule that keeps test traffic on this machine
+    (`-i br-… ! -o br-… -j DROP`); `sudo iptables -D` with the rest of that line removes it.
 - **The disk is filling up.** Test images, the build cache and qBittorrent's 2 GB image add up.
   `docker system df` shows where the space went. `docker builder prune` and
   `docker image prune` free it.

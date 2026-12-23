@@ -124,12 +124,12 @@ func (t *Tunnel) Configure(p Peer) error {
 	// takes over if this one is ever removed.
 	route := &netlink.Route{
 		LinkIndex: link.Attrs().Index,
-		Table:     TunnelTable,
+		Table:     tunnelTable,
 		Dst:       &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
 		Scope:     netlink.SCOPE_LINK,
 	}
 	if err := t.Links.RouteReplace(route); err != nil {
-		return fmt.Errorf("routing table %d through %s: %w", TunnelTable, Interface, err)
+		return fmt.Errorf("routing table %d through %s: %w", tunnelTable, Interface, err)
 	}
 	return nil
 }

@@ -8,9 +8,11 @@ import (
 	"testing"
 )
 
-// live-full.json is "nft -j list table inet piavpn" after applying
-// testdata/full.nft to a real kernel. Regenerate it with the integration
-// tests if the template changes.
+// live-full.json is testdata/full.nft as a real kernel lists it. If the
+// template changes, make it again, in this directory:
+//
+//	docker run --rm --network none --cap-add NET_ADMIN -v "$PWD/testdata:/t:ro" --entrypoint bash \
+//	  arch-piavpn:dev -c 'nft -f /t/full.nft && nft -j list table inet piavpn' | jq . > testdata/live-full.json
 func loadLive(t *testing.T) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile("testdata/live-full.json")

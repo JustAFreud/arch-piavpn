@@ -24,7 +24,7 @@ func FuzzQuery(f *testing.F) {
 	f.Fuzz(func(t *testing.T, msg []byte, tcp bool) {
 		u := newUpstream()
 		fw, _ := newForwarder(u, newClock())
-		reply := fw.Answer(context.Background(), msg, tcp)
+		reply := fw.answer(context.Background(), msg, tcp)
 		if reply == nil {
 			if u.calls() != 0 {
 				t.Error("an unanswered query went upstream")
@@ -68,7 +68,7 @@ func FuzzUpstreamAnswer(f *testing.F) {
 			return answer, nil
 		}
 		fw, _ := newForwarder(u, newClock())
-		reply := fw.Answer(context.Background(), q, false)
+		reply := fw.answer(context.Background(), q, false)
 		var m dnsmessage.Message
 		if err := m.Unpack(reply); err != nil {
 			t.Fatalf("unreadable reply %x: %v", reply, err)

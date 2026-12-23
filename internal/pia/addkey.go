@@ -28,7 +28,7 @@ type Peer struct {
 	Endpoint  netip.AddrPort // the server we registered with, and its WireGuard port
 	ServerKey wgtypes.Key
 	PeerIP    netip.Addr   // our address inside the tunnel
-	ServerVIP netip.Addr   // the server's address inside the tunnel (port forwarding)
+	ServerVIP netip.Addr   // the server's address inside the tunnel (only shown in status.json)
 	DNS       []netip.Addr // PIA's resolvers, reachable only through the tunnel
 }
 

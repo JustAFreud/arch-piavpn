@@ -78,7 +78,7 @@ Run `make help` for the full list. The most used ones:
 
 | Command | What it does |
 |---|---|
-| `make check` | every local gate: lint, unused code, race tests, govulncheck, secret scan, shellcheck, Dockerfile lint |
+| `make check` | every gate that starts no test stack: lint, unused code, `make test`, govulncheck, secret scan, shellcheck, Dockerfile lint, the pins in `tools.env`, Renovate's rules, and the threat model's links. CI also checks licences, the image, and every suite below except `make live` and `make soak`, which run nightly |
 | `make test` | unit tests with the race detector, and the 85% coverage floor for security-critical packages |
 | `make fuzz FUZZTIME=2m` | every fuzz target, for the given time each |
 | `make cover` | coverage report in `coverage.html` |
@@ -96,15 +96,16 @@ Run `make help` for the full list. The most used ones:
 
 ## The test stack and the fake PIA
 
-`make e2e`, `make e2e-qbittorrent`, `make leak` and `make hardening` start the real
-`compose.yaml` with `test/lib/fakepia.yaml` on top (`test/lib/stack.sh`). `make e2e` and
-`make leak` use a stand-in for qBittorrent; the other two run its real image (2 GB):
+Every suite that runs the whole gateway starts the real `compose.yaml` with
+`test/lib/fakepia.yaml` on top (`test/lib/stack.sh`). `make hardening`, `make e2e-qbittorrent`
+and `test/reboot` run qBittorrent's real image (2 GB); the others need only its place in the
+network:
 
 - **fakepia** (`test/fakepia/cmd/fakepia`) serves the token, the signed server list and DoH on
   443, addKey on 1337, and runs a real WireGuard server. Behind its tunnel address
   (10.13.128.1) a small web server answers with the caller's address, which proves a request
-  came through the tunnel. It makes its own CAs and list key at start and writes the public
-  parts to a volume.
+  came through the tunnel. It makes its own CAs and list key at its first start, keeps them
+  for the next ones, and writes the public parts to a volume.
 - **The gateway** is the test build, which reads those keys from `/fakepia` instead of using
   PIA's (`cmd/piavpn/fakepia_build.go`). It resolves PIA's real host names through the fake's
   DoH, so the code paths are the production ones.
@@ -117,10 +118,10 @@ Run `make help` for the full list. The most used ones:
   (documentation ranges), the fake forwards nothing that comes out of its tunnel, and
   `stack_up` puts up a fence: a rule in Docker's `DOCKER-USER` chain that drops what leaves the
   stack's network through any other interface. `stack_cleanup` removes it.
-- Knobs, as extra `KEY=VALUE` arguments to `stack_init`: `FAKEPIA_REGIONS`,
-  `FAKEPIA_FAIL_REGIONS` (addKey answers 503 there), `FAKEPIA_PASS` (a different password
-  means bad credentials). At runtime, `docker exec <fakepia container> fakepia fail uk,nl`
-  changes the failing regions (`""` for none), to break PIA after the tunnel is up.
+- What the fake can be told to break, and how, is at the top of
+  `test/fakepia/cmd/fakepia/main.go`: settings, as extra `KEY=VALUE` arguments to `stack_init`
+  (`FAKEPIA_FAIL_REGIONS=uk,nl`), and commands for the running fake
+  (`docker exec <fakepia container> fakepia fail uk,nl`).
 
 The same fake runs in-process in unit tests (`fakepia.New(t)`), with more failure switches.
 
@@ -149,7 +150,7 @@ start to steady state, read in this order:
    - the control API and the command socket (`internal/api`).
 
    piavpn's own calls to PIA while the tunnel is down all use one dialler, built here, which
-   lets each address through the firewall just before dialling it (`allowing`).
+   lets each address through the firewall just before dialling it (`piaDial`).
 5. `internal/supervisor/supervisor.go`: the tunnel's state machine. Start at `Run`, then:
    - `connect`: `pickServer`, `register` (PIA's addKey), `bringUp` (`wg0` and the firewall),
      then `awaitHandshake`;
@@ -190,7 +191,6 @@ needs a mocking library.
 `/state/state.json` (`internal/state`) has a schema version, `state.Version`. A file with any
 other version is ignored and replaced at the next save. That is safe because everything in it
 can be fetched again:
-- the token: from PIA again;
 - the cached addresses: from DNS again;
 - the port lease: a new port.
 
@@ -198,8 +198,8 @@ It is also what makes a rollback safe: an older piavpn ignores a newer file.
 
 - **Adding an optional field** (absent means "unknown"): no version change. Older versions
   ignore the field, and newer ones read old files without it.
-- **Renaming, removing or changing a field's meaning:** raise `Version`. Upgrading then costs
-  one new token, and possibly a new port. That is acceptable, and simpler than migration code
+- **Renaming, removing or changing a field's meaning:** raise `Version`. Upgrading may then
+  cost a new port. That is acceptable, and simpler than migration code
   that runs once per user. If a change ever holds something that cannot be fetched again,
   write a migration from the previous version in `Load` and test it with a saved file of that
   version.

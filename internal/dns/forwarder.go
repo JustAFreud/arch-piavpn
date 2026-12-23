@@ -48,10 +48,10 @@ type Forwarder struct {
 	lastFailure  time.Time
 }
 
-// Answer returns the reply to one query, or nil when the query must be
+// answer returns the reply to one query, or nil when the query must be
 // dropped. Over UDP (tcp false) a reply larger than the client takes is
 // truncated, so the client asks again over TCP.
-func (f *Forwarder) Answer(ctx context.Context, msg []byte, tcp bool) []byte {
+func (f *Forwarder) answer(ctx context.Context, msg []byte, tcp bool) []byte {
 	q, rcode, ok := parseQuery(msg)
 	if !ok {
 		return nil
@@ -163,8 +163,8 @@ func randomID() uint16 {
 	return binary.BigEndian.Uint16(b[:])
 }
 
-// ServeUDP answers queries on conn until ctx ends.
-func (f *Forwarder) ServeUDP(ctx context.Context, conn net.PacketConn) error {
+// serveUDP answers queries on conn until ctx ends.
+func (f *Forwarder) serveUDP(ctx context.Context, conn net.PacketConn) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	slots := make(chan struct{}, maxInFlight)
@@ -181,15 +181,15 @@ func (f *Forwarder) ServeUDP(ctx context.Context, conn net.PacketConn) error {
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots }()
-			if reply := f.Answer(ctx, msg, false); reply != nil {
+			if reply := f.answer(ctx, msg, false); reply != nil {
 				_, _ = conn.WriteTo(reply, addr)
 			}
 		}()
 	}
 }
 
-// ServeTCP answers queries on connections from l until ctx ends.
-func (f *Forwarder) ServeTCP(ctx context.Context, l net.Listener) error {
+// serveTCP answers queries on connections from l until ctx ends.
+func (f *Forwarder) serveTCP(ctx context.Context, l net.Listener) error {
 	l = netutil.LimitListener(l, maxTCPConns)
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
@@ -221,7 +221,7 @@ func (f *Forwarder) serveConn(ctx context.Context, conn net.Conn) {
 		if err != nil {
 			return
 		}
-		reply := f.Answer(ctx, msg, true)
+		reply := f.answer(ctx, msg, true)
 		if reply == nil {
 			return
 		}
@@ -265,8 +265,8 @@ func (f *Forwarder) serve(ctx context.Context, listen Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errs := make(chan error, 2)
-	go func() { errs <- f.ServeUDP(ctx, pc) }()
-	go func() { errs <- f.ServeTCP(ctx, l) }()
+	go func() { errs <- f.serveUDP(ctx, pc) }()
+	go func() { errs <- f.serveTCP(ctx, l) }()
 	err = <-errs // the first to stop stops the other
 	cancel()
 	if err2 := <-errs; err == nil {

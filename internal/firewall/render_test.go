@@ -27,7 +27,7 @@ var goldenSpecs = map[string]Spec{
 func TestRenderGolden(t *testing.T) {
 	for name, spec := range goldenSpecs {
 		t.Run(name, func(t *testing.T) {
-			got, err := Render(spec)
+			got, err := render(spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,8 +58,8 @@ func TestRenderRejectsBadSpecs(t *testing.T) {
 		"zero source":     {WebUISources: []netip.Prefix{{}}},
 	}
 	for name, spec := range bad {
-		if _, err := Render(spec); err == nil {
-			t.Errorf("%s: Render accepted it", name)
+		if _, err := render(spec); err == nil {
+			t.Errorf("%s: render accepted it", name)
 		}
 	}
 }

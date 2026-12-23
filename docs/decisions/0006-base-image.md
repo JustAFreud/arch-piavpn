@@ -1,6 +1,6 @@
 # 0006: Signed Arch base image, pinned package snapshot
 
-**Status:** Accepted
+**Status:** Accepted; the weekly release rebuild was replaced by weekly base image updates (0010)
 
 ## Context
 The image must be built on Arch Linux, rebuild regularly for security fixes, and be reproducible

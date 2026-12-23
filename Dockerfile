@@ -65,7 +65,7 @@ LABEL org.opencontainers.image.title="arch-piavpn" \
       org.opencontainers.image.source="https://github.com/JustAFreud/arch-piavpn" \
       org.opencontainers.image.licenses="GPL-3.0-only"
 
-# Holds the token cache and port-forward state across restarts.
+# Holds the server list, PIA's addresses and the port-forward lease across restarts.
 VOLUME /state
 
 # start-interval lets qBittorrent start as soon as the gateway is ready.

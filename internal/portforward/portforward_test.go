@@ -167,7 +167,7 @@ func TestRenewsBeforeExpiry(t *testing.T) {
 	m.Connected(region, server)
 	m.Tick(context.Background())
 
-	w.now = w.now.Add(60*24*time.Hour - RenewBefore + time.Minute)
+	w.now = w.now.Add(60*24*time.Hour - renewBefore + time.Minute)
 	m.Tick(context.Background())
 	// 40002 is reserved, so the renewal takes two tries.
 	for i := 0; i < 3 && m.Status().Port == 40001; i++ {
@@ -180,7 +180,7 @@ func TestRenewsBeforeExpiry(t *testing.T) {
 }
 
 // A short lease is kept for three quarters of its lifetime, not replaced
-// at once for expiring within RenewBefore.
+// at once for expiring within renewBefore.
 func TestShortLease(t *testing.T) {
 	w := newWorld(t)
 	w.api.lifetime = 2 * time.Hour

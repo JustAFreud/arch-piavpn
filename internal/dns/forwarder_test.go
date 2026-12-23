@@ -154,7 +154,7 @@ func TestAnswersThroughTheUpstream(t *testing.T) {
 	f, _ := newForwarder(u, newClock())
 	// The client's EDNS options (here a client subnet) must not go upstream.
 	subnet := dnsmessage.Option{Code: 8, Data: []byte{0, 1, 24, 0, 203, 0, 113}}
-	reply := unpack(t, f.Answer(context.Background(), buildQuery(t, queryOptions{id: 4242, name: "Example.COM.", edns: 4096, options: []dnsmessage.Option{subnet}}), false))
+	reply := unpack(t, f.answer(context.Background(), buildQuery(t, queryOptions{id: 4242, name: "Example.COM.", edns: 4096, options: []dnsmessage.Option{subnet}}), false))
 	if reply.ID != 4242 || !reply.Response || reply.RCode != dnsmessage.RCodeSuccess || len(reply.Answers) != 1 {
 		t.Fatalf("reply = %+v", reply.Header)
 	}
@@ -188,7 +188,7 @@ func TestServfailWhileTheTunnelIsDown(t *testing.T) {
 	u := newUpstream()
 	f, _ := newForwarder(u, newClock())
 	f.Tunnel = func() Tunnel { return Tunnel{} }
-	reply := unpack(t, f.Answer(context.Background(), buildQuery(t, queryOptions{id: 7, name: "example.com."}), false))
+	reply := unpack(t, f.answer(context.Background(), buildQuery(t, queryOptions{id: 7, name: "example.com."}), false))
 	if reply.RCode != dnsmessage.RCodeServerFailure || reply.ID != 7 {
 		t.Errorf("reply = %+v, want SERVFAIL", reply.Header)
 	}
@@ -224,7 +224,7 @@ func TestRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			u := newUpstream()
 			f, _ := newForwarder(u, newClock())
-			reply := f.Answer(context.Background(), c.msg, false)
+			reply := f.answer(context.Background(), c.msg, false)
 			if u.calls() != 0 {
 				t.Errorf("went upstream")
 			}
@@ -250,7 +250,7 @@ func TestCache(t *testing.T) {
 	f, _ := newForwarder(u, c)
 	ask := func(o queryOptions) dnsmessage.Message {
 		t.Helper()
-		return unpack(t, f.Answer(context.Background(), buildQuery(t, o), false))
+		return unpack(t, f.answer(context.Background(), buildQuery(t, o), false))
 	}
 
 	ask(queryOptions{id: 1, name: "example.com."})
@@ -354,7 +354,7 @@ func TestBadUpstreamAnswersGetServfail(t *testing.T) {
 			u := newUpstream()
 			u.answer = func(q []byte) ([]byte, error) { return c.answer(q), nil }
 			f, _ := newForwarder(u, newClock())
-			m := unpack(t, f.Answer(context.Background(), buildQuery(t, queryOptions{id: 99, name: "example.com."}), false))
+			m := unpack(t, f.answer(context.Background(), buildQuery(t, queryOptions{id: 99, name: "example.com."}), false))
 			if m.RCode != dnsmessage.RCodeServerFailure || m.ID != 99 || len(m.Answers) != 0 {
 				t.Errorf("reply = %+v with %d answers, want SERVFAIL", m.Header, len(m.Answers))
 			}
@@ -368,13 +368,13 @@ func TestUpstreamFailuresAreLoggedOnceAMinute(t *testing.T) {
 	c := newClock()
 	f, logs := newForwarder(u, c)
 	for i := range 5 {
-		f.Answer(context.Background(), buildQuery(t, queryOptions{id: uint16(i), name: "secret-name.example."}), false)
+		f.answer(context.Background(), buildQuery(t, queryOptions{id: uint16(i), name: "secret-name.example."}), false)
 	}
 	if n := strings.Count(logs.String(), "did not answer"); n != 1 {
 		t.Errorf("%d log lines for 5 failures within a minute, want 1:\n%s", n, logs)
 	}
 	c.advance(time.Minute)
-	f.Answer(context.Background(), buildQuery(t, queryOptions{id: 9, name: "secret-name.example."}), false)
+	f.answer(context.Background(), buildQuery(t, queryOptions{id: 9, name: "secret-name.example."}), false)
 	if n := strings.Count(logs.String(), "did not answer"); n != 2 || !strings.Contains(logs.String(), "failures=5") {
 		t.Errorf("after a minute: %d lines, want 2 with the count of failures since:\n%s", n, logs)
 	}
@@ -398,7 +398,7 @@ func TestFailingFor(t *testing.T) {
 	ask := func(advance time.Duration) {
 		c.advance(advance)
 		id++ // a new name each time: no cached answer
-		f.Answer(context.Background(), buildQuery(t, queryOptions{id: id, name: fmt.Sprintf("n%d.example.com.", id)}), false)
+		f.answer(context.Background(), buildQuery(t, queryOptions{id: id, name: fmt.Sprintf("n%d.example.com.", id)}), false)
 	}
 	if d := f.FailingFor(); d != 0 {
 		t.Errorf("before any query: %v", d)
@@ -452,7 +452,7 @@ func TestLargeAnswersAreTruncatedOverUDP(t *testing.T) {
 		{"UDP with EDNS (1232 bytes)", 4096, false, true},
 		{"TCP", 0, true, false},
 	} {
-		reply := f.Answer(context.Background(), buildQuery(t, queryOptions{id: 1, name: "big.example.", edns: c.edns}), c.tcp)
+		reply := f.answer(context.Background(), buildQuery(t, queryOptions{id: 1, name: "big.example.", edns: c.edns}), c.tcp)
 		m := unpack(t, reply)
 		if m.Truncated != c.truncated {
 			t.Errorf("%s: truncated %v, want %v (%d bytes)", c.name, m.Truncated, c.truncated, len(reply))
@@ -472,13 +472,13 @@ func TestANewTunnelDropsUpstreamConnections(t *testing.T) {
 	id := "10.13.1.2"
 	f.Tunnel = func() Tunnel { return Tunnel{Up: true, ID: id} }
 	q := buildQuery(t, queryOptions{id: 1, name: "example.com."})
-	f.Answer(context.Background(), q, false)
-	f.Answer(context.Background(), q, false)
+	f.answer(context.Background(), q, false)
+	f.answer(context.Background(), q, false)
 	if u.resets != 1 {
 		t.Fatalf("%d resets for the first tunnel, want 1", u.resets)
 	}
 	id = "10.13.1.3"
-	f.Answer(context.Background(), q, false)
+	f.answer(context.Background(), q, false)
 	if u.resets != 2 {
 		t.Errorf("%d resets after a new tunnel, want 2", u.resets)
 	}
@@ -491,8 +491,8 @@ func serve(t *testing.T, f *Forwarder) string {
 	pc, l := udpAndTCP(ctx, t)
 	addr := pc.LocalAddr().String()
 	var wg sync.WaitGroup
-	wg.Go(func() { _ = f.ServeUDP(ctx, pc) })
-	wg.Go(func() { _ = f.ServeTCP(ctx, l) })
+	wg.Go(func() { _ = f.serveUDP(ctx, pc) })
+	wg.Go(func() { _ = f.serveTCP(ctx, l) })
 	t.Cleanup(func() { cancel(); wg.Wait() })
 	return addr
 }

@@ -42,7 +42,7 @@ func (s *Service) ServerList(ctx context.Context) (list *ServerList, fromCache b
 	if s.list != nil && now.Sub(s.fetched) < listRefresh && !now.Before(s.fetched) {
 		return s.list, false, nil
 	}
-	list, raw, err := FetchServerList(ctx, s.HTTP, s.ListURL, s.ListKey)
+	list, raw, err := fetchServerList(ctx, s.HTTP, s.ListURL, s.ListKey)
 	if err == nil {
 		s.list, s.fetched = list, now
 		if serr := s.Cache.Save(raw); serr != nil {

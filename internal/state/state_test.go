@@ -153,9 +153,10 @@ func TestClearingTheLease(t *testing.T) {
 }
 
 // TestReadsVersion1Files reads a file as version 1 wrote it. An upgrade
-// keeps the token, the forwarded port and the server, so this must keep
-// passing until Version changes; a change to the format without one fails
-// here. (A new Version adds its own fixture; older ones then load as empty.)
+// keeps the forwarded port and the server, so this must keep passing until
+// Version changes; a change to the format without one fails here. (A new
+// Version adds its own fixture; older ones then load as empty.) The file has
+// a token, as piavpn wrote before it kept that in /run (openStores).
 func TestReadsVersion1Files(t *testing.T) {
 	st, err := (&Store{Path: "testdata/state-v1.json"}).Load() // Load only reads
 	if err != nil {

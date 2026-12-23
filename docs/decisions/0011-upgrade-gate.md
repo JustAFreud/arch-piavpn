@@ -2,6 +2,9 @@
 
 **Status:** Accepted
 
+**Update (2026-12):** the token is no longer in the state file; it is kept in memory, in
+`/run/piavpn/token.json`.
+
 ## Context
 Users upgrade by pulling a new image and running `docker compose up -d`, and roll back by
 naming an older date tag. If either breaks, they lose the gateway or the forwarded port. Some

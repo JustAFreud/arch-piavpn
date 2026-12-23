@@ -3,6 +3,7 @@
 // goes to table 51820, which leads only into the tunnel and otherwise ends
 // in an unreachable route.
 //
-// The WireGuard interface and its route are added by the tunnel code; this
-// package owns the rules and the table's permanent unreachable default.
+// The rules and the table's unreachable default are permanent (routing.go).
+// The WireGuard interface and its route come and go with the tunnel
+// (wireguard.go).
 package netcfg

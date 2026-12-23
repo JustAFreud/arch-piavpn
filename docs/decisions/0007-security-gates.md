@@ -5,6 +5,9 @@
 **Update (2026-12):** CI also fails on a Go function that has no use (`scripts/unused-code.sh`),
 so leftovers cannot build up.
 
+**Update (2026-12):** tool versions are now pinned in one file, `tools.env`, which the setup
+script, the Makefile and the workflows read.
+
 ## Context
 A VPN gateway's failures are silent: a leak does not break anything visible. Problems must be
 found before release, and outside changes (new CVEs, PIA API changes) before users notice.

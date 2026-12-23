@@ -12,5 +12,5 @@
 //
 // A second, fixed table (egress.nft) sits on eth0's egress hook and drops
 // frames that bypass the IP stack, which a process with NET_RAW can write
-// through a packet socket: ApplyEgress, VerifyEgress, RawFramesDropped.
+// through a packet socket: ApplyEgress, verifyEgress, RawFramesDropped.
 package firewall

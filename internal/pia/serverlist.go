@@ -49,10 +49,10 @@ var (
 	cnPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$`)
 )
 
-// ParseSignedServerList verifies the signature on a raw server list and
+// parseSignedServerList verifies the signature on a raw server list and
 // returns its validated content. The format is the JSON document, a blank
 // line, and the base64 RSA-SHA256 signature of the JSON.
-func ParseSignedServerList(raw []byte, key *rsa.PublicKey) (*ServerList, error) {
+func parseSignedServerList(raw []byte, key *rsa.PublicKey) (*ServerList, error) {
 	if len(raw) > maxServerList {
 		return nil, fmt.Errorf("server list is %d bytes, more than the %d allowed", len(raw), maxServerList)
 	}

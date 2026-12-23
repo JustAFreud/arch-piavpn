@@ -22,6 +22,8 @@
 //	FAKEPIA_FAIL_REGIONS  regions whose addKey fails with 503 (none)
 //	FAKEPIA_USER/_PASS    the accepted credentials (the test stack's)
 //	FAKEPIA_ANCHORS       where to write the trust anchors for piavpn (/anchors)
+//	FAKEPIA_KEYS          a directory to keep the fake's keys in, so that they
+//	                      survive a new container (unset: new keys each time)
 //
 // "fakepia fail REGIONS" changes the failing regions of the running fake
 // ("" for none), for tests that break PIA after the tunnel is up;

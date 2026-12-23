@@ -15,8 +15,8 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 )
 
-// TunnelTable is the routing table whose default route is the tunnel.
-const TunnelTable = 51820
+// tunnelTable is the routing table whose default route is the tunnel.
+const tunnelTable = 51820
 
 // unreachableMetric puts the unreachable default behind the tunnel's own
 // default route (metric 0), so it applies only when the tunnel route is gone.
@@ -80,8 +80,9 @@ func rulePriorities() []int {
 	return ps
 }
 
-// baseRules are the rules required in every state. Rules are checked in priority order; lower numbers first. The kernel's own
-// rules (local 0, main 32766, default 32767) stay as they are.
+// baseRules are the rules required in every state. The kernel checks rules
+// in order of priority, lower numbers first. Its own rules (local 0, main
+// 32766, default 32767) stay as they are.
 //
 // Rule 32764 gives unmarked traffic the Docker network's own route. The
 // kernel's reverse-path filter needs it: it checks the sender of every
@@ -94,7 +95,7 @@ var baseRules = []Rule{
 		Why: "piavpn's bootstrap calls use the normal route while the tunnel is down"},
 	{Priority: 32764, Table: unix.RT_TABLE_MAIN, SuppressPrefixLen: 0,
 		Why: "local and Docker network routes, but never the main default route"},
-	{Priority: 32765, Mark: firewall.MarkWireGuard, Invert: true, Table: TunnelTable, SuppressPrefixLen: -1,
+	{Priority: 32765, Mark: firewall.MarkWireGuard, Invert: true, Table: tunnelTable, SuppressPrefixLen: -1,
 		Why: "everything except WireGuard's own packets goes to the tunnel table"},
 }
 
@@ -313,7 +314,7 @@ func unreachableDefault() *netlink.Route {
 	_, all, _ := net.ParseCIDR("0.0.0.0/0") // a constant; cannot fail
 	return &netlink.Route{
 		Dst:      all,
-		Table:    TunnelTable,
+		Table:    tunnelTable,
 		Type:     unix.RTN_UNREACHABLE,
 		Priority: unreachableMetric,
 		Family:   unix.AF_INET,
@@ -328,7 +329,7 @@ func unreachableDefault() *netlink.Route {
 // repeatedly.
 func Ensure(nl Netlink, in Inbound) error {
 	if err := nl.RouteReplace(unreachableDefault()); err != nil {
-		return fmt.Errorf("adding the unreachable default to table %d: %w", TunnelTable, err)
+		return fmt.Errorf("adding the unreachable default to table %d: %w", tunnelTable, err)
 	}
 	existing, err := nl.Rules(unix.AF_INET)
 	if err != nil {
@@ -414,7 +415,7 @@ func strayRoutes(nl Netlink) ([]netlink.Route, error) {
 		return nil, fmt.Errorf("listing addresses: %w", err)
 	}
 	var out []netlink.Route
-	for _, table := range []int{unix.RT_TABLE_LOCAL, unix.RT_TABLE_MAIN, TunnelTable} {
+	for _, table := range []int{unix.RT_TABLE_LOCAL, unix.RT_TABLE_MAIN, tunnelTable} {
 		routes, err := nl.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: table}, netlink.RT_FILTER_TABLE)
 		if err != nil {
 			return nil, fmt.Errorf("listing routing table %d: %w", table, err)
@@ -436,7 +437,7 @@ func isStray(r netlink.Route, wg int, addrs []netlink.Addr) bool {
 		return r.Type == unix.RTN_UNICAST
 	case unix.RT_TABLE_MAIN:
 		return r.Type == unix.RTN_UNICAST && prefixLen(r) > 0 && !connected(r, addrs)
-	case TunnelTable:
+	case tunnelTable:
 		tunnel := wg > 0 && r.LinkIndex == wg && r.Type == unix.RTN_UNICAST && onLink(r)
 		return !tunnel && !isUnreachableDefault(r)
 	}
@@ -533,12 +534,12 @@ func Check(nl Netlink, in Inbound) []string {
 			problems = append(problems, ruleProblems(want, have)...)
 		}
 	}
-	routes, err := nl.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: TunnelTable}, netlink.RT_FILTER_TABLE)
+	routes, err := nl.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: tunnelTable}, netlink.RT_FILTER_TABLE)
 	if err != nil {
 		return append(problems, "cannot list the tunnel table: "+err.Error())
 	}
 	if !slices.ContainsFunc(routes, isUnreachableDefault) {
-		problems = append(problems, fmt.Sprintf("table %d has no unreachable default route", TunnelTable))
+		problems = append(problems, fmt.Sprintf("table %d has no unreachable default route", tunnelTable))
 	}
 	return append(problems, strayProblems(nl, existing)...)
 }

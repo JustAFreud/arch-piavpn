@@ -237,7 +237,7 @@ func TestForeignRulesAreRemoved(t *testing.T) {
 	}
 }
 
-// baseRules and routes that unmarked traffic could take around the tunnel table
+// Rules and routes that unmarked traffic could take around the tunnel table
 // are reported and removed; the kernel's and Docker's are not (the kernel
 // tests in integration_test.go check the same on a real kernel).
 func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
@@ -254,8 +254,8 @@ func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
 		{Table: unix.RT_TABLE_MAIN, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_UNIVERSE},                                    // Docker's default
 		{Table: unix.RT_TABLE_MAIN, Dst: docker, LinkIndex: 3, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK, Protocol: unix.RTPROT_KERNEL}, // Docker's network
 		{Table: unix.RT_TABLE_LOCAL, Dst: lo, Type: unix.RTN_LOCAL, Scope: netlink.SCOPE_HOST},                                                  // the kernel's
-		{Table: TunnelTable, Dst: all, LinkIndex: 7, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},                                         // the tunnel's
-		{Table: TunnelTable, Dst: all, Type: unix.RTN_UNREACHABLE, Priority: unreachableMetric},                                                 // ours
+		{Table: tunnelTable, Dst: all, LinkIndex: 7, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK},                                         // the tunnel's
+		{Table: tunnelTable, Dst: all, Type: unix.RTN_UNREACHABLE, Priority: unreachableMetric},                                                 // ours
 	}
 	stray := []netlink.Route{
 		{Table: unix.RT_TABLE_LOCAL, Dst: google, Gw: gw, Type: unix.RTN_UNICAST},
@@ -268,8 +268,8 @@ func TestStrayRulesAndRoutesAreRemoved(t *testing.T) {
 		{Table: unix.RT_TABLE_MAIN, Dst: google, LinkIndex: 3, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK, Protocol: unix.RTPROT_KERNEL},
 		// Docker's prefix, but on a link without that address.
 		{Table: unix.RT_TABLE_MAIN, Dst: docker, LinkIndex: 4, Type: unix.RTN_UNICAST, Scope: netlink.SCOPE_LINK, Protocol: unix.RTPROT_KERNEL},
-		{Table: TunnelTable, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Priority: 1},
-		{Table: TunnelTable, Dst: all, Type: unix.RTN_THROW, Priority: 2},
+		{Table: tunnelTable, Dst: all, Gw: gw, Type: unix.RTN_UNICAST, Priority: 1},
+		{Table: tunnelTable, Dst: all, Type: unix.RTN_THROW, Priority: 2},
 	}
 	rogue := netlink.NewRule()
 	rogue.Priority, rogue.Table = 0, unix.RT_TABLE_MAIN
