@@ -150,6 +150,10 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 			addRule(d, "output", 99, `[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"127.0.0.1"}},{"match":{"op":"==","left":{"payload":{"protocol":"th","field":"dport"}},"right":53}},{"accept":null}]`)
 		}, "not one of the allowed ones"},
 		{"forward accept", func(d map[string]any) { addRule(d, "forward", 0, `[{"accept":null}]`) }, "chain forward: accept rule"},
+		{"inbound ports open to any network", func(d map[string]any) {
+			removeRules(d, "input", `"@webui_src"`)
+			addRule(d, "input", 99, `[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"eth0"}},{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":"@inbound"}},{"accept":null}]`)
+		}, "accept"},
 		{"input accepts all of eth0", func(d map[string]any) {
 			addRule(d, "input", 99, `[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"eth0"}},{"accept":null}]`)
 		}, "chain input: accept rule"},

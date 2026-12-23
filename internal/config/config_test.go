@@ -131,6 +131,7 @@ func TestLoadErrors(t *testing.T) {
 		{"port too big", map[string]string{"WEBUI_PORT": "70000"}, nil, "WEBUI_PORT", "not a port"},
 		{"port reserved", map[string]string{"WEBUI_PORT": "8000"}, nil, "WEBUI_PORT", "control API"},
 		{"inbound dup of webui", map[string]string{"INBOUND_PORTS": "8080"}, nil, "INBOUND_PORTS", "already the WebUI port"},
+		{"cidr list without a network", map[string]string{"WEBUI_ALLOWED_CIDRS": " , "}, nil, "WEBUI_ALLOWED_CIDRS", "names no network"},
 		{"cidr ipv6", map[string]string{"WEBUI_ALLOWED_CIDRS": "fd00::/8"}, nil, "WEBUI_ALLOWED_CIDRS", "IPv4"},
 		{"mtu low", map[string]string{"WG_MTU": "576"}, nil, "WG_MTU", "1280 to 1500"},
 		{"dns mode", map[string]string{"DNS_MODE": "dot"}, nil, "DNS_MODE", "one of"},
