@@ -100,7 +100,7 @@ var baseRules = []Rule{
 
 // Netlink is the part of the netlink API used here, so tests can fake it.
 type Netlink interface {
-	RuleList(family int) ([]netlink.Rule, error)
+	Rules(family int) ([]netlink.Rule, error)
 	RuleAdd(rule *netlink.Rule) error
 	RuleDel(rule *netlink.Rule) error
 	RouteListFiltered(family int, filter *netlink.Route, mask uint64) ([]netlink.Route, error)
@@ -110,19 +110,21 @@ type Netlink interface {
 	AddrList(link netlink.Link, family int) ([]netlink.Addr, error)
 }
 
-// SystemNetlink uses the current network namespace.
-type SystemNetlink struct{}
+// SystemNetlink is the real Netlink and Links: the library's own calls, in the
+// current network namespace, and Rules.
+type SystemNetlink struct{ netlink.Handle }
 
-// RuleList implements Netlink. Each rule's Type is its action (to table,
-// goto, nop, ...): the netlink library leaves it out, and a rule that looks
-// right but does nothing (nop) would send traffic on to the main table. The
-// actions come from a second dump; if the rules change in between, both are
-// read again.
-func (SystemNetlink) RuleList(family int) ([]netlink.Rule, error) {
+// Rules implements Netlink. Each rule's Type is its action (to table, goto,
+// nop, ...): the netlink library's RuleList leaves it out, and a rule that
+// looks right but does nothing (nop) would send traffic on to the main table.
+// The actions come from a second dump; if the rules change in between, both
+// are read again. The name differs from the library's on purpose: with the
+// same one, the library's would take over unnoticed if this were removed.
+func (*SystemNetlink) Rules(family int) ([]netlink.Rule, error) {
 	return listRulesWithActions(family, netlink.RuleList, dumpRules)
 }
 
-// listRulesWithActions is RuleList with the two dumps passed in, for tests.
+// listRulesWithActions is Rules with the two dumps passed in, for tests.
 func listRulesWithActions(family int, list func(int) ([]netlink.Rule, error), dump func(int) ([][]byte, error)) ([]netlink.Rule, error) {
 	for range 3 {
 		rules, err := list(family)
@@ -203,31 +205,6 @@ func withActions(rules []netlink.Rule, actions []ruleAction) bool {
 		rules[i].Type = actions[i].action
 	}
 	return true
-}
-
-// RuleAdd implements Netlink.
-func (SystemNetlink) RuleAdd(r *netlink.Rule) error { return netlink.RuleAdd(r) }
-
-// RuleDel implements Netlink.
-func (SystemNetlink) RuleDel(r *netlink.Rule) error { return netlink.RuleDel(r) }
-
-// RouteListFiltered implements Netlink.
-func (SystemNetlink) RouteListFiltered(family int, filter *netlink.Route, mask uint64) ([]netlink.Route, error) {
-	return netlink.RouteListFiltered(family, filter, mask)
-}
-
-// RouteReplace implements Netlink.
-func (SystemNetlink) RouteReplace(r *netlink.Route) error { return netlink.RouteReplace(r) }
-
-// RouteDel implements Netlink.
-func (SystemNetlink) RouteDel(r *netlink.Route) error { return netlink.RouteDel(r) }
-
-// LinkByName implements Netlink.
-func (SystemNetlink) LinkByName(name string) (netlink.Link, error) { return netlink.LinkByName(name) }
-
-// AddrList implements Netlink.
-func (SystemNetlink) AddrList(link netlink.Link, family int) ([]netlink.Addr, error) {
-	return netlink.AddrList(link, family)
 }
 
 func (r Rule) netlink() *netlink.Rule {
@@ -353,7 +330,7 @@ func Ensure(nl Netlink, in Inbound) error {
 	if err := nl.RouteReplace(unreachableDefault()); err != nil {
 		return fmt.Errorf("adding the unreachable default to table %d: %w", TunnelTable, err)
 	}
-	existing, err := nl.RuleList(unix.AF_INET)
+	existing, err := nl.Rules(unix.AF_INET)
 	if err != nil {
 		return fmt.Errorf("listing routing rules: %w", err)
 	}
@@ -542,7 +519,7 @@ func clearPriority(nl Netlink, priority, count int) error {
 // without changing anything. None means routing is intact.
 func Check(nl Netlink, in Inbound) []string {
 	var problems []string
-	existing, err := nl.RuleList(unix.AF_INET)
+	existing, err := nl.Rules(unix.AF_INET)
 	if err != nil {
 		return []string{"cannot list routing rules: " + err.Error()}
 	}
@@ -560,13 +537,7 @@ func Check(nl Netlink, in Inbound) []string {
 	if err != nil {
 		return append(problems, "cannot list the tunnel table: "+err.Error())
 	}
-	hasUnreachable := false
-	for _, r := range routes {
-		if r.Type == unix.RTN_UNREACHABLE && (r.Dst == nil || r.Dst.String() == "0.0.0.0/0") {
-			hasUnreachable = true
-		}
-	}
-	if !hasUnreachable {
+	if !slices.ContainsFunc(routes, isUnreachableDefault) {
 		problems = append(problems, fmt.Sprintf("table %d has no unreachable default route", TunnelTable))
 	}
 	return append(problems, strayProblems(nl, existing)...)

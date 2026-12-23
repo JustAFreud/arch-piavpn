@@ -52,8 +52,8 @@ func (n *recordingNetlink) change(what string) error {
 	return nil
 }
 
-func (n *recordingNetlink) RuleList(int) ([]netlink.Rule, error) {
-	return n.rules, n.change("netlink RuleList")
+func (n *recordingNetlink) Rules(int) ([]netlink.Rule, error) {
+	return n.rules, n.change("netlink Rules")
 }
 
 func (n *recordingNetlink) RuleAdd(r *netlink.Rule) error {

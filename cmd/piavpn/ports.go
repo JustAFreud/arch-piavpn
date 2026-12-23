@@ -91,7 +91,9 @@ var bindOwnSockets = func() (*ownSockets, error) {
 	return &s, nil
 }
 
-// markSocket sets a socket mark before the socket is bound.
+// markSocket sets a firewall mark on a socket before it is bound or connected.
+// Setting a mark needs NET_ADMIN; only piavpn has it, which is what makes marks
+// a safe key for firewall exceptions.
 func markSocket(mark int) func(_, _ string, c syscall.RawConn) error {
 	return func(_, _ string, c syscall.RawConn) error {
 		var serr error

@@ -43,10 +43,10 @@ func setup(t *testing.T) {
 	_, _ = run("ip link del eth0; ip link del wg0; ip route flush table 51820")
 	sh(t, "ip link add eth0 type dummy && ip addr add 192.0.2.2/24 dev eth0 && ip link set eth0 up")
 	sh(t, "ip route replace default via 192.0.2.1 dev eth0")
-	if err := Ensure(SystemNetlink{}, webUI); err != nil {
+	if err := Ensure(&SystemNetlink{}, webUI); err != nil {
 		t.Fatal(err)
 	}
-	if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
+	if p := Check(&SystemNetlink{}, webUI); len(p) != 0 {
 		t.Fatalf("after Ensure: %v", p)
 	}
 }
@@ -206,13 +206,13 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			setup(t)
 			sh(t, cmd)
-			if p := Check(SystemNetlink{}, webUI); len(p) == 0 {
+			if p := Check(&SystemNetlink{}, webUI); len(p) == 0 {
 				t.Fatal("tampering not detected")
 			}
-			if err := Ensure(SystemNetlink{}, webUI); err != nil {
+			if err := Ensure(&SystemNetlink{}, webUI); err != nil {
 				t.Fatal(err)
 			}
-			if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
+			if p := Check(&SystemNetlink{}, webUI); len(p) != 0 {
 				t.Errorf("still wrong after Ensure: %v", p)
 			}
 			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, unreachable) {
@@ -267,13 +267,13 @@ func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
 			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, c.want) {
 				t.Fatalf("the change does not route around the tunnel table (%q); the case is wrong", got)
 			}
-			if p := Check(SystemNetlink{}, webUI); len(p) == 0 {
+			if p := Check(&SystemNetlink{}, webUI); len(p) == 0 {
 				t.Fatal("not detected")
 			}
-			if err := Ensure(SystemNetlink{}, webUI); err != nil {
+			if err := Ensure(&SystemNetlink{}, webUI); err != nil {
 				t.Fatal(err)
 			}
-			if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
+			if p := Check(&SystemNetlink{}, webUI); len(p) != 0 {
 				t.Errorf("still wrong after Ensure: %v", p)
 			}
 			if got := routeGet(t, "8.8.8.8", 0); !strings.Contains(got, after) {
@@ -292,13 +292,13 @@ func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
 	}
 }
 
-// RuleList reads each rule's action from the kernel: piavpn's own rules
+// Rules reads each rule's action from the kernel: piavpn's own rules
 // "look up a table", and a nop is reported as one.
 func TestLiveRuleActionsAreRead(t *testing.T) {
 	setup(t)
 	sh(t, "ip rule add pref 200 nop")
 	t.Cleanup(func() { _, _ = run("ip rule del pref 200") })
-	rules, err := SystemNetlink{}.RuleList(syscall.AF_INET)
+	rules, err := (&SystemNetlink{}).Rules(syscall.AF_INET)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestLiveExpectedRoutesAreNotDrift(t *testing.T) {
 	t.Cleanup(func() { _, _ = run("ip link del wg0") })
 	sh(t, "ip link add eth1 type dummy && ip addr add 198.18.5.2/24 dev eth1 && ip link set eth1 up") // a second Docker network
 	t.Cleanup(func() { _, _ = run("ip link del eth1") })
-	if p := Check(SystemNetlink{}, webUI); len(p) != 0 {
+	if p := Check(&SystemNetlink{}, webUI); len(p) != 0 {
 		t.Errorf("reported: %v", p)
 	}
 }
@@ -381,7 +381,7 @@ func TestLiveTunnelHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = wg.Close() }()
-	tun := &Tunnel{Links: SystemLinks{}, WG: wg}
+	tun := &Tunnel{Links: &SystemNetlink{}, WG: wg}
 	for range 2 { // idempotent
 		if err := tun.EnsureInterface(1420); err != nil {
 			t.Fatal(err)
@@ -402,14 +402,14 @@ func TestLiveTunnelHandshake(t *testing.T) {
 	}
 
 	// A reconnect swaps the peer and address but keeps the interface.
-	before, _ := SystemLinks{}.LinkByName(Interface)
+	before, _ := (&SystemNetlink{}).LinkByName(Interface)
 	if err := tun.Deconfigure(); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := tun.Status(); s.HasPeer {
 		t.Error("peer still present after Deconfigure")
 	}
-	after, _ := SystemLinks{}.LinkByName(Interface)
+	after, _ := (&SystemNetlink{}).LinkByName(Interface)
 	if before.Attrs().Index != after.Attrs().Index {
 		t.Error("wg0 was recreated; programs bound to it would lose it")
 	}

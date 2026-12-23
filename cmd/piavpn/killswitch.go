@@ -54,7 +54,7 @@ type killSwitch interface {
 }
 
 var newKillSwitch = func() killSwitch {
-	return newSystemKillSwitch(firewall.ExecRunner{}, netcfg.SystemNetlink{})
+	return newSystemKillSwitch(firewall.ExecRunner{}, &netcfg.SystemNetlink{})
 }
 
 // repairFailedFile holds why the watchdog's last round could not restore a
