@@ -81,7 +81,7 @@ install_apt_packages() {
   # build-essential: gcc is needed by 'go test -race'.
   # tcpdump/nftables/wireguard-tools/iproute2/dnsutils: leak and network tests.
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    build-essential ca-certificates curl git gnupg jq make rsync \
+    build-essential ca-certificates curl git gnupg jq make \
     tcpdump nftables wireguard-tools iproute2 dnsutils \
     shellcheck pre-commit
 }

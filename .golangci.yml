@@ -6,6 +6,7 @@ run:
   timeout: 5m
   build-tags:
     - integration
+    - live
 
 linters:
   default: standard # errcheck, govet, ineffassign, staticcheck, unused

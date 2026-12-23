@@ -146,13 +146,12 @@ expect "no password file made up by the image" \
 # the namespace's own loopback (the control: it answers there), never to the
 # LAN, neither through the published port nor straight to eth0.
 webui_api() { echo "http://$1:$WEBUI_PORT/api/v2/app/version"; }
-vpn_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)")"
 expect "without the password, the WebUI answers the namespace's loopback" \
   "$(docker exec "$(qbt)" curl -s -m 5 -o /dev/null -w '%{http_code}' "$(webui_api 127.0.0.1)" || true)" 200
 expect "without the password, the WebUI refuses the LAN side (the published port)" \
   "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$(webui_api 127.0.0.1)" || true)" 403
 expect "without the password, the WebUI refuses the LAN side (eth0)" \
-  "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$(webui_api "$vpn_ip")" || true)" 403
+  "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$(webui_api "$(vpn_ip)")" || true)" 403
 # It is set on qBittorrent's service only: piavpn never has it.
 if docker exec "$(vpn)" sh -c 'env' | grep -qF "$STACK_QBT_PASSWORD"; then
   fail "the WebUI password is in the vpn container's environment"

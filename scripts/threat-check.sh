@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DOC="${THREAT_DOC:-docs/security.md}"  # overridable for testing the checker
+DOC="docs/security.md"
 HARDENING="test/hardening/run.sh"
 LEAK="test/leak/run.sh"
 E2E=(test/e2e/run.sh test/e2e/qbittorrent.sh)

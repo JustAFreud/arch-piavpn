@@ -49,6 +49,9 @@ hardening: test-image ## Start the stack (on fakepia) and check the running cont
 	test/hardening/run.sh $(TEST_IMAGE)
 
 .PHONY: live
+live: ## Checks against PIA's real servers, without credentials (server list signature, pinned CA)
+	go test -tags live -count=1 -v -run Live ./internal/pia
+
 .PHONY: upgrade
 upgrade: test-image ## Upgrade from the published release (its code, as a test build) to this code, and roll back (needs sudo)
 	test/upgrade/run.sh $(TEST_IMAGE)
@@ -56,9 +59,6 @@ upgrade: test-image ## Upgrade from the published release (its code, as a test b
 .PHONY: soak
 soak: test-image ## Random faults for SOAK_DURATION (default 30m): no leak, every recovery, bounded memory (needs sudo, tcpdump, tc)
 	test/soak/run.sh $(TEST_IMAGE) $(SOAK_DURATION)
-
-live: ## Checks against PIA's real servers, without credentials (server list signature, pinned CA)
-	go test -tags live -count=1 -v -run Live ./internal/pia
 
 .PHONY: leak
 leak: test-image ## Leak matrix: probe every state of the gateway and capture what leaves (needs sudo, tcpdump)
@@ -127,7 +127,7 @@ shellcheck: ## Lint shell scripts (shellcheck)
 
 .PHONY: docker-lint
 docker-lint: ## Lint the Dockerfile (hadolint)
-	@if [ -f Dockerfile ]; then docker run --rm -i $(HADOLINT_IMAGE) < Dockerfile; else echo "no Dockerfile yet"; fi
+	docker run --rm -i $(HADOLINT_IMAGE) < Dockerfile
 
 .PHONY: threat-check
 threat-check: ## Check every threat in docs/security.md links to tests that exist
@@ -137,6 +137,7 @@ threat-check: ## Check every threat in docs/security.md links to tests that exis
 tool-pins: ## Check tools.env SHA-256 pins match the official release checksums
 	scripts/update-tool-pins.sh --check
 
+.PHONY: renovate-check
 renovate-check: ## Check Renovate never automerges what builds or signs the release
 	scripts/renovate-check.sh
 

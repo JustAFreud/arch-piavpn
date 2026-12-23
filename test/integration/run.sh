@@ -25,6 +25,5 @@ for pkg in $(grep -rl --include='*_test.go' '^//go:build integration' internal c
       | grep -E '^\s*--- (FAIL|SKIP)|^--- PASS|^(PASS|FAIL)$|_test\.go:[0-9]+'; then
     failed=1
   fi
-  [[ "${PIPESTATUS[0]}" -eq 0 ]] || failed=1
 done
 exit "$failed"

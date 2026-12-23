@@ -207,7 +207,7 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 	}
 
 	p := fakepia.New(t)
-	p.AddKeyStatus = http.StatusServiceUnavailable
+	p.FailRegions = map[string]bool{fakepia.Region: true}
 	tok, _ := tokens(p).Token(context.Background())
 	r := region(t, p)
 	_, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], tok, Key{})
@@ -215,7 +215,7 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 	if !errors.As(err, &se) || !se.Temporary() {
 		t.Errorf("HTTP 503: err = %v, want a temporary StatusError", err)
 	}
-	p.AddKeyStatus = 0
+	p.FailRegions = nil
 	if _, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], config.NewSecret("unknowntoken1234567"), Key{}); err == nil {
 		t.Error("an unknown token was accepted")
 	}

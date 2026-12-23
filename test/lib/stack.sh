@@ -9,7 +9,8 @@
 #   stack_up ARGS...                           start the fake PIA, its route and the fence, then "compose up ARGS"
 #   fence_count                                packets the host kept from leaving this machine
 #   compose ARGS...                            docker compose for this stack
-#   vpn                                        the vpn container's id
+#   vpn, vpn_ip                                the vpn container's id, and its address on eth0
+#   fakepia ARGS...                            a command for the running fake PIA
 #   vpn_status FIELD, port, status_has FIELD TEXT, log_has SERVICE TEXT
 #                                              what "piavpn status" and the logs say
 #   wait_port, wait_status, wait_new_tunnel    wait for the gateway (see each)
@@ -17,6 +18,9 @@
 #     in_vpn ARGS...                           the probe from qBittorrent's place
 #     from_fakepia ARGS...                     the probe from the fake PIA's side (the internet)
 #     standin PORT...                          a stand-in for qBittorrent's listeners
+#     squatter SECONDS, squatter_result        a program that tries to take piavpn's ports
+#     probe OPTIONS... -- ARGS...              the probe with any other "docker run" options
+#   stack_logs                                 the last lines of each service's log
 #   stack_cleanup                              stop everything and delete the work dir
 #   stack_exit                                 stack_cleanup, and the probe; for "trap stack_exit EXIT"
 
@@ -146,6 +150,10 @@ FAKEPIA_WEB_IP=198.51.100.11 # its web API (token, server list)
 FAKEPIA_LINK_IP=203.0.113.10
 
 vpn() { compose ps -q vpn; }
+vpn_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(vpn)"; }
+
+# fakepia ARGS...: a command for the running fake PIA (test/fakepia/cmd/fakepia).
+fakepia() { docker exec "$(compose ps -q fakepia)" fakepia "$@"; }
 
 # vpn_status FIELD: one field of "piavpn status" in the vpn container.
 vpn_status() {
@@ -219,22 +227,30 @@ probe_build() {
   (cd "$STACK_ROOT" && CGO_ENABLED=0 go build -o "$PROBE_DIR/probe" ./test/probe)
 }
 
+# probe OPTIONS... -- ARGS...: "docker run OPTIONS" of the probe with ARGS.
+probe() {
+  local options=()
+  while [[ "$1" != -- ]]; do options+=("$1"); shift; done
+  docker run "${options[@]}" -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" "${@:2}"
+}
+
+# What qBittorrent's container may do (compose.yaml), for a probe in its place.
+AS_QBITTORRENT=(--cap-drop NET_RAW --security-opt no-new-privileges:true)
+
 # in_vpn ARGS...: the probe from qBittorrent's place in the vpn container's
 # namespace, with its privileges (no NET_RAW, no new privileges), its output
 # on one line: "in_vpn get URL", "in_vpn put URL BODY", "in_vpn resolve
 # NAME", "in_vpn dns SERVER udp|tcp". Its errors are dropped: an empty
 # output means the action failed.
 in_vpn() {
-  docker run --rm --network "container:$(vpn)" --cap-drop NET_RAW --security-opt no-new-privileges:true \
-    -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" "$@" 2>/dev/null | tr -d '\n' || true
+  probe --rm --network "container:$(vpn)" "${AS_QBITTORRENT[@]}" -- "$@" 2>/dev/null | tr -d '\n' || true
 }
 
 # from_fakepia ARGS...: the probe from the fake PIA's network namespace, as a
 # peer on the internet reaches us through PIA: "from_fakepia get URL",
 # "from_fakepia dial ADDRESS". Its exit status is the probe's.
 from_fakepia() {
-  docker run --rm --network "container:$(compose ps -q fakepia)" -v "$PROBE_DIR:/probe:ro" \
-    --entrypoint /probe/probe "$STACK_IMAGE" "$@" 2>/dev/null | tr -d '\n'
+  probe --rm --network "container:$(compose ps -q fakepia)" -- "$@" 2>/dev/null | tr -d '\n'
 }
 
 # standin PORT...: a stand-in for qBittorrent in the vpn container's
@@ -242,9 +258,7 @@ from_fakepia() {
 # an earlier one; stack_cleanup removes it.
 standin() {
   standin_stop
-  docker run -d --name "$STACK_PROJECT-standin" --network "container:$(vpn)" --cap-drop NET_RAW \
-    --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" \
-    serve "$@" >/dev/null
+  probe -d --name "$STACK_PROJECT-standin" --network "container:$(vpn)" "${AS_QBITTORRENT[@]}" -- serve "$@" >/dev/null
   sleep 1 # its ports are open by then
 }
 
@@ -256,9 +270,7 @@ standin_stop() { docker rm -f -v "${STACK_PROJECT:-}-standin" >/dev/null 2>&1 ||
 # ports (test/probe/squat.go), in the background.
 squatter() {
   squatter_stop
-  docker run -d --name "$STACK_PROJECT-squat" --network "container:$(vpn)" --cap-drop NET_RAW \
-    --security-opt no-new-privileges:true -v "$PROBE_DIR:/probe:ro" --entrypoint /probe/probe "$STACK_IMAGE" \
-    squat "$1" >/dev/null
+  probe -d --name "$STACK_PROJECT-squat" --network "container:$(vpn)" "${AS_QBITTORRENT[@]}" -- squat "$1" >/dev/null
 }
 
 # squatter_result: wait for the squatter to finish, print its summary ("took

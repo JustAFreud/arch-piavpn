@@ -9,7 +9,6 @@
 package fakepia
 
 import (
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -27,7 +26,6 @@ import (
 	"io"
 	"io/fs"
 	"math/big"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -83,7 +81,6 @@ type PIA struct {
 	sync.Mutex
 	TokenStatus   int    // 0 means normal
 	TokenBody     string // replaces the normal answer when set
-	AddKeyStatus  int
 	AddKeyBody    string
 	FailRegions   map[string]bool // addKey answers 503 for servers of these regions
 	WrongCert     bool            // the WireGuard API presents a certificate from an unknown CA
@@ -444,8 +441,8 @@ func (p *PIA) addKey(w http.ResponseWriter, r *http.Request) {
 	if i := strings.LastIndex(region, "-"); i >= 0 {
 		region = region[:i]
 	}
-	if p.AddKeyStatus != 0 || p.FailRegions[region] {
-		w.WriteHeader(max(p.AddKeyStatus, http.StatusServiceUnavailable))
+	if p.FailRegions[region] {
+		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	tok, pub := r.URL.Query().Get("pt"), r.URL.Query().Get("pubkey")
@@ -536,19 +533,6 @@ func (p *PIA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) 
 		return c, nil
 	}
 	return p.unrelated, nil
-}
-
-// Dial connects any ":1337" address to wg and anything else to web: tests
-// use it in place of the real network.
-func Dial(web, wg string) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		target := web
-		if strings.HasSuffix(addr, ":1337") {
-			target = wg
-		}
-		var d net.Dialer
-		return d.DialContext(ctx, network, target)
-	}
 }
 
 // keptPEM returns the PEM file name in dir. If there is none yet, create
