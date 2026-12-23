@@ -30,7 +30,7 @@ func (f *fakeNetlink) AddrList(netlink.Link, int) ([]netlink.Addr, error) {
 	return f.addrs, f.failAddr
 }
 
-func (f *fakeNetlink) RuleList(int) ([]netlink.Rule, error) {
+func (f *fakeNetlink) Rules(int) ([]netlink.Rule, error) {
 	return append([]netlink.Rule(nil), f.rules...), f.failList
 }
 

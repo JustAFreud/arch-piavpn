@@ -23,7 +23,7 @@ const Interface = "wg0"
 // keepalive keeps NAT mappings open and detects a dead server quickly.
 const keepalive = 25 * time.Second
 
-// Links is the netlink subset for the tunnel interface.
+// Links is the netlink subset for the tunnel interface (SystemNetlink).
 type Links interface {
 	LinkByName(name string) (netlink.Link, error)
 	LinkAdd(link netlink.Link) error
@@ -40,37 +40,6 @@ type WGDevices interface {
 	Device(name string) (*wgtypes.Device, error)
 	ConfigureDevice(name string, cfg wgtypes.Config) error
 }
-
-// SystemLinks is the real netlink.
-type SystemLinks struct{}
-
-// LinkByName implements Links.
-func (SystemLinks) LinkByName(n string) (netlink.Link, error) { return netlink.LinkByName(n) }
-
-// LinkAdd implements Links.
-func (SystemLinks) LinkAdd(l netlink.Link) error { return netlink.LinkAdd(l) }
-
-// LinkSetMTU implements Links.
-func (SystemLinks) LinkSetMTU(l netlink.Link, mtu int) error { return netlink.LinkSetMTU(l, mtu) }
-
-// LinkSetUp implements Links.
-func (SystemLinks) LinkSetUp(l netlink.Link) error { return netlink.LinkSetUp(l) }
-
-// AddrList implements Links.
-func (SystemLinks) AddrList(l netlink.Link, f int) ([]netlink.Addr, error) {
-	return netlink.AddrList(l, f)
-}
-
-// AddrReplace implements Links.
-func (SystemLinks) AddrReplace(l netlink.Link, a *netlink.Addr) error {
-	return netlink.AddrReplace(l, a)
-}
-
-// AddrDel implements Links.
-func (SystemLinks) AddrDel(l netlink.Link, a *netlink.Addr) error { return netlink.AddrDel(l, a) }
-
-// RouteReplace implements Links.
-func (SystemLinks) RouteReplace(r *netlink.Route) error { return netlink.RouteReplace(r) }
 
 // OpenWGDevices opens the kernel's WireGuard control interface.
 func OpenWGDevices() (*wgctrl.Client, error) { return wgctrl.New() }

@@ -80,7 +80,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 	// address through just before dialling it; while a tunnel is set up the
 	// calls go through it. Nothing else opens the bootstrap set.
 	var sup *supervisor.Supervisor // set below, before anything dials
-	dial := piaDial(pia.MarkedDialer(firewall.MarkBootstrap), (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	dial := piaDial(markedDialer(firewall.MarkBootstrap), (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		func(ip netip.Addr) error { return sup.AllowBootstrap(ip) })
 	resolver := &pia.CachedResolver{
 		Resolver: &pia.DoHResolver{Upstreams: bootstrapUpstreams(cfg, target), Dial: dial, Roots: target.publicRoots},
@@ -96,7 +96,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password, State: tokenStore},
 		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca},
 	}
-	tunnel := &netcfg.Tunnel{Links: netcfg.SystemLinks{}, WG: wg}
+	tunnel := &netcfg.Tunnel{Links: &netcfg.SystemNetlink{}, WG: wg}
 
 	var pf supervisor.PortForwarder // stays nil (off) unless enabled
 	if cfg.PIA.PortForwarding {
@@ -141,7 +141,7 @@ func bootstrapUpstreams(cfg *config.Config, target piaTarget) []config.Upstream 
 // newResolver builds the namespace's DNS forwarder for DNS_MODE. Its
 // sockets carry the DNS mark: past the port-53 redirect, into the tunnel.
 func newResolver(cfg *config.Config, sup *supervisor.Supervisor, roots *x509.CertPool, log *slog.Logger) *dns.Forwarder {
-	dial := dns.DialFunc(pia.MarkedDialer(firewall.MarkDNS))
+	dial := markedDialer(firewall.MarkDNS)
 	var upstream dns.Upstream
 	switch cfg.DNS.Mode {
 	case config.DNSModeDoH:
@@ -208,6 +208,11 @@ func openStores(log *slog.Logger, statePath, tokenPath string) (stateStore, toke
 		}
 	}
 	return stateStore, &state.Store{Path: tokenPath}
+}
+
+// markedDialer returns a dialler whose sockets carry a firewall mark.
+func markedDialer(mark int) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return (&net.Dialer{Timeout: 10 * time.Second, Control: markSocket(mark)}).DialContext
 }
 
 // piaDial is piavpn's dialler for its own calls to PIA and its DoH servers.
