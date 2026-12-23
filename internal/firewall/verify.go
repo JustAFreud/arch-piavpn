@@ -36,13 +36,13 @@ func Verify(liveJSON []byte) []string {
 		return []string{err.Error()}
 	}
 	var v []string
-	for name, hook := range map[string]string{"input": "input", "forward": "forward", "output": "output"} {
+	for _, name := range []string{"input", "forward", "output"} { // each on the hook of its name
 		c, ok := rs.chains[name]
 		switch {
 		case !ok:
 			v = append(v, fmt.Sprintf("chain %s is missing", name))
-		case c.Type != "filter" || c.Hook != hook || c.Policy != "drop":
-			v = append(v, fmt.Sprintf("chain %s must be a filter chain on hook %s with policy drop (is %s/%s/%s)", name, hook, c.Type, c.Hook, c.Policy))
+		case c.Type != "filter" || c.Hook != name || c.Policy != "drop":
+			v = append(v, fmt.Sprintf("chain %s must be a filter chain on hook %s with policy drop (is %s/%s/%s)", name, name, c.Type, c.Hook, c.Policy))
 		}
 	}
 	v = append(v, checkAccepts(rs, "output", outputShapes)...)

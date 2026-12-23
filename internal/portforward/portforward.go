@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -207,8 +208,7 @@ func (m *Manager) newGrant(ctx context.Context) error {
 		return fmt.Errorf("getting a PIA token: %w", err)
 	}
 	g, err := m.API.GetSignature(ctx, m.server, token)
-	var se *pia.StatusError
-	if errors.As(err, &se) && (se.Status == 401 || se.Status == 403) {
+	if pia.TokenRejected(err) {
 		m.Tokens.InvalidateToken() // the next try gets a new one
 	}
 	if err != nil {
@@ -251,7 +251,7 @@ func (m *Manager) drop() {
 func refused(err error) bool {
 	var be *pia.BindError
 	var se *pia.StatusError
-	return errors.As(err, &be) || errors.As(err, &se) && (se.Status == 401 || se.Status == 403 || se.Status == 409)
+	return errors.As(err, &be) || pia.TokenRejected(err) || errors.As(err, &se) && se.Status == http.StatusConflict
 }
 
 func (m *Manager) setStatus(st Status) {

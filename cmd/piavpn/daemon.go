@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/preflight"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
@@ -15,13 +16,6 @@ const configRecheck = time.Hour
 
 // retryDelay is how long to wait before retrying a failed firewall change.
 var retryDelay = 5 * time.Second
-
-// retryDelayForTest sets retryDelay and returns the previous value.
-func retryDelayForTest(d time.Duration) time.Duration {
-	old := retryDelay
-	retryDelay = d
-	return old
-}
 
 // runCore does the work ("piavpn core", started by runParent). It returns
 // only when ctx is cancelled; on errors it reports and retries.
@@ -108,24 +102,20 @@ func logSetup(log *slog.Logger, r setupReport) {
 		log.Error("invalid configuration", "problem", e.Error())
 	}
 	for _, p := range r.container {
-		logProblem(log, p.Severity.String(), p.Check, p.Message)
+		logProblem(log, p)
 	}
 }
 
-func logProblem(log *slog.Logger, severity, check, msg string) {
-	if severity == "error" {
-		log.Error(msg, "check", check)
+func logProblem(log *slog.Logger, p preflight.Problem) {
+	if p.Severity == preflight.Error {
+		log.Error(p.Message, "check", p.Check)
 	} else {
-		log.Warn(msg, "check", check)
+		log.Warn(p.Message, "check", p.Check)
 	}
 }
 
-// sleep waits for d (forever if d < 0) and reports false if ctx ended first.
+// sleep waits for d and reports false if ctx ended first.
 func sleep(ctx context.Context, d time.Duration) bool {
-	if d < 0 {
-		<-ctx.Done()
-		return false
-	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

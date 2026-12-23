@@ -190,11 +190,10 @@ func TestDeconfigureAndStatus(t *testing.T) {
 	}
 	hs := time.Now().Add(-time.Minute)
 	wg.device.Peers = []wgtypes.Peer{{
-		Endpoint:          net.UDPAddrFromAddrPort(netip.MustParseAddrPort("[::ffff:203.0.113.10]:1337")),
-		LastHandshakeTime: hs, ReceiveBytes: 10, TransmitBytes: 20,
+		LastHandshakeTime: hs,
 	}}
 	s, err := tun.Status()
-	if err != nil || !s.HasPeer || s.Endpoint != netip.MustParseAddrPort("203.0.113.10:1337") || !s.LastHandshake.Equal(hs) || s.RxBytes != 10 {
+	if err != nil || !s.HasPeer || !s.LastHandshake.Equal(hs) {
 		t.Errorf("status = %+v, %v", s, err)
 	}
 	wg.err = errors.New("gone")

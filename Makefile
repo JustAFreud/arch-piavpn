@@ -79,7 +79,7 @@ secrets: ## Create the PIA secret files (root-owned, mode 0400), and copy the co
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check
-check: lint test vuln secrets-scan shellcheck docker-lint tool-pins renovate-check threat-check ## Run every local gate (what CI runs on a pull request)
+check: lint unused-code test vuln secrets-scan shellcheck docker-lint tool-pins renovate-check threat-check ## Run every local gate (what CI runs on a pull request)
 
 .PHONY: fmt
 fmt: ## Format Go code
@@ -88,6 +88,10 @@ fmt: ## Format Go code
 .PHONY: lint
 lint: ## Static analysis (golangci-lint: gosec, staticcheck, errcheck, revive, gocyclo, ...)
 	golangci-lint run ./...
+
+.PHONY: unused-code
+unused-code: ## Check that every Go function has a use (deadcode)
+	scripts/unused-code.sh
 
 .PHONY: test
 test: ## Unit tests with the race detector, then the coverage floor for security-critical packages

@@ -567,6 +567,24 @@ func TestCanary(t *testing.T) {
 	}
 }
 
+// bind returns a Listener that binds addr, which piavpn never does in the
+// core: "piavpn run" holds the sockets (cmd/piavpn).
+func bind(addr string) Listener {
+	return func() (net.PacketConn, net.Listener, error) {
+		var lc net.ListenConfig
+		pc, err := lc.ListenPacket(context.Background(), "udp4", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		l, err := lc.Listen(context.Background(), "tcp4", addr)
+		if err != nil {
+			_ = pc.Close()
+			return nil, nil, err
+		}
+		return pc, l, nil
+	}
+}
+
 func TestServeRetries(t *testing.T) {
 	relistenDelay = 50 * time.Millisecond
 	t.Cleanup(func() { relistenDelay = 30 * time.Second })
@@ -579,7 +597,7 @@ func TestServeRetries(t *testing.T) {
 	f, logs := newForwarder(newUpstream(), newClock())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { f.Serve(ctx, Listen(addr)); close(done) }()
+	go func() { f.Serve(ctx, bind(addr)); close(done) }()
 	waitFor(t, func() bool { return strings.Contains(logs.String(), "cannot listen") })
 	_ = busy.Close()
 	waitFor(t, func() bool { return strings.Contains(logs.String(), "DNS forwarder listening") })

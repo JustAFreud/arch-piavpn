@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/JustAFreud/arch-piavpn/internal/dns"
 	"github.com/JustAFreud/arch-piavpn/internal/state"
 )
 
@@ -31,7 +32,7 @@ type Resolver interface {
 // requests sent on it would hang until they time out, attempt after attempt.
 // A new connection per request is dialled, and its way out chosen, afresh.
 // These calls are rare (a token a day, a server list every few hours).
-func BootstrapHTTP(r Resolver, dial DialFunc, roots *x509.CertPool) *http.Client {
+func BootstrapHTTP(r Resolver, dial dns.DialFunc, roots *x509.CertPool) *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: noRedirects{&http.Transport{

@@ -2,6 +2,9 @@
 
 **Status:** Accepted
 
+**Update (2026-12):** CI also fails on a Go function that has no use (`scripts/unused-code.sh`),
+so leftovers cannot build up.
+
 ## Context
 A VPN gateway's failures are silent: a leak does not break anything visible. Problems must be
 found before release, and outside changes (new CVEs, PIA API changes) before users notice.

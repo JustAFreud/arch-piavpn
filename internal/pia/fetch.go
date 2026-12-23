@@ -8,8 +8,9 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 )
 
 // readLimited reads at most limit bytes of an HTTP response body, failing
@@ -54,16 +55,15 @@ func FetchServerList(ctx context.Context, hc *http.Client, url string, key *rsa.
 
 // ListCache keeps the last verified server list in the state volume, so
 // piavpn can connect when the list server is unreachable. A cached copy is
-// used only while it is younger than MaxAge, and its signature is checked
+// used only while it is younger than listMaxAge, and its signature is checked
 // again on every load.
 type ListCache struct {
-	Path   string
-	MaxAge time.Duration
-	Now    func() time.Time // for tests; nil means time.Now
+	Path string
+	Now  func() time.Time // for tests; nil means time.Now
 }
 
-// DefaultListMaxAge is how long a cached server list stays usable.
-const DefaultListMaxAge = 7 * 24 * time.Hour
+// listMaxAge is how long a cached server list stays usable.
+const listMaxAge = 7 * 24 * time.Hour
 
 // ErrNoUsableCache means there is no cached list, or it is too old.
 var ErrNoUsableCache = errors.New("no usable cached server list")
@@ -77,7 +77,7 @@ func (c ListCache) Load(key *rsa.PublicKey) (*ServerList, error) {
 	if err != nil {
 		return nil, err
 	}
-	if age := c.now().Sub(info.ModTime()); age > c.MaxAge || age < -time.Hour {
+	if age := c.now().Sub(info.ModTime()); age > listMaxAge || age < -time.Hour {
 		return nil, fmt.Errorf("%w: it was saved %s ago", ErrNoUsableCache, age.Round(time.Minute))
 	}
 	if info.Size() > maxServerList {
@@ -94,23 +94,8 @@ func (c ListCache) Load(key *rsa.PublicKey) (*ServerList, error) {
 	return list, nil
 }
 
-// Save stores a verified raw list atomically: a crash leaves either the old
-// file or the new one, never half of one.
-func (c ListCache) Save(raw []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(c.Path), ".serverlist-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // no-op after a successful rename
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), c.Path)
-}
+// Save stores a verified raw list.
+func (c ListCache) Save(raw []byte) error { return state.WriteFile(c.Path, raw, 0o600) }
 
 func (c ListCache) now() time.Time {
 	if c.Now != nil {

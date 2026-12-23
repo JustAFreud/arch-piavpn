@@ -111,9 +111,7 @@ func TestParentHoldsItsPortsFirstAndHandsThemToEveryCore(t *testing.T) {
 func TestParentWaitsForATakenPort(t *testing.T) {
 	ks := useFakes(t, nil, "")
 	cores, _ := useFakeCores(t)
-	oldDelay := retryDelay
-	t.Cleanup(func() { retryDelay = oldDelay })
-	retryDelay = time.Millisecond
+	setRetryDelay(t, time.Millisecond)
 	tries := 0
 	bindOwnSockets = func() (*ownSockets, error) {
 		ks.record("bind")
@@ -190,7 +188,7 @@ func TestParentExitsWhenTheNetworkCannotBeClosed(t *testing.T) {
 func TestParentExitsWithoutAFirewall(t *testing.T) {
 	ks := useFakes(t, nil, "")
 	cores, _ := useFakeCores(t)
-	defer retryDelayForTest(retryDelayForTest(time.Millisecond))
+	setRetryDelay(t, time.Millisecond)
 	ks.closeErr = fmt.Errorf("%w: firewall: operation not supported", errNoFirewall)
 	logs := &syncBuffer{}
 	if code := runParent(context.Background(), logs); code != 1 {
@@ -214,7 +212,7 @@ func TestParentExitsWithoutAFirewall(t *testing.T) {
 func TestParentRetriesAPartlyClosedNetwork(t *testing.T) {
 	ks := useFakes(t, nil, "")
 	cores, _ := useFakeCores(t)
-	defer retryDelayForTest(retryDelayForTest(time.Millisecond))
+	setRetryDelay(t, time.Millisecond)
 	ks.closeErrs = 2 * firewallTries
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}

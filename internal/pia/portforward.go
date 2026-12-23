@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/dns"
 )
 
 // pfPort is the port-forwarding API's port on a WireGuard server.
@@ -40,7 +41,7 @@ func (e *BindError) Error() string { return "PIA refused to bind the port: " + e
 // through the tunnel. The certificate is checked as for addKey: PIA's pinned
 // CA, under the server's name.
 type PortForwardClient struct {
-	Dial DialFunc // unmarked, so the calls travel inside the tunnel
+	Dial dns.DialFunc // unmarked, so the calls travel inside the tunnel
 	CA   *x509.CertPool
 }
 

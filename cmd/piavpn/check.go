@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 
@@ -16,7 +15,7 @@ import (
 // Where the checks read from; tests replace these.
 var (
 	configSource = config.FromOS
-	liveSystem   = func() preflight.System { return preflight.Real(os.DirFS("/")) }
+	liveSystem   = preflight.Real
 )
 
 // setupReport is the result of checking the configuration and the container.
@@ -101,7 +100,7 @@ func runCheck(stdout io.Writer) int {
 
 	fmt.Fprintln(stdout, "Container:")
 	for _, p := range r.container {
-		fmt.Fprintf(stdout, "  %s: %s: %s\n", p.Severity, p.Check, p.Message)
+		fmt.Fprintf(stdout, "  %s\n", p)
 	}
 	if len(r.container) == 0 {
 		fmt.Fprintln(stdout, "  ok")

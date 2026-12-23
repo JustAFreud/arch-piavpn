@@ -124,17 +124,15 @@ func (s *Store) save(st State) error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
-	tmp := s.Path + ".tmp"
-	if err := writeSynced(tmp, data); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.Path)
+	return WriteFile(s.Path, data, 0o600)
 }
 
-// writeSynced writes data to path (mode 0600) and flushes it to disk, so a
-// crash never leaves a renamed but empty file.
-func writeSynced(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // a fixed path under /state
+// WriteFile replaces the file at path atomically: a crash leaves the old one
+// or the new one, never half of one. The data goes to path.tmp first and is
+// flushed to disk, so the renamed file is never empty.
+func WriteFile(path string, data []byte, perm fs.FileMode) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm) //nolint:gosec // piavpn's own fixed paths
 	if err != nil {
 		return err
 	}
@@ -146,7 +144,10 @@ func writeSynced(path string, data []byte) error {
 		_ = f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func readLimited(path string) ([]byte, error) {

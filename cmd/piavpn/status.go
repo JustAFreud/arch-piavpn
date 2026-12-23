@@ -13,6 +13,7 @@ import (
 
 	"github.com/JustAFreud/arch-piavpn/internal/api"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 	"github.com/JustAFreud/arch-piavpn/internal/supervisor"
 )
 
@@ -36,11 +37,7 @@ func writeStatus(path string, st supervisor.Status) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // readable status, no secrets
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil { //nolint:gosec // readable status, no secrets
-		return err
-	}
-	return os.Rename(tmp, path)
+	return state.WriteFile(path, data, 0o644)
 }
 
 func readStatus(path string) (supervisor.Status, error) {

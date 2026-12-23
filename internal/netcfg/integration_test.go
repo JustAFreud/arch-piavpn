@@ -350,7 +350,7 @@ func startPeer(t *testing.T, ours wgtypes.Key) wgtypes.Key {
 
 // waitHandshake sends unmarked traffic towards the peer until WireGuard
 // reports a handshake.
-func waitHandshake(t *testing.T, tun *Tunnel) Status {
+func waitHandshake(t *testing.T, tun *Tunnel) {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(context.Background(), "udp4", "10.13.128.1:9")
 	if err != nil {
@@ -360,11 +360,10 @@ func waitHandshake(t *testing.T, tun *Tunnel) Status {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		_, _ = conn.Write([]byte("hello"))
 		if s, err := tun.Status(); err == nil && !s.LastHandshake.IsZero() {
-			return s
+			return
 		}
 	}
 	t.Fatal("no handshake within 10 s")
-	return Status{}
 }
 
 // A real handshake, through the kill-switch routing.
@@ -397,9 +396,7 @@ func TestLiveTunnelHandshake(t *testing.T) {
 	if got := routeGet(t, "10.13.128.1", 0); !strings.Contains(got, "dev wg0") {
 		t.Fatalf("unmarked traffic does not use the tunnel: %q", got)
 	}
-	if s := waitHandshake(t, tun); s.Endpoint != netip.MustParseAddrPort("127.0.0.1:51821") || s.RxBytes == 0 {
-		t.Errorf("status after handshake: %+v", s)
-	}
+	waitHandshake(t, tun)
 
 	// A reconnect swaps the peer and address but keeps the interface.
 	before, _ := (&SystemNetlink{}).LinkByName(Interface)

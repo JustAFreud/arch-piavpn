@@ -44,9 +44,11 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", e.Op, e.Status) }
 
-// Temporary reports whether retrying later may help (rate limits, server errors).
-func (e *StatusError) Temporary() bool {
-	return e.Status == http.StatusTooManyRequests || e.Status >= 500
+// TokenRejected reports whether err is PIA refusing the token, so only a new
+// one can help.
+func TokenRejected(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden)
 }
 
 // requestToken logs in and returns a new token.
