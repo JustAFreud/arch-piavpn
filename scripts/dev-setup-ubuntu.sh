@@ -29,14 +29,6 @@ die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 
-# download URL SHA256 DEST: fetch a file and refuse it if the checksum differs.
-download() {
-  local url="$1" sha="$2" dest="$3"
-  curl -fsSL --retry 3 -o "$dest" "$url"
-  echo "${sha}  ${dest}" | sha256sum --check --quiet - \
-    || die "checksum mismatch for ${url} (download corrupted or tampered with)"
-}
-
 # has_version BINARY VERSION ARGS...: true if BINARY exists and its version
 # output mentions VERSION. Used to skip tools that are already installed.
 has_version() {
@@ -127,10 +119,10 @@ install_go() {
     log "Go ${GO_VERSION} already installed"
   else
     log "Installing Go ${GO_VERSION}"
-    local archive="$WORKDIR/go.tar.gz"
-    download "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" "$GO_SHA256" "$archive"
+    "$(dirname "$0")/install-tool.sh" go "$WORKDIR"
     sudo rm -rf /usr/local/go
-    sudo tar -C /usr/local -xzf "$archive"
+    sudo cp -a "$WORKDIR/go" /usr/local/go
+    sudo chown -R root:root /usr/local/go
   fi
   # Put Go and 'go install'ed tools on PATH for every login shell.
   # shellcheck disable=SC2016 # $PATH and $HOME must expand at login, not here
@@ -139,52 +131,18 @@ install_go() {
   export PATH="$PATH:/usr/local/go/bin:$HOME/go/bin"
 }
 
-install_golangci_lint() {
-  if has_version golangci-lint "$GOLANGCI_LINT_VERSION" --version; then
-    log "golangci-lint ${GOLANGCI_LINT_VERSION} already installed"
+# install_tool TOOL VERSION ARGS...: one of install-tool.sh's tools, unless
+# "TOOL ARGS" already says VERSION.
+install_tool() {
+  local tool="$1" version="$2"
+  shift 2
+  if has_version "$tool" "$version" "$@"; then
+    log "$tool $version already installed"
     return
   fi
-  log "Installing golangci-lint ${GOLANGCI_LINT_VERSION}"
-  local name="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-amd64"
-  download "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${name}.tar.gz" \
-    "$GOLANGCI_LINT_SHA256" "$WORKDIR/golangci-lint.tar.gz"
-  tar -C "$WORKDIR" -xzf "$WORKDIR/golangci-lint.tar.gz"
-  sudo install -m 0755 "$WORKDIR/${name}/golangci-lint" /usr/local/bin/golangci-lint
-}
-
-install_gitleaks() {
-  if has_version gitleaks "$GITLEAKS_VERSION" version; then
-    log "gitleaks ${GITLEAKS_VERSION} already installed"
-    return
-  fi
-  log "Installing gitleaks ${GITLEAKS_VERSION}"
-  download "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-    "$GITLEAKS_SHA256" "$WORKDIR/gitleaks.tar.gz"
-  mkdir -p "$WORKDIR/gitleaks" && tar -C "$WORKDIR/gitleaks" -xzf "$WORKDIR/gitleaks.tar.gz"
-  sudo install -m 0755 "$WORKDIR/gitleaks/gitleaks" /usr/local/bin/gitleaks
-}
-
-install_trivy() {
-  if has_version trivy "$TRIVY_VERSION" --version; then
-    log "trivy ${TRIVY_VERSION} already installed"
-    return
-  fi
-  log "Installing trivy ${TRIVY_VERSION}"
-  download "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
-    "$TRIVY_SHA256" "$WORKDIR/trivy.tar.gz"
-  mkdir -p "$WORKDIR/trivy" && tar -C "$WORKDIR/trivy" -xzf "$WORKDIR/trivy.tar.gz"
-  sudo install -m 0755 "$WORKDIR/trivy/trivy" /usr/local/bin/trivy
-}
-
-install_cosign() {
-  if has_version cosign "v${COSIGN_VERSION}" version; then
-    log "cosign ${COSIGN_VERSION} already installed"
-    return
-  fi
-  log "Installing cosign ${COSIGN_VERSION}"
-  download "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64" \
-    "$COSIGN_SHA256" "$WORKDIR/cosign"
-  sudo install -m 0755 "$WORKDIR/cosign" /usr/local/bin/cosign
+  log "Installing $tool $version"
+  "$(dirname "$0")/install-tool.sh" "$tool" "$WORKDIR"
+  sudo install -m 0755 "$WORKDIR/$tool" "/usr/local/bin/$tool"
 }
 
 load_wireguard() {
@@ -230,10 +188,10 @@ main() {
   install_docker
   install_gh
   install_go
-  install_golangci_lint
-  install_gitleaks
-  install_trivy
-  install_cosign
+  install_tool golangci-lint "$GOLANGCI_LINT_VERSION" --version
+  install_tool gitleaks "$GITLEAKS_VERSION" version
+  install_tool trivy "$TRIVY_VERSION" --version
+  install_tool cosign "v$COSIGN_VERSION" version
   load_wireguard
   verify
 

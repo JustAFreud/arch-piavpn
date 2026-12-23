@@ -63,18 +63,9 @@ jobs:
       - name: Load pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
       - name: Install cosign (checksum-verified)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/cosign" \
-            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
-          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/cosign"
+        run: scripts/install-tool.sh cosign "$RUNNER_TEMP"
       - name: Verify the base image was signed by Arch Linux's release pipeline
-        run: |
-          base="$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile)"
-          "$RUNNER_TEMP/cosign" verify "$base" \
-            --certificate-oidc-issuer https://gitlab.archlinux.org \
-            --certificate-identity-regexp '^https://gitlab\.archlinux\.org/archlinux/archlinux-docker//\.gitlab-ci\.yml@refs/tags/v[0-9.]+$' \
-            > /dev/null
+        run: COSIGN="$RUNNER_TEMP/cosign" scripts/verify-base-image.sh > /dev/null
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,19 +107,13 @@ jobs:
       # third-party actions and restores no cache (other workflows write the
       # caches): tools are binaries checked against tools.env.
       - name: Install Trivy (checksum-verified)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/trivy.tar.gz" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/trivy.tar.gz" trivy
+        run: scripts/install-tool.sh trivy "$RUNNER_TEMP"
       - name: Scan for fixable HIGH and CRITICAL vulnerabilities
         run: |
           "$RUNNER_TEMP/trivy" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 arch-piavpn:release
       - name: Install Go (checksum-verified)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
-          echo "${GO_SHA256}  $RUNNER_TEMP/go.tar.gz" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/go.tar.gz"
+          scripts/install-tool.sh go "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
           echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
       - name: The image is a release build, not a test build
