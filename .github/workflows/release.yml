@@ -141,7 +141,17 @@ jobs:
       - name: Verify the signature and the attestations, as a user would
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: COSIGN="$RUNNER_TEMP/cosign" scripts/verify-release.sh "${IMAGE}@${DIGEST}"
+        # GHCR may not show a signature in its first moments ("no signatures
+        # found"): try for a minute. An image that never verifies is not tagged.
+        run: |
+          for wait in 5 10 15 30 0; do
+            if COSIGN="$RUNNER_TEMP/cosign" scripts/verify-release.sh "${IMAGE}@${DIGEST}"; then
+              exit 0
+            fi
+            [[ "$wait" == 0 ]] || { echo "not verified; trying again in ${wait} s"; sleep "$wait"; }
+          done
+          echo "the pushed image does not verify: not tagging it" >&2
+          exit 1
       - name: Choose the date tag
         id: date
         env:

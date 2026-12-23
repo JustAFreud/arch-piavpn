@@ -21,7 +21,8 @@ them without breaking what they run, and an old image must stay available to rol
   2. pull the pushed digest back and run the pull-request gates on it: Trivy and
      `scripts/check-release-image.sh`;
   3. sign it with cosign, keyless;
-  4. verify it as a user would (`scripts/verify-release.sh`);
+  4. verify it as a user would (`scripts/verify-release.sh`), for up to a minute: the registry
+     may not show a new signature at once;
   5. then tag it: `latest`, the date tag and the commit tag.
 
   A failed step leaves `latest` where it was.
