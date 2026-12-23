@@ -128,7 +128,7 @@ func TestLiveApplyPassesVerify(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if p := fw.Check(context.Background()); len(p) != 0 {
+		if p := fw.check(context.Background()); len(p) != 0 {
 			t.Errorf("%s: %v", name, p)
 		}
 	}
@@ -437,13 +437,13 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 	for name, cmd := range tampers {
 		t.Run(name, func(t *testing.T) {
 			sh(t, cmd)
-			if p := fw.Check(ctx); len(p) == 0 {
+			if p := fw.check(ctx); len(p) == 0 {
 				t.Fatal("tampering not detected")
 			}
 			if repaired, err := fw.Repair(ctx, log); !repaired || err != nil {
 				t.Fatalf("not repaired: %v", err)
 			}
-			if p := fw.Check(ctx); len(p) != 0 {
+			if p := fw.check(ctx); len(p) != 0 {
 				t.Errorf("still wrong after repair: %v", p)
 			}
 		})
@@ -522,7 +522,7 @@ func TestLiveBlockedEgressIsRecorded(t *testing.T) {
 	if got[otherHost+" udp/9"] != 2 || got[otherHost+" tcp/443"] == 0 || b.Packets < 3 {
 		t.Errorf("Blocked = %+v, want both destinations and at least 3 packets", b)
 	}
-	if p := fw.Check(context.Background()); len(p) != 0 {
+	if p := fw.check(context.Background()); len(p) != 0 {
 		t.Errorf("recorded destinations reported as a problem: %v", p)
 	}
 }

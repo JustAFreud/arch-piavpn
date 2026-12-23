@@ -166,10 +166,7 @@ func (t *Tunnel) Deconfigure() error {
 // Status is the tunnel's current state as WireGuard reports it.
 type Status struct {
 	HasPeer       bool
-	Endpoint      netip.AddrPort
 	LastHandshake time.Time // zero if there has been none
-	RxBytes       int64
-	TxBytes       int64
 }
 
 // Status reads the tunnel's peer and its last handshake.
@@ -182,10 +179,5 @@ func (t *Tunnel) Status() (Status, error) {
 		return Status{}, nil
 	}
 	p := dev.Peers[0]
-	s := Status{HasPeer: true, LastHandshake: p.LastHandshakeTime, RxBytes: p.ReceiveBytes, TxBytes: p.TransmitBytes}
-	if p.Endpoint != nil {
-		ap := p.Endpoint.AddrPort()
-		s.Endpoint = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-	}
-	return s, nil
+	return Status{HasPeer: true, LastHandshake: p.LastHandshakeTime}, nil
 }

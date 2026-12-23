@@ -42,6 +42,8 @@ jobs:
           tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/golangci-lint.tar.gz" --strip-components=1 "${name}/golangci-lint"
       - name: golangci-lint
         run: '"$RUNNER_TEMP/golangci-lint" run ./...'
+      - name: Every Go function has a use (deadcode)
+        run: scripts/unused-code.sh
 
   test:
     name: unit tests (race) and fuzz smoke

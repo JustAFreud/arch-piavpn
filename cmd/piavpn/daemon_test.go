@@ -152,12 +152,19 @@ func TestDaemonGoodSetupWaitsForShutdown(t *testing.T) {
 	}
 }
 
+// setRetryDelay changes retryDelay until the test ends.
+func setRetryDelay(t *testing.T, d time.Duration) {
+	old := retryDelay
+	retryDelay = d
+	t.Cleanup(func() { retryDelay = old })
+}
+
 // If the firewall cannot be installed, nothing else happens: no config, no
 // open ports. The daemon keeps retrying.
 func TestDaemonRetriesClosingTheNetwork(t *testing.T) {
 	ks := useFakes(t, map[string]string{"PIA_REGIONS": "uk"}, "0000000000001000")
 	ks.closeErrs = 1
-	defer func(d time.Duration) { retryDelayForTest(d) }(retryDelayForTest(10 * time.Millisecond))
+	setRetryDelay(t, 10*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
 	done := make(chan int)

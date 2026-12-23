@@ -26,7 +26,7 @@ const lookupTimeout = 10 * time.Second
 // for each: the firewall may close the way to an upstream between lookups.
 type DoHResolver struct {
 	Upstreams []config.Upstream
-	Dial      DialFunc
+	Dial      dns.DialFunc
 	Roots     *x509.CertPool // nil means the system's roots
 }
 
@@ -41,7 +41,7 @@ func (r *DoHResolver) LookupIPv4(ctx context.Context, name string) ([]netip.Addr
 	}
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	upstream := &dns.DoH{Upstreams: r.Upstreams, Dial: dns.DialFunc(r.Dial), Roots: r.Roots, NoKeepAlive: true}
+	upstream := &dns.DoH{Upstreams: r.Upstreams, Dial: r.Dial, Roots: r.Roots, NoKeepAlive: true}
 	answer, err := upstream.Exchange(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("resolving %s: %w", name, err)

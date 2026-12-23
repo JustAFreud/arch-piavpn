@@ -17,15 +17,11 @@ type Runner interface {
 }
 
 // ExecRunner runs the nft binary.
-type ExecRunner struct{ Path string }
+type ExecRunner struct{}
 
 // Run implements Runner. nft's error output is included in the error.
-func (r ExecRunner) Run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
-	path := r.Path
-	if path == "" {
-		path = "nft"
-	}
-	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // fixed binary; arguments are built here, not taken from input
+func (ExecRunner) Run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "nft", args...) //nolint:gosec // fixed binary; arguments are built here, not taken from input
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -81,13 +77,6 @@ func (f *Firewall) applyLocked(ctx context.Context, spec Spec) error {
 	return err
 }
 
-// Spec returns the spec last asked for.
-func (f *Firewall) Spec() Spec {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.spec
-}
-
 func (f *Firewall) listLive(ctx context.Context) ([]byte, error) {
 	out, err := f.nft.Run(ctx, "", "-j", "list", "table", "inet", "piavpn")
 	if err != nil {
@@ -106,14 +95,8 @@ func VerifyLive(ctx context.Context, nft Runner) []string {
 	return Verify(live)
 }
 
-// Check compares the live table with what was applied and checks the
+// checkLocked compares the live table with what was applied and checks the
 // invariants. It returns a description of each problem; none means intact.
-func (f *Firewall) Check(ctx context.Context) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.checkLocked(ctx)
-}
-
 func (f *Firewall) checkLocked(ctx context.Context) []string {
 	live, err := f.listLive(ctx)
 	if err != nil {
@@ -130,7 +113,7 @@ func (f *Firewall) checkLocked(ctx context.Context) []string {
 	return problems
 }
 
-// Repair re-applies the table if Check finds a problem. It returns whether
+// Repair re-applies the table if checkLocked finds a problem. It returns whether
 // a repair was needed, and the error if the re-apply failed, so the caller
 // can report a repair that keeps failing (the health check shows it). The
 // kill switch's watchdog calls it every 30 s (cmd/piavpn). Changes can only

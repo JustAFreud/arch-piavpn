@@ -72,7 +72,7 @@ func (f *Forwarder) Answer(ctx context.Context, msg []byte, tcp bool) []byte {
 	}
 	m, err := f.ask(ctx, q)
 	if err != nil {
-		f.logFailure(err)
+		f.noteFailure(err)
 		return q.refusal(dnsmessage.RCodeServerFailure)
 	}
 	f.mu.Lock()
@@ -130,9 +130,10 @@ func (f *Forwarder) FailingFor() time.Duration {
 	return f.lastFailure.Sub(f.failingSince)
 }
 
-// logFailure logs upstream failures at most once a minute: a broken
-// upstream must not flood the log. Query names are never logged.
-func (f *Forwarder) logFailure(err error) {
+// noteFailure records that the upstream did not answer, for FailingFor, and
+// logs it at most once a minute: a broken upstream must not flood the log.
+// Query names are never logged.
+func (f *Forwarder) noteFailure(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failures++
@@ -142,7 +143,7 @@ func (f *Forwarder) logFailure(err error) {
 	}
 	f.lastFailure = now
 	if now.Sub(f.lastLog) >= time.Minute {
-		f.Log.Warn("DNS: the upstream did not answer; queries get SERVFAIL", "error", err, "failures", f.failures)
+		f.Log.Warn("DNS: the upstream did not answer; queries get SERVFAIL", "err", err, "failures", f.failures)
 		f.lastLog, f.failures = now, 0
 	}
 }
@@ -236,24 +237,6 @@ var relistenDelay = 30 * time.Second
 
 // Listener opens the forwarder's sockets: UDP and TCP, on one address.
 type Listener func() (net.PacketConn, net.Listener, error)
-
-// Listen returns a Listener that binds addr. piavpn itself never binds its
-// DNS port in the core: "piavpn run" holds the sockets (cmd/piavpn).
-func Listen(addr string) Listener {
-	return func() (net.PacketConn, net.Listener, error) {
-		var lc net.ListenConfig
-		pc, err := lc.ListenPacket(context.Background(), "udp4", addr)
-		if err != nil {
-			return nil, nil, err
-		}
-		l, err := lc.Listen(context.Background(), "tcp4", addr)
-		if err != nil {
-			_ = pc.Close()
-			return nil, nil, err
-		}
-		return pc, l, nil
-	}
-}
 
 // Serve answers on the sockets listen opens (UDP and TCP) until ctx ends.
 // If it cannot open them, or they stop serving, it says so and tries again:

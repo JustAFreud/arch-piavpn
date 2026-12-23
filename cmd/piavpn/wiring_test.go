@@ -67,7 +67,7 @@ func TestPIADial(t *testing.T) {
 
 func TestReservedPorts(t *testing.T) {
 	cfg := &config.Config{Network: config.Network{WebUIPort: 8080, InboundPorts: []uint16{6881, 9000}}}
-	if got := reservedPorts(cfg); !slices.Equal(got, []uint16{8080, config.ControlAPIPort, 6881, 9000}) {
+	if got := neverForwarded(cfg); !slices.Equal(got, []uint16{8080, config.ControlAPIPort, 6881, 9000}) {
 		t.Errorf("reserved %v", got)
 	}
 }

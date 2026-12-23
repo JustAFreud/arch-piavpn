@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // listRefresh is how often the server list is downloaded again at most.
@@ -67,7 +68,7 @@ func (s *Service) Token(ctx context.Context) (config.Secret, error) { return s.T
 func (s *Service) InvalidateToken() { s.Tokens.Invalidate() }
 
 // AddKey registers a WireGuard key with a server.
-func (s *Service) AddKey(ctx context.Context, srv Server, token config.Secret, pub Key) (*Peer, error) {
+func (s *Service) AddKey(ctx context.Context, srv Server, token config.Secret, pub wgtypes.Key) (*Peer, error) {
 	return s.AddKeys.AddKey(ctx, srv, token, pub)
 }
 

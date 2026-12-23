@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/test/fakepia"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 func service(t *testing.T, p *fakepia.Server) (*Service, *time.Time) {
@@ -17,7 +18,7 @@ func service(t *testing.T, p *fakepia.Server) (*Service, *time.Time) {
 	clock := func() time.Time { return now }
 	return &Service{
 		HTTP: p.Web.Client(), ListURL: p.Web.URL + "/vpninfo/servers/v6", ListKey: p.ListKey,
-		Cache:  ListCache{Path: filepath.Join(t.TempDir(), "serverlist"), MaxAge: DefaultListMaxAge, Now: clock},
+		Cache:  ListCache{Path: filepath.Join(t.TempDir(), "serverlist"), Now: clock},
 		Tokens: tokens(p), AddKeys: addKeyClient(p), Now: clock,
 	}, &now
 }
@@ -49,7 +50,7 @@ func TestServiceServerListCaching(t *testing.T) {
 	}
 
 	// Once the copy is too old as well, there is nothing to use.
-	*now = now.Add(DefaultListMaxAge)
+	*now = now.Add(listMaxAge)
 	if _, _, err := s.ServerList(context.Background()); !errors.Is(err, ErrNoUsableCache) {
 		t.Errorf("stale cache: err = %v", err)
 	}
@@ -73,7 +74,7 @@ func TestServiceTokenAndAddKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := region(t, p)
-	if _, err := s.AddKey(context.Background(), r.Servers.WireGuard[0], tok, Key{}); err != nil {
+	if _, err := s.AddKey(context.Background(), r.Servers.WireGuard[0], tok, wgtypes.Key{}); err != nil {
 		t.Fatal(err)
 	}
 	s.InvalidateToken()

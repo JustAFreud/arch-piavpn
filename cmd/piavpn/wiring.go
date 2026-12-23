@@ -92,7 +92,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 		HTTP:    hc,
 		ListURL: target.listURL,
 		ListKey: target.listKey,
-		Cache:   pia.ListCache{Path: serverListCache, MaxAge: pia.DefaultListMaxAge},
+		Cache:   pia.ListCache{Path: serverListCache},
 		Tokens:  &pia.TokenSource{HTTP: hc, URL: target.tokenURL, Username: cfg.PIA.Username, Password: cfg.PIA.Password, State: tokenStore},
 		AddKeys: &pia.AddKeyClient{Dial: dial, CA: target.ca},
 	}
@@ -105,7 +105,7 @@ var newTunnelRunner = func(cfg *config.Config, base firewall.Spec, fw supervisor
 			API:      &pia.PortForwardClient{Dial: (&net.Dialer{}).DialContext, CA: target.ca},
 			Tokens:   service,
 			State:    store,
-			Reserved: reservedPorts(cfg),
+			Reserved: neverForwarded(cfg),
 			Log:      log,
 		}
 	}
@@ -226,7 +226,7 @@ func markedDialer(mark int) func(ctx context.Context, network, addr string) (net
 // supervisor.ErrTunnelSet, and the call goes through the tunnel, unmarked
 // (tunnel). Every request dials afresh (pia.BootstrapHTTP, DoHResolver), so
 // each one takes the way out of the moment.
-func piaDial(bootstrap, tunnel pia.DialFunc, allow func(netip.Addr) error) pia.DialFunc {
+func piaDial(bootstrap, tunnel dns.DialFunc, allow func(netip.Addr) error) dns.DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ap, err := netip.ParseAddrPort(addr)
 		if err != nil {
@@ -245,8 +245,8 @@ func piaDial(bootstrap, tunnel pia.DialFunc, allow func(netip.Addr) error) pia.D
 	}
 }
 
-// reservedPorts are in use inside the namespace, so never forwarded: the
-// WebUI, the control API and the inbound ports.
-func reservedPorts(cfg *config.Config) []uint16 {
+// neverForwarded lists the ports in use inside the namespace, which piavpn
+// refuses from PIA: the WebUI, the control API and the inbound ports.
+func neverForwarded(cfg *config.Config) []uint16 {
 	return append([]uint16{cfg.Network.WebUIPort, config.ControlAPIPort}, cfg.Network.InboundPorts...)
 }

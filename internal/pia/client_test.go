@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/test/fakepia"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 func tokens(p *fakepia.Server) *TokenSource {
@@ -59,9 +61,9 @@ func TestTokenErrors(t *testing.T) {
 		{"wrong password", func(_ *fakepia.Server, ts *TokenSource) { ts.Password = config.NewSecret("wrong") },
 			func(err error) bool { return errors.Is(err, ErrBadCredentials) }, "ErrBadCredentials"},
 		{"rate limited", func(p *fakepia.Server, _ *TokenSource) { p.TokenStatus = http.StatusTooManyRequests },
-			func(err error) bool { var se *StatusError; return errors.As(err, &se) && se.Temporary() }, "a temporary StatusError"},
+			func(err error) bool { var se *StatusError; return errors.As(err, &se) && se.Status == 429 }, "a StatusError with 429"},
 		{"bad request", func(p *fakepia.Server, _ *TokenSource) { p.TokenStatus = http.StatusBadRequest },
-			func(err error) bool { var se *StatusError; return errors.As(err, &se) && !se.Temporary() }, "a permanent StatusError"},
+			func(err error) bool { var se *StatusError; return errors.As(err, &se) && se.Status == 400 }, "a StatusError with 400"},
 		{`token "null"`, func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"null"}` }, isUnusable, "no usable token"},
 		{"token too short", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"abc"}` }, isUnusable, "no usable token"},
 		{"token with a newline", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"abcdefghijklmnop\nX-Evil: 1"}` }, isUnusable, "no usable token"},
@@ -114,7 +116,7 @@ func TestAddKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := region(t, p)
-	pub := Key{1, 2, 3}
+	pub := wgtypes.Key{1, 2, 3}
 	peer, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], tok, pub)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +160,7 @@ func TestAddKeyCertificates(t *testing.T) {
 			}
 			tok, _ := tokens(p).Token(context.Background())
 			s := region(t, p).Servers.WireGuard[0]
-			_, err := tt.client(p).AddKey(context.Background(), s, tok, Key{})
+			_, err := tt.client(p).AddKey(context.Background(), s, tok, wgtypes.Key{})
 			switch {
 			case tt.ok && err != nil:
 				t.Fatal(err)
@@ -210,13 +212,13 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 	p.FailRegions = map[string]bool{fakepia.Region: true}
 	tok, _ := tokens(p).Token(context.Background())
 	r := region(t, p)
-	_, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], tok, Key{})
+	_, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], tok, wgtypes.Key{})
 	var se *StatusError
-	if !errors.As(err, &se) || !se.Temporary() {
-		t.Errorf("HTTP 503: err = %v, want a temporary StatusError", err)
+	if !errors.As(err, &se) || se.Status != http.StatusServiceUnavailable {
+		t.Errorf("HTTP 503: err = %v, want a StatusError with 503", err)
 	}
 	p.FailRegions = nil
-	if _, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], config.NewSecret("unknowntoken1234567"), Key{}); err == nil {
+	if _, err := addKeyClient(p).AddKey(context.Background(), r.Servers.WireGuard[0], config.NewSecret("unknowntoken1234567"), wgtypes.Key{}); err == nil {
 		t.Error("an unknown token was accepted")
 	}
 }
@@ -241,15 +243,21 @@ func FuzzParseAddKey(f *testing.F) {
 	})
 }
 
-func TestParseKey(t *testing.T) {
-	k := Key{9, 8, 7}
-	got, err := ParseKey(k.String())
-	if err != nil || got != k {
-		t.Errorf("round trip: %v %v", got, err)
-	}
-	for _, bad := range []string{"", "AAAA", "not base64!", k.String() + "AAAA"} {
-		if _, err := ParseKey(bad); err == nil {
-			t.Errorf("ParseKey(%q) accepted", bad)
+// Only PIA refusing the token itself calls for a new one: a new login does not
+// help against a server error, and too many logins are refused.
+func TestTokenRejected(t *testing.T) {
+	for err, want := range map[error]bool{
+		&StatusError{Status: http.StatusUnauthorized}:                        true,
+		&StatusError{Status: http.StatusForbidden}:                           true,
+		fmt.Errorf("addKey: %w", &StatusError{Status: http.StatusForbidden}): true,
+		&StatusError{Status: http.StatusConflict}:                            false,
+		&StatusError{Status: http.StatusTooManyRequests}:                     false,
+		&StatusError{Status: http.StatusServiceUnavailable}:                  false,
+		ErrBadCredentials: false,
+		nil:               false,
+	} {
+		if got := TokenRejected(err); got != want {
+			t.Errorf("TokenRejected(%v) = %v, want %v", err, got, want)
 		}
 	}
 }

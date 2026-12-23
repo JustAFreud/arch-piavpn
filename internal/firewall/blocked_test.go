@@ -86,7 +86,7 @@ func TestBlockedDestinationsAreNotDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	nft.live = withBlocked(t)
-	if p := fw.Check(context.Background()); len(p) != 0 {
+	if p := fw.check(context.Background()); len(p) != 0 {
 		t.Errorf("destinations the kernel recorded reported as drift: %v", p)
 	}
 	// Other sets' elements still count: a changed endpoint is drift.
@@ -94,7 +94,7 @@ func TestBlockedDestinationsAreNotDrift(t *testing.T) {
 	if bytes.Equal(nft.live, withBlocked(t)) {
 		t.Fatal("the endpoint was not found in the fixture")
 	}
-	if p := fw.Check(context.Background()); len(p) == 0 {
+	if p := fw.check(context.Background()); len(p) == 0 {
 		t.Error("a changed endpoint set is not reported")
 	}
 }

@@ -25,8 +25,9 @@ type Upstream interface {
 	Reset()
 }
 
-// DialFunc opens a connection. piavpn's dialer marks its sockets, which
-// sends them through the tunnel, past the port-53 redirect.
+// DialFunc opens a connection. piavpn's dialers mark their sockets: here, to
+// send them through the tunnel, past the port-53 redirect; for calls to PIA
+// before the tunnel is up, so the firewall lets them out (package pia).
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // DoH sends queries over DNS-over-HTTPS (RFC 8484), by the upstreams'

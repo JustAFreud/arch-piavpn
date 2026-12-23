@@ -160,8 +160,5 @@ func superviseCore(ctx context.Context, log *slog.Logger, p coreProcess) (stoppe
 // of the parent's lines): it honours LOG_FORMAT=json alone, so every line
 // has the same format; the level and validation come with the configuration.
 func earlyLogger(w io.Writer) *slog.Logger {
-	if os.Getenv("LOG_FORMAT") == "json" {
-		return slog.New(slog.NewJSONHandler(w, nil))
-	}
-	return slog.New(slog.NewTextHandler(w, nil))
+	return newLogger(w, os.Getenv("LOG_FORMAT"), slog.LevelInfo)
 }

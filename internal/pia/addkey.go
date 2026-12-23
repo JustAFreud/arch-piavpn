@@ -16,19 +16,17 @@ import (
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"github.com/JustAFreud/arch-piavpn/internal/dns"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // apiPort is the WireGuard servers' HTTPS API.
 const apiPort = 1337
 
-// DialFunc opens a TCP connection; piavpn's marks its sockets so the
-// firewall lets them out (see firewall.MarkBootstrap).
-type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
-
 // Peer is what addKey returns: everything needed to configure the tunnel.
 type Peer struct {
 	Endpoint  netip.AddrPort // the server we registered with, and its WireGuard port
-	ServerKey Key
+	ServerKey wgtypes.Key
 	PeerIP    netip.Addr   // our address inside the tunnel
 	ServerVIP netip.Addr   // the server's address inside the tunnel (port forwarding)
 	DNS       []netip.Addr // PIA's resolvers, reachable only through the tunnel
@@ -40,7 +38,7 @@ var pia10 = netip.MustParsePrefix("10.0.0.0/8")
 
 // AddKeyClient registers WireGuard keys with PIA's servers.
 type AddKeyClient struct {
-	Dial DialFunc
+	Dial dns.DialFunc
 	// CA is PIA's own CA (assets.PIACAPool), the only one trusted for its
 	// servers' APIs.
 	CA *x509.CertPool
@@ -48,7 +46,7 @@ type AddKeyClient struct {
 
 // AddKey registers our public key with server s. Its certificate must be
 // issued by PIA's pinned CA to the server's own name.
-func (c *AddKeyClient) AddKey(ctx context.Context, s Server, token config.Secret, pub Key) (*Peer, error) {
+func (c *AddKeyClient) AddKey(ctx context.Context, s Server, token config.Secret, pub wgtypes.Key) (*Peer, error) {
 	addr := netip.AddrPortFrom(s.IP, apiPort)
 	q := url.Values{"pt": {token.Value()}, "pubkey": {pub.String()}}
 	op := fmt.Sprintf("addKey to %s (%s)", s.CN, s.IP)
@@ -66,7 +64,7 @@ func (c *AddKeyClient) AddKey(ctx context.Context, s Server, token config.Secret
 // serverGet makes one GET request to a PIA server's HTTPS API at addr,
 // whatever the name says, and verifies its certificate under name. Errors
 // never contain the query, which holds the token.
-func serverGet(ctx context.Context, dial DialFunc, addr netip.AddrPort, name string, roots *x509.CertPool, path string, q url.Values, op string) ([]byte, error) {
+func serverGet(ctx context.Context, dial dns.DialFunc, addr netip.AddrPort, name string, roots *x509.CertPool, path string, q url.Values, op string) ([]byte, error) {
 	hc := &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: noRedirects{&http.Transport{
@@ -120,7 +118,7 @@ func parseAddKey(body []byte, server netip.Addr) (*Peer, error) {
 	if a.Status != "OK" {
 		return nil, fmt.Errorf("PIA answered status %q", truncate(a.Status))
 	}
-	key, err := ParseKey(a.ServerKey)
+	key, err := wgtypes.ParseKey(a.ServerKey)
 	if err != nil {
 		return nil, fmt.Errorf("server_key: %w", err)
 	}

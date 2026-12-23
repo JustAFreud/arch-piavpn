@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -54,8 +55,8 @@ type Interface struct {
 }
 
 // Real returns the running system.
-func Real(root fs.FS) System {
-	return System{FS: root, Interfaces: liveInterfaces}
+func Real() System {
+	return System{FS: os.DirFS("/"), Interfaces: liveInterfaces}
 }
 
 // Run performs every check and returns all problems found.

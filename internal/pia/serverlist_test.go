@@ -188,7 +188,7 @@ func TestFetchServerList(t *testing.T) {
 func TestListCache(t *testing.T) {
 	key := &testKey().PublicKey
 	now := time.Now()
-	c := ListCache{Path: filepath.Join(t.TempDir(), "serverlist"), MaxAge: DefaultListMaxAge, Now: func() time.Time { return now }}
+	c := ListCache{Path: filepath.Join(t.TempDir(), "serverlist"), Now: func() time.Time { return now }}
 
 	if _, err := c.Load(key); !errors.Is(err, ErrNoUsableCache) {
 		t.Errorf("empty cache: err = %v", err)
@@ -199,7 +199,7 @@ func TestListCache(t *testing.T) {
 	if list, err := c.Load(key); err != nil || list.Regions[0].ID != "uk" {
 		t.Errorf("fresh cache: %v", err)
 	}
-	now = now.Add(DefaultListMaxAge + time.Minute)
+	now = now.Add(listMaxAge + time.Minute)
 	if _, err := c.Load(key); !errors.Is(err, ErrNoUsableCache) {
 		t.Errorf("stale cache: err = %v", err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // world holds the fakes and a fake clock: waiting advances it instantly, so
@@ -138,7 +139,7 @@ func (w *world) InvalidateToken() { w.mu.Lock(); w.invalidated++; w.mu.Unlock() 
 
 // AddKey fails with addKeyErr for the server's name, or for its region (the
 // name's prefix: server "uk-1" is in region "uk").
-func (w *world) AddKey(_ context.Context, s pia.Server, _ config.Secret, _ pia.Key) (*pia.Peer, error) {
+func (w *world) AddKey(_ context.Context, s pia.Server, _ config.Secret, _ wgtypes.Key) (*pia.Peer, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if region, _, ok := strings.Cut(s.CN, "-"); ok {

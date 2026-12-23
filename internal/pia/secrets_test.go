@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // secretPart returns the longest stretch of secret, minSecretPart
@@ -103,7 +104,7 @@ func TestServerCallErrorsNeverCarrySecrets(t *testing.T) {
 			defer cancel()
 			server := Server{IP: netip.MustParseAddr("192.0.2.10"), CN: "example.com"} // httptest's certificate name
 			pf := &PortForwardClient{Dial: dial, CA: roots}
-			_, errAdd := (&AddKeyClient{Dial: dial, CA: roots}).AddKey(ctx, server, config.NewSecret(token), Key{})
+			_, errAdd := (&AddKeyClient{Dial: dial, CA: roots}).AddKey(ctx, server, config.NewSecret(token), wgtypes.Key{})
 			_, errSig := pf.GetSignature(ctx, server, config.NewSecret(token))
 			errBind := pf.BindPort(ctx, server, &Grant{Port: 40000, Payload: config.NewSecret(payload), Signature: config.NewSecret(signature)})
 			for i, err := range []error{errAdd, errSig, errBind} {

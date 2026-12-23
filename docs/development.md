@@ -78,7 +78,7 @@ Run `make help` for the full list. The most used ones:
 
 | Command | What it does |
 |---|---|
-| `make check` | every local gate: lint, race tests, govulncheck, secret scan, shellcheck, Dockerfile lint |
+| `make check` | every local gate: lint, unused code, race tests, govulncheck, secret scan, shellcheck, Dockerfile lint |
 | `make test` | unit tests with the race detector, and the 85% coverage floor for security-critical packages |
 | `make fuzz FUZZTIME=2m` | every fuzz target, for the given time each |
 | `make cover` | coverage report in `coverage.html` |

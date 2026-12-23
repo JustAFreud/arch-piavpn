@@ -82,7 +82,7 @@ type PIA interface {
 	ServerList(ctx context.Context) (list *pia.ServerList, fromCache bool, err error)
 	Token(ctx context.Context) (config.Secret, error)
 	InvalidateToken()
-	AddKey(ctx context.Context, s pia.Server, token config.Secret, pub pia.Key) (*pia.Peer, error)
+	AddKey(ctx context.Context, s pia.Server, token config.Secret, pub wgtypes.Key) (*pia.Peer, error)
 }
 
 // PortForwarder keeps a forwarded port on the connected server
@@ -206,9 +206,6 @@ func (s *Supervisor) WatchDNS(failing func() time.Duration) { s.dnsFailing = fai
 // configuration (inbound ports), which every applied spec builds on. pf is
 // nil when port forwarding is off.
 func New(cfg *config.Config, base firewall.Spec, fw Firewall, tun Tunnel, p PIA, pf PortForwarder, log *slog.Logger, onStatus func(Status)) *Supervisor {
-	if onStatus == nil {
-		onStatus = func(Status) {}
-	}
 	return &Supervisor{
 		cfg: cfg, firewall: fw, tunnel: tun, pia: p, pf: pf, log: log, onStatus: onStatus,
 		after: time.After, now: time.Now,
@@ -539,9 +536,8 @@ func (s *Supervisor) register(ctx, loginCtx context.Context, server pia.Server) 
 	if err != nil {
 		return wgtypes.Key{}, nil, err
 	}
-	peer, err := s.pia.AddKey(ctx, server, token, pia.Key(key.PublicKey()))
-	var se *pia.StatusError
-	if errors.As(err, &se) && (se.Status == 401 || se.Status == 403) {
+	peer, err := s.pia.AddKey(ctx, server, token, key.PublicKey())
+	if pia.TokenRejected(err) {
 		s.pia.InvalidateToken() // the next attempt gets a new one
 	}
 	return key, peer, err
@@ -555,7 +551,7 @@ func (s *Supervisor) bringUp(ctx context.Context, key wgtypes.Key, peer *pia.Pee
 	if err := s.tunnel.EnsureInterface(s.cfg.Network.WGMTU); err != nil {
 		return fmt.Errorf("creating %s: %w", netcfg.Interface, err)
 	}
-	err := s.tunnel.Configure(netcfg.Peer{PrivateKey: key, PublicKey: wgtypes.Key(peer.ServerKey), Endpoint: peer.Endpoint, Address: peer.PeerIP})
+	err := s.tunnel.Configure(netcfg.Peer{PrivateKey: key, PublicKey: peer.ServerKey, Endpoint: peer.Endpoint, Address: peer.PeerIP})
 	if err != nil {
 		return err
 	}

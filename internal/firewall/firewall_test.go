@@ -47,17 +47,24 @@ func liveFixture(t *testing.T) []byte {
 	return data
 }
 
+// check is checkLocked for a test, which does not hold the lock.
+func (f *Firewall) check(ctx context.Context) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checkLocked(ctx)
+}
+
 func TestApplyThenCheckIsClean(t *testing.T) {
 	nft := &fakeNFT{live: liveFixture(t)}
 	fw := New(nft)
 	if err := fw.Apply(context.Background(), goldenSpecs["full"]); err != nil {
 		t.Fatal(err)
 	}
-	if p := fw.Check(context.Background()); len(p) != 0 {
+	if p := fw.check(context.Background()); len(p) != 0 {
 		t.Errorf("problems right after apply: %v", p)
 	}
-	if fw.Spec().ForwardedPort != 47000 {
-		t.Error("Spec() does not return the applied spec")
+	if fw.spec.ForwardedPort != 47000 {
+		t.Error("the applied spec is not recorded")
 	}
 }
 
@@ -70,7 +77,7 @@ func TestCountersAndHandlesAreNotDrift(t *testing.T) {
 	}
 	nft.live = bytes.ReplaceAll(nft.live, []byte(`"handle": 2`), []byte(`"handle": 97`))
 	nft.live = bytes.Replace(nft.live, []byte(`"packets": 0`), []byte(`"packets": 12`), 1)
-	if p := fw.Check(context.Background()); len(p) != 0 {
+	if p := fw.check(context.Background()); len(p) != 0 {
 		t.Errorf("handle/counter change reported as drift: %v", p)
 	}
 }
@@ -105,7 +112,7 @@ func TestRepairRestoresATamperedTable(t *testing.T) {
 
 	good := nft.live
 	nft.live = nil // table deleted
-	if p := fw.Check(ctx); len(p) == 0 || !strings.Contains(p[0], "missing") {
+	if p := fw.check(ctx); len(p) == 0 || !strings.Contains(p[0], "missing") {
 		t.Errorf("deleted table not reported: %v", p)
 	}
 	nft.live = good // simulate nft re-creating it on apply
@@ -182,8 +189,8 @@ func TestRepairNeverRestoresAnOlderSpec(t *testing.T) {
 	if err := fw.Apply(ctx, closed); err == nil {
 		t.Fatal("Apply reported success although reading the table back failed")
 	}
-	if got := fw.Spec(); got.ForwardedPort != 0 || len(got.BootstrapIPs) != 0 {
-		t.Errorf("Spec() = %+v, want the closed spec just asked for", got)
+	if got := fw.spec; got.ForwardedPort != 0 || len(got.BootstrapIPs) != 0 {
+		t.Errorf("recorded spec %+v, want the closed spec just asked for", got)
 	}
 
 	if _, err := fw.Repair(ctx, discardLogger()); err != nil {
@@ -192,7 +199,7 @@ func TestRepairNeverRestoresAnOlderSpec(t *testing.T) {
 	if k.open() {
 		t.Errorf("the watchdog re-opened the older table; commits: %v", k.commits)
 	}
-	if p := fw.Check(ctx); len(p) != 0 {
+	if p := fw.check(ctx); len(p) != 0 {
 		t.Errorf("problems after the repair: %v", p)
 	}
 }

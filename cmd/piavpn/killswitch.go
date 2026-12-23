@@ -15,6 +15,7 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/config"
 	"github.com/JustAFreud/arch-piavpn/internal/firewall"
 	"github.com/JustAFreud/arch-piavpn/internal/netcfg"
+	"github.com/JustAFreud/arch-piavpn/internal/state"
 )
 
 // watchInterval is how often the firewall and routing are checked for drift.
@@ -215,10 +216,7 @@ func (k *systemKillSwitch) recordRepairs(log *slog.Logger, failed []error) {
 	}
 	err := os.MkdirAll(filepath.Dir(k.repairFile), 0o755) //nolint:gosec // readable status, no secrets
 	if err == nil {
-		tmp := k.repairFile + ".tmp"
-		if err = os.WriteFile(tmp, []byte(errors.Join(failed...).Error()), 0o644); err == nil { //nolint:gosec // readable status, no secrets
-			err = os.Rename(tmp, k.repairFile)
-		}
+		err = state.WriteFile(k.repairFile, []byte(errors.Join(failed...).Error()), 0o644)
 	}
 	if err != nil {
 		log.Warn("could not write the repair status file", "path", k.repairFile, "err", err)
