@@ -19,7 +19,7 @@ import (
 func TestLiveServerList(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	list, _, err := FetchServerList(ctx, http.DefaultClient, ServerListURL, pinnedKey(t))
+	list, _, err := fetchServerList(ctx, http.DefaultClient, ServerListURL, pinnedKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestLiveServerList(t *testing.T) {
 func TestLivePinnedCA(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	list, _, err := FetchServerList(ctx, http.DefaultClient, ServerListURL, pinnedKey(t))
+	list, _, err := fetchServerList(ctx, http.DefaultClient, ServerListURL, pinnedKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,12 +20,12 @@ func liveEgress(t *testing.T) string {
 
 func TestVerifyEgressAcceptsTheLiveTable(t *testing.T) {
 	live := liveEgress(t)
-	if p := VerifyEgress([]byte(live)); len(p) > 0 {
+	if p := verifyEgress([]byte(live)); len(p) > 0 {
 		t.Errorf("unexpected problems: %v", p)
 	}
 	// Without iproute2's rt_realms, nft lists realm 0 as a number.
 	numeric := strings.Replace(live, `"right": "cosmos"`, `"right": 0`, 1)
-	if p := VerifyEgress([]byte(numeric)); len(p) > 0 {
+	if p := verifyEgress([]byte(numeric)); len(p) > 0 {
 		t.Errorf("realm 0 as a number: unexpected problems: %v", p)
 	}
 }
@@ -58,13 +58,13 @@ func TestVerifyEgressFindsChanges(t *testing.T) {
 			if !strings.Contains(live, tt.old) {
 				t.Fatalf("the fixture has no %q", tt.old)
 			}
-			p := VerifyEgress([]byte(strings.Replace(live, tt.old, tt.new, 1)))
+			p := verifyEgress([]byte(strings.Replace(live, tt.old, tt.new, 1)))
 			if len(p) == 0 || !strings.Contains(strings.Join(p, "; "), tt.want) {
 				t.Errorf("problems %v; want one containing %q", p, tt.want)
 			}
 		})
 	}
-	if p := VerifyEgress([]byte("not json")); len(p) == 0 {
+	if p := verifyEgress([]byte("not json")); len(p) == 0 {
 		t.Error("an unreadable listing passed")
 	}
 }

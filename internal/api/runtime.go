@@ -15,9 +15,9 @@ type Runtime struct {
 	OpenFiles  int    `json:"open_files"` // file descriptors; -1 if unknown
 }
 
-// ReadRuntime reads the core's resource use. It does not stop the world,
+// readRuntime reads the core's resource use. It does not stop the world,
 // unlike runtime.ReadMemStats.
-func ReadRuntime() Runtime {
+func readRuntime() Runtime {
 	r := Runtime{Goroutines: runtime.NumGoroutine(), OpenFiles: -1}
 	heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	metrics.Read(heap)
@@ -31,5 +31,5 @@ func ReadRuntime() Runtime {
 }
 
 func (s *Server) runtimeStats(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, ReadRuntime())
+	writeJSON(w, http.StatusOK, readRuntime())
 }

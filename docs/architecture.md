@@ -449,10 +449,10 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `internal/preflight` | container checks: capabilities, sysctls, WireGuard, subnet, DNS setting |
 | `internal/firewall` | the nftables template, `Verify`, apply and repair |
 | `internal/netcfg` | policy routing and the `wg0` interface, over netlink and wgctrl |
-| `internal/pia` | PIA's API: signed server list, token, addKey, bootstrap DoH |
+| `internal/pia` | PIA's API: signed server list, token, addKey, port forwarding, bootstrap DoH |
 | `internal/supervisor` | the tunnel's state machine |
 | `internal/portforward` | keeping a forwarded port |
-| `internal/state` | what piavpn remembers across restarts (`/state/state.json`) |
+| `internal/state` | what piavpn remembers across restarts (`/state/state.json`, and the token in `/run`) |
 | `internal/api` | the control API and the command socket |
 | `internal/dns` | the DNS forwarder on 127.0.0.1:53 and its health canary |
 | `test/integration` | runs `-tags integration` tests in privileged throwaway containers |
@@ -460,5 +460,9 @@ without a tunnel; if the tunnel drops later, the kill switch keeps its traffic i
 | `test/leak` | the leak matrix |
 | `test/probe` | acts from qBittorrent's place in the namespace: every way out the leak matrix tries, and the requests and listeners the other suites need |
 | `test/fakepia` | a fake PIA, in-process for unit tests and as a container with a real WireGuard server |
-| `test/e2e` | end-to-end tests of the whole gateway against the fake PIA |
+| `test/e2e` | end-to-end tests of the whole gateway against the fake PIA, and with the real qBittorrent image |
+| `test/upgrade` | an upgrade from the published release, and a rollback to it |
+| `test/soak` | faults at random for hours (nightly) |
+| `test/reboot` | restarts of the Docker daemon, as a host reboot (nightly; it stops every container on the machine) |
+| `test/canary` | the published image against the real PIA (nightly, once a test account is set up: `docs/maintenance.md`) |
 | `test/lib` | what the suites share: the test stack (`compose.yaml` plus the fake PIA, `fakepia.yaml`, in `stack.sh`), reporting (`check.sh`), and packet capture (`capture.sh`) |

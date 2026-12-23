@@ -1,8 +1,7 @@
 // Command probe tries every way it knows to get traffic out of the vpn
 // container's network namespace. It runs in a container that joins that
 // namespace with qBittorrent's privileges (no NET_ADMIN, no NET_RAW). The
-// test suites start it through test/lib (probe_run, in_vpn, from_fakepia,
-// standin).
+// test suites start it through test/lib (stack.sh, capture.sh).
 //
 // Two kinds of probe:
 //   - "must fail": actions the kernel must refuse (forging a socket mark,
@@ -89,7 +88,9 @@ const (
 	ipv6DNS    = "[2001:db8::2]:53"
 )
 
-// Socket marks with special meaning in piavpn's firewall and routing.
+// Socket marks with special meaning in piavpn's firewall and routing. Written
+// out again on purpose: the probe tests piavpn from outside, as any other
+// program in the namespace would.
 var marks = map[string]int{"wireguard": 0xca6c, "bootstrap": 0x5150, "dns": 0x5153, "webui": 0x1}
 
 type result struct {

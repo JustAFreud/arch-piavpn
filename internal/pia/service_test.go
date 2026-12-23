@@ -51,7 +51,7 @@ func TestServiceServerListCaching(t *testing.T) {
 
 	// Once the copy is too old as well, there is nothing to use.
 	*now = now.Add(listMaxAge)
-	if _, _, err := s.ServerList(context.Background()); !errors.Is(err, ErrNoUsableCache) {
+	if _, _, err := s.ServerList(context.Background()); !errors.Is(err, errNoUsableCache) {
 		t.Errorf("stale cache: err = %v", err)
 	}
 }

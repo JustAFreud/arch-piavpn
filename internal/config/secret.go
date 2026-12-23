@@ -24,7 +24,7 @@ const redacted = "[redacted]"
 // pointers as addresses, never their contents.
 type Secret struct{ value *string }
 
-// NewSecret wraps a value, for tests and callers that build Configs directly.
+// NewSecret wraps a value: from a secret file, from PIA, or from the state file.
 func NewSecret(v string) Secret { return Secret{value: &v} }
 
 // Value returns the secret itself. Call it only where the value is sent.

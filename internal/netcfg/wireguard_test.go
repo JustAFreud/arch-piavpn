@@ -147,7 +147,7 @@ func TestConfigure(t *testing.T) {
 		t.Errorf("allowed IPs = %v, want everything", peer.AllowedIPs)
 	}
 	r := links.routes[len(links.routes)-1]
-	if r.Table != TunnelTable || r.LinkIndex != 7 || r.Dst.String() != "0.0.0.0/0" {
+	if r.Table != tunnelTable || r.LinkIndex != 7 || r.Dst.String() != "0.0.0.0/0" {
 		t.Errorf("route = %+v", r)
 	}
 }

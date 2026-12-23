@@ -200,7 +200,7 @@ func TestBootstrapHTTP(t *testing.T) {
 	roots.AddCert(p.Web.Certificate())
 	hc := BootstrapHTTP(res, dial, roots)
 
-	list, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey)
+	list, _, err := fetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestBootstrapHTTP(t *testing.T) {
 	// The next request makes a new connection, dialled (and so allowed)
 	// again: a kept one may have been cut by the firewall since.
 	dialled = nil
-	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err != nil {
+	if _, _, err := fetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err != nil {
 		t.Fatal(err)
 	}
 	if len(dialled) != 2 {
@@ -219,10 +219,10 @@ func TestBootstrapHTTP(t *testing.T) {
 	}
 
 	refuse = errors.New("allowing 203.0.113.1 through the firewall: nft failed")
-	if _, _, err := FetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err == nil || !strings.Contains(err.Error(), "nft failed") {
+	if _, _, err := fetchServerList(context.Background(), hc, "https://example.com/vpninfo/servers/v6", p.ListKey); err == nil || !strings.Contains(err.Error(), "nft failed") {
 		t.Errorf("the dialler refused: err = %v, want its error", err)
 	}
-	if _, _, err := FetchServerList(context.Background(), hc, "https://unknown.example/x", p.ListKey); err == nil {
+	if _, _, err := fetchServerList(context.Background(), hc, "https://unknown.example/x", p.ListKey); err == nil {
 		t.Error("unresolvable name: no error")
 	}
 }

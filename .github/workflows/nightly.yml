@@ -333,7 +333,7 @@ jobs:
   canary:
     name: live PIA canary (a test account)
     # Only once a dedicated PIA test account is set up for it:
-    # docs/development.md, "Live PIA canary".
+    # docs/maintenance.md, "Live PIA canary".
     if: vars.PIA_CANARY == 'true' && github.ref == 'refs/heads/main'
     environment: pia-canary
     runs-on: ubuntu-26.04

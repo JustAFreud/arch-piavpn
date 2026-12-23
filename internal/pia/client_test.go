@@ -94,7 +94,7 @@ func isUnusable(err error) bool { return strings.Contains(err.Error(), "no usabl
 // region returns the fake region, through the same parser as the real list.
 func region(t *testing.T, p *fakepia.Server) Region {
 	t.Helper()
-	list, err := ParseSignedServerList(p.ServerList, p.ListKey)
+	list, err := parseSignedServerList(p.ServerList, p.ListKey)
 	if err != nil {
 		t.Fatal(err)
 	}

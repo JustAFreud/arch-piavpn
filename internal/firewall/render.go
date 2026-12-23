@@ -65,9 +65,9 @@ func join(items any) string {
 	return strings.Join(parts, ", ")
 }
 
-// Render returns the nft script for spec. It refuses anything that is not
+// render returns the nft script for spec. It refuses anything that is not
 // IPv4 or not a valid port, since the result is executed as nft commands.
-func Render(spec Spec) (string, error) {
+func render(spec Spec) (string, error) {
 	if err := spec.validate(); err != nil {
 		return "", fmt.Errorf("firewall spec: %w", err)
 	}

@@ -4,8 +4,8 @@
 # names one image and rolling back to it is exact.
 #
 # Needs a registry login that can read IMAGE, and IMAGE must exist (the
-# release workflow pushes the commit tag first), so "not found" can only
-# mean the tag is free.
+# release workflow has pushed the image by digest before), so "not found" can
+# only mean the tag is free.
 #
 # Usage: scripts/next-date-tag.sh IMAGE DAY
 set -euo pipefail

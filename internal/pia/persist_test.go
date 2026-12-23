@@ -96,8 +96,8 @@ func TestCachedResolver(t *testing.T) {
 	if _, err := r.LookupIPv4(context.Background(), "serverlist.piaservers.net"); err == nil {
 		t.Error("an unknown name was answered")
 	}
-	now = now.Add(ResolvedMaxAge + time.Hour)
+	now = now.Add(resolvedMaxAge + time.Hour)
 	if _, err := r.LookupIPv4(context.Background(), name); err == nil {
-		t.Error("a remembered address older than ResolvedMaxAge was used")
+		t.Error("a remembered address older than resolvedMaxAge was used")
 	}
 }

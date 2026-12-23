@@ -57,7 +57,7 @@ func TestRealListVerifiesWithThePinnedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := ParseSignedServerList(raw, pinnedKey(t))
+	list, err := parseSignedServerList(raw, pinnedKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestTamperedListsAreRejected(t *testing.T) {
 		"oversized":               bytes.Repeat([]byte("a"), maxServerList+1),
 	}
 	for name, raw := range tests {
-		if _, err := ParseSignedServerList(raw, pinnedKey(t)); err == nil {
+		if _, err := parseSignedServerList(raw, pinnedKey(t)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -119,12 +119,12 @@ func TestHostileContentIsRejected(t *testing.T) {
 		"name starts with -": region("uk", "1.2.3.4", "-london"),
 	}
 	for name, body := range tests {
-		if _, err := ParseSignedServerList(sign(t, body), &testKey().PublicKey); err == nil {
+		if _, err := parseSignedServerList(sign(t, body), &testKey().PublicKey); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	good := region("uk", "1.2.3.4", "london411")
-	if _, err := ParseSignedServerList(sign(t, good), &testKey().PublicKey); err != nil {
+	if _, err := parseSignedServerList(sign(t, good), &testKey().PublicKey); err != nil {
 		t.Errorf("valid list rejected: %v", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestUsableSkipsRegionsWithoutPortForwardingOrServers(t *testing.T) {
 		{"id":"down","port_forward":true,"offline":true,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}],"meta":[{"ip":"1.2.3.4","cn":"a"}]}},
 		{"id":"nowg","port_forward":true,"servers":{"meta":[{"ip":"1.2.3.4","cn":"a"}]}},
 		{"id":"good","port_forward":true,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}],"meta":[{"ip":"1.2.3.4","cn":"a"}]}}]}`
-	list, err := ParseSignedServerList(sign(t, body), &testKey().PublicKey)
+	list, err := parseSignedServerList(sign(t, body), &testKey().PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestFetchServerList(t *testing.T) {
 	key := &testKey().PublicKey
 
 	status, body = http.StatusOK, good
-	list, raw, err := FetchServerList(context.Background(), srv.Client(), srv.URL, key)
+	list, raw, err := fetchServerList(context.Background(), srv.Client(), srv.URL, key)
 	if err != nil || list.Regions[0].ID != "uk" || !bytes.Equal(raw, good) {
 		t.Fatalf("good list: %v", err)
 	}
@@ -176,11 +176,11 @@ func TestFetchServerList(t *testing.T) {
 		"bad sig":      {http.StatusOK, bytes.Replace(good, []byte("uk"), []byte("us"), 1), "signature is invalid"},
 	} {
 		status, body = tc.status, tc.body
-		if _, _, err := FetchServerList(context.Background(), srv.Client(), srv.URL, key); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, _, err := fetchServerList(context.Background(), srv.Client(), srv.URL, key); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 		}
 	}
-	if _, _, err := FetchServerList(context.Background(), srv.Client(), "http://127.0.0.1:1/", key); err == nil {
+	if _, _, err := fetchServerList(context.Background(), srv.Client(), "http://127.0.0.1:1/", key); err == nil {
 		t.Error("unreachable server: no error")
 	}
 }
@@ -190,7 +190,7 @@ func TestListCache(t *testing.T) {
 	now := time.Now()
 	c := ListCache{Path: filepath.Join(t.TempDir(), "serverlist"), Now: func() time.Time { return now }}
 
-	if _, err := c.Load(key); !errors.Is(err, ErrNoUsableCache) {
+	if _, err := c.Load(key); !errors.Is(err, errNoUsableCache) {
 		t.Errorf("empty cache: err = %v", err)
 	}
 	if err := c.Save(sign(t, `{"regions":[{"id":"uk","servers":{}}]}`)); err != nil {
@@ -200,7 +200,7 @@ func TestListCache(t *testing.T) {
 		t.Errorf("fresh cache: %v", err)
 	}
 	now = now.Add(listMaxAge + time.Minute)
-	if _, err := c.Load(key); !errors.Is(err, ErrNoUsableCache) {
+	if _, err := c.Load(key); !errors.Is(err, errNoUsableCache) {
 		t.Errorf("stale cache: err = %v", err)
 	}
 	now = time.Now()
@@ -252,7 +252,7 @@ func FuzzParseSignedServerList(f *testing.F) {
 	key := pinnedKey(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		// Nothing but the real, unmodified list can pass the pinned key.
-		if _, err := ParseSignedServerList(raw, key); err == nil {
+		if _, err := parseSignedServerList(raw, key); err == nil {
 			t.Fatalf("accepted a list not signed by PIA (%d bytes)", len(raw))
 		}
 	})

@@ -2,8 +2,8 @@
 
 // A test build ("go build -tags fakepia"): piavpn trusts the fake PIA of the
 // end-to-end tests (test/fakepia) instead of the real one, reading the fake's
-// anchors from /fakepia. Never used for the published image; the hardening
-// check fails if it is.
+// anchors from /fakepia. Never used for the published image: the release and
+// CI refuse one that is (scripts/check-release-image.sh).
 package main
 
 import (

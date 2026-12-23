@@ -139,8 +139,10 @@ follow.
 
 ## Design decisions behind these mitigations
 
+- The shared network namespace: `docs/decisions/0002-shared-network-namespace.md`.
 - Kill switch design: `docs/decisions/0004-kill-switch.md`.
 - DNS: `docs/decisions/0005-dns-forwarder.md`.
 - Base image and signing: `docs/decisions/0006-base-image.md`.
 - Security gates: `docs/decisions/0007-security-gates.md`.
 - Container hardening and running as root: `docs/decisions/0009-container-hardening.md`.
+- What may reach a release: `docs/decisions/0010-release-pipeline.md`.

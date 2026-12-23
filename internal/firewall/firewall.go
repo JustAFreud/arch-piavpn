@@ -58,7 +58,7 @@ func (f *Firewall) Apply(ctx context.Context, spec Spec) error {
 }
 
 func (f *Firewall) applyLocked(ctx context.Context, spec Spec) error {
-	script, err := Render(spec)
+	script, err := render(spec)
 	if err != nil {
 		return err
 	}

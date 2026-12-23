@@ -63,7 +63,7 @@ func VerifyEgressLive(ctx context.Context, nft Runner) []string {
 	if err != nil {
 		return []string{err.Error()}
 	}
-	return VerifyEgress(live)
+	return verifyEgress(live)
 }
 
 func listEgress(ctx context.Context, nft Runner) ([]byte, error) {
@@ -74,11 +74,11 @@ func listEgress(ctx context.Context, nft Runner) ([]byte, error) {
 	return live, nil
 }
 
-// VerifyEgress checks a live egress table ("nft -j list table netdev
+// verifyEgress checks a live egress table ("nft -j list table netdev
 // piavpn_egress"): its chain is a filter chain on eth0's egress hook with
 // policy drop, and accepts only marked packets with a route, and ARP. A chain whose
 // device went away (the interface was removed) lists no device, and fails.
-func VerifyEgress(liveJSON []byte) []string {
+func verifyEgress(liveJSON []byte) []string {
 	rs, err := parseRuleset(liveJSON)
 	if err != nil {
 		return []string{"egress filter: " + err.Error()}

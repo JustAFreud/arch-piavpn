@@ -2,7 +2,8 @@
 
 Each file records one significant decision: the context, what was decided, the alternatives that
 were considered, and the consequences. When a decision changes, add a new record that supersedes
-the old one rather than rewriting history.
+the old one rather than rewriting history. When the decision stands, but how it is carried out
+changes, add a dated **Update** to its record.
 
 Format: `NNNN-short-title.md`, with sections **Status**, **Context**, **Decision**,
 **Alternatives considered**, **Consequences**.

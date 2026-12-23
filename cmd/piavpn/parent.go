@@ -54,15 +54,18 @@ func (p execProcess) Signal(sig os.Signal) error { return p.cmd.Process.Signal(s
 // runParent is the container's main process ("piavpn run"): a small
 // watchdog that takes piavpn's own ports and closes the network first, then
 // runs the core and restarts it whenever it exits, handing each core the
-// same sockets (ports.go). It never exits on errors: without it the container would
-// stop and leave qBittorrent with no network. The one exception is a network
-// it cannot close: at once if neither layer goes in (no NET_ADMIN, say), and
-// after firewallTries if the firewall does not (no nf_tables on the host).
-// Then exiting is the safe choice, because Docker removes the namespace's
-// interface when the container stops, so nothing can use the network that
-// is open, or held by the routing alone. On shutdown it stops
-// the core and leaves the firewall and routing in place, so the namespace
-// stays closed.
+// same sockets (ports.go).
+//
+// It never exits on errors: without it the container would stop and leave
+// qBittorrent with no network. The one exception is a network it cannot
+// close: at once if neither layer goes in (no NET_ADMIN, say), and after
+// firewallTries if the firewall does not (no nf_tables on the host). Then
+// exiting is the safe choice, because Docker removes the namespace's interface
+// when the container stops, so nothing can use the network that is open, or
+// held by the routing alone.
+//
+// On shutdown it stops the core and leaves the firewall and routing in place,
+// so the namespace stays closed.
 func runParent(ctx context.Context, logOut io.Writer) int {
 	// piavpn's own ports, before anything else: Docker may start another
 	// container in this namespace at the same moment, and any program there

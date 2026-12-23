@@ -14,7 +14,7 @@
 # Usage: scripts/nightly-issue.sh open TITLE FILE [ADVICE] | close TITLE
 set -euo pipefail
 
-action="${1:?usage: nightly-issue.sh open TITLE FILE | close TITLE}"
+action="${1:?usage: nightly-issue.sh open TITLE FILE [ADVICE] | close TITLE}"
 title="${2:?missing TITLE}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 run="${GITHUB_SERVER_URL:-https://github.com}/$repo/actions/runs/${GITHUB_RUN_ID:-0}"

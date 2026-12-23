@@ -4,8 +4,8 @@
 // On a new connection it reuses the saved lease when that lease belongs to
 // the same server, so a restart keeps the port. Otherwise, or when the
 // lease nears its expiry (renewAt), or its port is one piavpn needs for
-// itself, it asks for a new one. It then binds the port every 15 minutes, as PIA
-// requires. Failures are retried with a backoff and never touch the tunnel.
+// itself, it asks for a new one. It then binds the port every 15 minutes, as
+// PIA requires. Failures are retried with a backoff and never touch the tunnel.
 //
 // The Manager is driven by the supervisor's state machine (Connected, Tick,
 // Disconnected) from one goroutine; Status may be read from any.
@@ -31,9 +31,9 @@ var (
 	// BindInterval is how often the port is bound again; PIA drops a port
 	// that is not.
 	BindInterval = 15 * time.Minute
-	// RenewBefore: a lease is replaced (a new port) this long before it
+	// renewBefore: a lease is replaced (a new port) this long before it
 	// expires; see renewAt.
-	RenewBefore = 7 * 24 * time.Hour
+	renewBefore = 7 * 24 * time.Hour
 	// Failed calls are retried after RetryMin, doubling up to RetryMax: well
 	// inside BindInterval, so a lost bind is soon retried.
 	RetryMin = 30 * time.Second
@@ -190,11 +190,11 @@ func reservedReason(port uint16) string {
 	return fmt.Sprintf("port %d is used inside the gateway (WEBUI_PORT, INBOUND_PORTS or the control API)", port)
 }
 
-// renewAt is when a lease is replaced: RenewBefore ahead of its expiry, or
+// renewAt is when a lease is replaced: renewBefore ahead of its expiry, or
 // a quarter of its lifetime ahead for a short one, so that a new lease is
 // never replaced at once. PIA's leases last about two months.
 func renewAt(obtained, expires time.Time) time.Time {
-	ahead := RenewBefore
+	ahead := renewBefore
 	if life := expires.Sub(obtained); !obtained.IsZero() && life/4 < ahead {
 		ahead = life / 4
 	}

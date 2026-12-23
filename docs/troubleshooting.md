@@ -319,8 +319,8 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
 
 ### "ignoring the state file; it is rebuilt as piavpn runs"
 - `/state/state.json` could not be read (damaged, for example after the disk filled up). It
-  holds only what can be fetched again, so piavpn carries on: it logs in to PIA again and, with
-  port forwarding, gets a new port. Nothing needs doing unless it repeats, in which case check
+  holds only what can be fetched again, so piavpn carries on: it looks up PIA's addresses again
+  and, with port forwarding, gets a new port. Nothing needs doing unless it repeats, in which case check
   free space on the Docker host.
 
 ## Port forwarding
@@ -483,5 +483,5 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
   one; `docker image ls` the others), then `docker compose up -d`.
 - qBittorrent's image is pinned by digest in `compose.yaml`. To roll it back too, check out the
   earlier `compose.yaml` (`git log -- compose.yaml`).
-- An older piavpn ignores a state file it does not understand. It gets a new token, and the
-  forwarded port may change once.
+- An older piavpn ignores a state file it does not understand. The forwarded port may then
+  change once.

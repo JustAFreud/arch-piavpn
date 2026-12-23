@@ -79,10 +79,10 @@ func (t noRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// ResolvedMaxAge is how long a remembered address is used when DoH fails.
+// resolvedMaxAge is how long a remembered address is used when DoH fails.
 // PIA's API addresses rarely change, and TLS still checks the name, so an
 // old address can only fail, never mislead.
-const ResolvedMaxAge = 30 * 24 * time.Hour
+const resolvedMaxAge = 30 * 24 * time.Hour
 
 // CachedResolver remembers what Resolver resolved in the state file, and
 // answers from there when Resolver fails (DoH down or blocked), so piavpn
@@ -105,7 +105,7 @@ func (c *CachedResolver) LookupIPv4(ctx context.Context, name string) ([]netip.A
 		return addrs, nil
 	}
 	st, _ := c.State.Load()
-	if r, ok := st.Resolved[name]; ok && now.Sub(r.At) < ResolvedMaxAge && !r.At.After(now) {
+	if r, ok := st.Resolved[name]; ok && now.Sub(r.At) < resolvedMaxAge && !r.At.After(now) {
 		// The state file is not trusted more than a DoH answer.
 		if saved := slices.DeleteFunc(slices.Clone(r.Addrs), func(ip netip.Addr) bool { return !IsPublicIPv4(ip) }); len(saved) > 0 {
 			return saved, nil

@@ -6,7 +6,7 @@
 # host's address). The leak tests prove that the traffic goes through the tunnel.
 #
 # The nightly job runs it with a dedicated test account, when one is set up
-# (docs/development.md, "Live PIA canary"). The credentials come from
+# (docs/maintenance.md, "Live PIA canary"). The credentials come from
 # PIA_CANARY_USERNAME and PIA_CANARY_PASSWORD and go only into root-owned
 # 0400 secret files, as "make secrets" writes them. Or CANARY_SECRETS_DIR
 # names a directory of such files already made, used as it is.

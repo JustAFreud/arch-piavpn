@@ -21,7 +21,8 @@ commit="${2:?usage: scripts/release-needed.sh IMAGE COMMIT}"
 
 decide() { echo "$2" >&2; echo "release=$1"; exit 0; }
 
-# The files that go into the image. Keep in step with the Dockerfile.
+# The files that go into the image, and those that choose its tools, tag it and
+# verify it. Keep in step with the Dockerfile and release.yml.
 IMAGE_INPUTS=(
   Dockerfile go.mod go.sum cmd internal assets tools.env
   scripts/next-date-tag.sh scripts/verify-release.sh .github/workflows/release.yml

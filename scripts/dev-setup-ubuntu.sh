@@ -88,8 +88,8 @@ install_apt_packages() {
 
 install_docker() {
   log "Installing Docker Engine from Docker's apt repository"
-  # Ubuntu's own docker.io package lags behind; the project needs Engine 25+
-  # and Compose 2.20+. apt-get install is a no-op for packages already present.
+  # Ubuntu's own docker.io package lags behind; the README says which versions
+  # the project needs. apt-get install is a no-op for packages already present.
   sudo install -m 0755 -d /etc/apt/keyrings
   sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
   sudo chmod a+r /etc/apt/keyrings/docker.asc

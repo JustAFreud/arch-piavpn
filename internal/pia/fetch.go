@@ -27,9 +27,9 @@ func readLimited(resp *http.Response, limit int64) ([]byte, error) {
 	return body, nil
 }
 
-// FetchServerList downloads and verifies the server list. It returns the raw
+// fetchServerList downloads and verifies the server list. It returns the raw
 // bytes too, for the cache.
-func FetchServerList(ctx context.Context, hc *http.Client, url string, key *rsa.PublicKey) (*ServerList, []byte, error) {
+func fetchServerList(ctx context.Context, hc *http.Client, url string, key *rsa.PublicKey) (*ServerList, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +46,7 @@ func FetchServerList(ctx context.Context, hc *http.Client, url string, key *rsa.
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetching the server list: %w", err)
 	}
-	list, err := ParseSignedServerList(raw, key)
+	list, err := parseSignedServerList(raw, key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,20 +65,20 @@ type ListCache struct {
 // listMaxAge is how long a cached server list stays usable.
 const listMaxAge = 7 * 24 * time.Hour
 
-// ErrNoUsableCache means there is no cached list, or it is too old.
-var ErrNoUsableCache = errors.New("no usable cached server list")
+// errNoUsableCache means there is no cached list, or it is too old.
+var errNoUsableCache = errors.New("no usable cached server list")
 
 // Load returns the cached list if it is fresh and correctly signed.
 func (c ListCache) Load(key *rsa.PublicKey) (*ServerList, error) {
 	info, err := os.Stat(c.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNoUsableCache
+		return nil, errNoUsableCache
 	}
 	if err != nil {
 		return nil, err
 	}
 	if age := c.now().Sub(info.ModTime()); age > listMaxAge || age < -time.Hour {
-		return nil, fmt.Errorf("%w: it was saved %s ago", ErrNoUsableCache, age.Round(time.Minute))
+		return nil, fmt.Errorf("%w: it was saved %s ago", errNoUsableCache, age.Round(time.Minute))
 	}
 	if info.Size() > maxServerList {
 		return nil, fmt.Errorf("cached server list is larger than %d bytes", maxServerList)
@@ -87,7 +87,7 @@ func (c ListCache) Load(key *rsa.PublicKey) (*ServerList, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := ParseSignedServerList(raw, key)
+	list, err := parseSignedServerList(raw, key)
 	if err != nil {
 		return nil, fmt.Errorf("cached server list: %w", err)
 	}

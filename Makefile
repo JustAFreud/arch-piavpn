@@ -79,7 +79,7 @@ secrets: ## Create the PIA secret files (root-owned, mode 0400), and copy the co
 ## ---- Quality and security gates (same checks as CI) -----------------------
 
 .PHONY: check
-check: lint unused-code test vuln secrets-scan shellcheck docker-lint tool-pins renovate-check threat-check ## Run every local gate (what CI runs on a pull request)
+check: lint unused-code test vuln secrets-scan shellcheck docker-lint tool-pins renovate-check threat-check ## Run every gate that starts no test stack (CI also runs the suites)
 
 .PHONY: fmt
 fmt: ## Format Go code
