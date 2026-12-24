@@ -16,8 +16,12 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 env_file="${ENV_FILE:-$root/.env}"
-# env_value NAME: NAME's last value in the .env file, or nothing.
-env_value() { sed -n "s/^$1=//p" "$env_file" 2>/dev/null | tail -1; }
+# env_value NAME: NAME's last value in the .env file, or nothing. As in Compose,
+# quotes around the value and a comment after it are not part of it.
+env_value() {
+  sed -n "s/^$1=//p" "$env_file" 2>/dev/null | tail -1 |
+    sed -E -e "s/^'([^']*)'.*/\\1/;t" -e 's/^"([^"]*)".*/\1/;t' -e 's/[[:space:]]+#.*$//' -e 's/[[:space:]]+$//'
+}
 dir="${SECRETS_DIR:-$(env_value SECRETS_DIR)}"
 dir="${dir:-$root/secrets}"
 [[ "$dir" == /* ]] || dir="$root/$dir" # relative, as Compose reads it: from compose.yaml's directory
@@ -65,7 +69,6 @@ write_secret pia_password "PIA password" yes
 # The control API's password lives in .env, because qBittorrent's image takes
 # it only from its environment; piavpn reads this copy of it.
 password="$(env_value CONTROL_API_PASSWORD)"
-password="${password%\"}" password="${password#\"}" # Compose allows quotes
 if [[ -n "$password" ]]; then
   if [[ ! "$password" =~ ^[A-Za-z0-9]{12,128}$ ]]; then
     echo "ERROR: CONTROL_API_PASSWORD in $env_file must be 12-128 letters and digits" >&2

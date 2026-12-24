@@ -30,7 +30,9 @@ GitHub security advisories.
 Only the latest release (the `latest` tag, and the newest `YYYYMMDD` tag) receives security fixes.
 Releases are signed; check one with `scripts/verify-release.sh` (see the README, "Verifying the
 image").
-Upgrade with `docker compose pull && docker compose up -d`.
+Upgrade with `docker compose pull && docker compose up -d`. If `VPN_IMAGE` in `.env` names a
+digest or a date tag, first put the new release's line there (`scripts/verify-release.sh` prints
+it): Compose would otherwise keep the old image.
 
 ## How the project looks for vulnerabilities
 
