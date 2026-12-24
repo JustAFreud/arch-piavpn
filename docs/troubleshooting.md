@@ -242,6 +242,8 @@ is unhealthy and qBittorrent waits; the kill switch keeps everything in meanwhil
 - **Confirm:** log in at privateinternetaccess.com with the same username (it starts with `p`)
   and password.
 - **Fix:** correct the secret files (`make secrets`), then `docker compose restart vpn`.
+- The same message as `port error`, while the state is still `CONNECTED`: piavpn had to log in
+  again to get a port, and the password no longer works. The fix is the same.
 
 ### "connection attempt failed" for each region, then "every region failed; waiting before the next round"
 - No region in `PIA_REGIONS` could be connected. piavpn keeps trying, waiting longer after each
