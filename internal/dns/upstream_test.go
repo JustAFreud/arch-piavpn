@@ -143,6 +143,31 @@ func TestDoHRefusesOversizedAnswers(t *testing.T) {
 	}
 }
 
+// Go's HTTP client quotes an answer that is not valid HTTP. Upstream errors
+// are logged, so one that echoes the query must not bring its name along.
+func TestDoHErrorsNeverQuoteTheAnswer(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query, _ := io.ReadAll(r.Body)
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = conn.Write(append(query, "\r\n\r\n"...))
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	var dialled []string
+	var mu sync.Mutex
+	d := &DoH{Upstreams: []config.Upstream{upstream("9.9.9.9", "example.com")}, Dial: dialTo(srv.Listener.Addr().String(), &dialled, &mu), Roots: roots}
+	_, err := d.Exchange(context.Background(), buildQuery(t, queryOptions{name: "secret-name.example."}))
+	if err == nil || !strings.Contains(err.Error(), "not valid HTTP") || strings.Contains(err.Error(), "secret-name") {
+		t.Errorf("Exchange = %v, want an error without the answer's text", err)
+	}
+}
+
 func TestDoHChecksTheServerName(t *testing.T) {
 	srv, roots, _ := dohServer(t, answering(t))
 	var dialled []string
