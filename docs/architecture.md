@@ -384,9 +384,13 @@ because Docker's DNS rules live in the same namespace.
     port on the tunnel.
 - **dns_redirect:** every port-53 query, to any server, goes to piavpn's forwarder on
   127.0.0.1.
+- **postrouting:** drops and counts (`blocked_egress`) what is addressed to loopback but leaves
+  by another interface. A program may bind its socket to an interface (`SO_BINDTODEVICE`), and
+  its redirected DNS queries would otherwise go out there, in clear text.
 
 `Verify` checks the live table against invariants (default-drop policies, only known accept
-rules, IPv6 dropped first, piavpn's own ports kept for its sockets before anything is accepted)
+rules, IPv6 dropped first, piavpn's own ports kept for its sockets before anything is accepted, loopback destinations
+kept off other interfaces)
 independently of the template. The health check uses it.
 
 A second table, `netdev piavpn_egress` (`internal/firewall/egress.nft`), sits on eth0's egress

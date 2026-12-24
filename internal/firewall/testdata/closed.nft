@@ -104,7 +104,9 @@ table inet piavpn {
 		# DNS queries redirected to the local forwarder (dns_redirect below).
 		# Within this hook the kernel still reports the original interface,
 		# so without this rule the redirected query would be dropped as if it
-		# were leaving through eth0. It now goes to 127.0.0.1 over loopback.
+		# were leaving through eth0. It now goes to 127.0.0.1 over loopback,
+		# unless its socket is bound to another interface: postrouting, which
+		# sees where the packet really goes, drops those.
 		ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 ct status dnat accept
 		# Everything inside the tunnel.
 		oifname "wg0" accept
@@ -124,6 +126,11 @@ table inet piavpn {
 
 	chain postrouting {
 		type filter hook postrouting priority mangle; policy accept;
+		# A redirected DNS query from a socket bound to an interface
+		# (SO_BINDTODEVICE, which needs no privilege) is sent to 127.0.0.1
+		# through that interface, not loopback: in clear, into the tunnel or
+		# out of eth0. Nothing for a loopback address may leave the container.
+		oifname != "lo" ip daddr 127.0.0.0/8 counter name "blocked_egress" drop
 		# Remember WireGuard's and the bootstrap calls' marks on their
 		# connections, so prerouting gives the replies the same mark. Without
 		# it the reverse-path filter checks a reply's source without the mark,
