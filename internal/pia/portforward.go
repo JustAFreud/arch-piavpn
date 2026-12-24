@@ -50,7 +50,7 @@ func (c *PortForwardClient) GetSignature(ctx context.Context, s Server, token co
 	op := fmt.Sprintf("getSignature from %s (%s)", s.CN, s.IP)
 	body, err := serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), s.CN, c.CA, "/getSignature", url.Values{"token": {token.Value()}}, op)
 	if err != nil {
-		return nil, err
+		return nil, redact(err, token)
 	}
 	g, err := parseSignature(body)
 	if err != nil {
@@ -64,12 +64,13 @@ func (c *PortForwardClient) GetSignature(ctx context.Context, s Server, token co
 func (c *PortForwardClient) BindPort(ctx context.Context, s Server, g *Grant) error {
 	op := fmt.Sprintf("bindPort %d on %s (%s)", g.Port, s.CN, s.IP)
 	q := url.Values{"payload": {g.Payload.Value()}, "signature": {g.Signature.Value()}}
+	secrets := []config.Secret{g.Payload, g.Signature, payloadToken(g.Payload)}
 	body, err := serverGet(ctx, c.Dial, netip.AddrPortFrom(s.IP, pfPort), s.CN, c.CA, "/bindPort", q, op)
 	if err != nil {
-		return err
+		return redact(err, secrets...)
 	}
 	if err := parseBind(body); err != nil {
-		return fmt.Errorf("%s: %w", op, redact(err, g.Payload, g.Signature, payloadToken(g.Payload)))
+		return fmt.Errorf("%s: %w", op, redact(err, secrets...))
 	}
 	return nil
 }

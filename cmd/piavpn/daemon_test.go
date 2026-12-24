@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	stdlog "log"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -237,5 +238,22 @@ func TestCoreRefusesToRunWithoutItsSockets(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "a socket is missing") {
 		t.Errorf("the reason is not logged:\n%s", logs.String())
+	}
+}
+
+// Go's HTTP client writes "Unsolicited response received ..." to the standard
+// log, with the text a DNS upstream sent on an idle connection.
+func TestCoreSilencesTheStandardLog(t *testing.T) {
+	useFakes(t, nil, "")
+	var out bytes.Buffer
+	old := stdlog.Writer()
+	stdlog.SetOutput(&out)
+	defer stdlog.SetOutput(old)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runCore(ctx, &syncBuffer{}, time.Hour)
+	stdlog.Print("private-tracker-name.test")
+	if out.Len() != 0 {
+		t.Errorf("the standard log reached the container's log: %s", out.String())
 	}
 }

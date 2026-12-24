@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	stdlog "log"
 	"log/slog"
 	"time"
 
@@ -26,6 +27,10 @@ var retryDelay = 5 * time.Second
 // the tunnel up. On exit nothing is removed, so the namespace stays closed.
 func runCore(ctx context.Context, logOut io.Writer, recheck time.Duration) int {
 	log := earlyLogger(logOut)
+	// Go's HTTP client quotes in the standard log what a server sends without
+	// being asked. From a DNS upstream, that can hold a query's name. piavpn
+	// logs its own failures, without it.
+	stdlog.SetOutput(io.Discard)
 	sockets, err := inheritedSockets()
 	if err != nil {
 		log.Error("cannot serve DNS and the control API", "err", err)

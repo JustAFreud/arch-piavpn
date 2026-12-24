@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sync"
 	"time"
 
@@ -96,13 +97,32 @@ func (d *DoH) ask(ctx context.Context, c *http.Client, u config.Upstream, query 
 	req.Header.Set("Accept", "application/dns-message")
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, withoutAnswer(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return readAtMost(resp.Body, maxMessage)
+}
+
+// withoutAnswer is an HTTP client's error without the server's text. Go
+// quotes an answer that is not valid HTTP, which may echo the query, and these
+// errors are logged. So only the kinds that quote nothing are kept.
+func withoutAnswer(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	var op *net.OpError
+	var cert *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.As(err, &op), errors.As(err, &cert):
+		return err
+	}
+	return errors.New("the connection failed, or the answer is not valid HTTP")
 }
 
 // Reset implements Upstream.

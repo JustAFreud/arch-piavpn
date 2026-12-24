@@ -66,7 +66,8 @@ func requestToken(ctx context.Context, hc *http.Client, url string, user, pass c
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return config.Secret{}, fmt.Errorf("requesting a token: %w", err)
+		// Go quotes an answer that is not valid HTTP, which may echo the login.
+		return config.Secret{}, fmt.Errorf("requesting a token: %w", redact(err, user, pass))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
@@ -77,7 +78,7 @@ func requestToken(ctx context.Context, hc *http.Client, url string, user, pass c
 	}
 	body, err := readLimited(resp, maxResponse)
 	if err != nil {
-		return config.Secret{}, fmt.Errorf("requesting a token: %w", err)
+		return config.Secret{}, fmt.Errorf("requesting a token: %w", redact(err, user, pass))
 	}
 	var answer struct {
 		Token string `json:"token"`

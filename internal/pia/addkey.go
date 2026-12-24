@@ -52,7 +52,7 @@ func (c *AddKeyClient) AddKey(ctx context.Context, s Server, token config.Secret
 	op := fmt.Sprintf("addKey to %s (%s)", s.CN, s.IP)
 	body, err := serverGet(ctx, c.Dial, addr, s.CN, c.CA, "/addKey", q, op)
 	if err != nil {
-		return nil, err
+		return nil, redact(err, token)
 	}
 	peer, err := parseAddKey(body, s.IP)
 	if err != nil {
@@ -63,7 +63,8 @@ func (c *AddKeyClient) AddKey(ctx context.Context, s Server, token config.Secret
 
 // serverGet makes one GET request to a PIA server's HTTPS API at addr,
 // whatever the name says, and verifies its certificate under name. Errors
-// never contain the query, which holds the token.
+// never contain the query, which holds the token, but they may quote an answer
+// that is not valid HTTP and echoes it: the caller redacts them.
 func serverGet(ctx context.Context, dial dns.DialFunc, addr netip.AddrPort, name string, roots *x509.CertPool, path string, q url.Values, op string) ([]byte, error) {
 	hc := &http.Client{
 		Timeout: 30 * time.Second,
@@ -169,18 +170,29 @@ func redact(err error, secrets ...config.Secret) error {
 	return err
 }
 
+// spellings returns the ways an error can spell each secret: as it is, as a
+// request carries it (URL-encoded), and as Go quotes text.
+func spellings(secrets []config.Secret) []string {
+	var all []string
+	for _, s := range secrets {
+		v := s.Value()
+		all = append(all, v, url.QueryEscape(v), strings.Trim(strconv.Quote(v), `"`))
+	}
+	return all
+}
+
 // minSecretPart is the shortest stretch of a secret that redactText
 // replaces. Shorter ones are too likely to be ordinary text.
 const minSecretPart = 8
 
 // redactText replaces every stretch of text, minSecretPart characters or
-// longer, that occurs in one of the secrets. So the secret is gone even if
-// the text quotes it in part: cut short by truncate, or from the middle (a
-// payload quoting the token). Error texts are short, so a plain scan does.
+// longer, that occurs in one of the secrets, however spelled. So the secret is
+// gone even if the text quotes it in part: cut short by truncate, or from the
+// middle (a payload quoting the token). Error texts are short, so a plain scan
+// does.
 func redactText(text string, secrets []config.Secret) string {
 	hidden := make([]bool, len(text))
-	for _, s := range secrets {
-		v := s.Value()
+	for _, v := range spellings(secrets) {
 		if len(v) < minSecretPart {
 			continue
 		}
