@@ -36,6 +36,11 @@ const minToken, maxToken = 16, 1024
 // quickly will not help and may get the account rate-limited.
 var ErrBadCredentials = errors.New("PIA refused the username or password")
 
+// refusedWait is how long Token does not log in again after PIA refused the
+// credentials, whoever asks. The supervisor waits at least as long by itself;
+// the port forwarder would try again within a minute.
+const refusedWait = 30 * time.Minute
+
 // StatusError is an unexpected HTTP status from PIA.
 type StatusError struct {
 	Op     string
@@ -105,10 +110,12 @@ type TokenSource struct {
 	mu      sync.Mutex
 	token   config.Secret
 	fetched time.Time
-	loaded  bool // the saved token was looked at
+	refused time.Time // when PIA last refused the credentials
+	loaded  bool      // the saved token was looked at
 }
 
-// Token returns a valid token, requesting one if needed.
+// Token returns a valid token, requesting one if needed. For refusedWait after
+// PIA refused the credentials, it returns ErrBadCredentials without asking.
 func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -118,7 +125,13 @@ func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
 	if age := now.Sub(s.fetched); s.token.IsSet() && age >= 0 && age < tokenRefreshAfter {
 		return s.token, nil
 	}
+	if since := now.Sub(s.refused); since >= 0 && since < refusedWait {
+		return config.Secret{}, ErrBadCredentials
+	}
 	t, err := requestToken(ctx, s.HTTP, s.URL, s.Username, s.Password)
+	if errors.Is(err, ErrBadCredentials) {
+		s.refused = now
+	}
 	if err != nil {
 		return config.Secret{}, err
 	}

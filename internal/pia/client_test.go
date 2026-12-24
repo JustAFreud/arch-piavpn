@@ -89,6 +89,30 @@ func TestTokenErrors(t *testing.T) {
 	}
 }
 
+// The port forwarder also asks for tokens, and tries again within a minute
+// when it gets none. That must not become a refused login each time, for which
+// PIA may lock the account.
+func TestRefusedLoginsWait(t *testing.T) {
+	p := fakepia.New(t)
+	now := time.Now()
+	ts := tokens(p)
+	ts.Now = func() time.Time { return now }
+	right := p.Password
+	p.Password = "changed"
+	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	p.Password = right // so a login would now succeed
+	now = now.Add(refusedWait - time.Second)
+	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrBadCredentials) {
+		t.Errorf("before the wait is over: %v, want ErrBadCredentials without asking PIA", err)
+	}
+	now = now.Add(time.Second)
+	if _, err := ts.Token(context.Background()); err != nil {
+		t.Errorf("after the wait: %v", err)
+	}
+}
+
 func isUnusable(err error) bool { return strings.Contains(err.Error(), "no usable token") }
 
 // region returns the fake region, through the same parser as the real list.

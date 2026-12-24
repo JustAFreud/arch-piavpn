@@ -122,7 +122,8 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
 
 A failed attempt moves to the next region at once. After every region has failed, rounds are
 spaced by an exponential backoff from 30 s to 15 min (±20%). Bad credentials wait 30-60 minutes
-instead, so the account is not locked.
+instead, so the account is not locked. No login is sent in the first 30 of them, whatever asks
+for a token: port forwarding, which needs one while connected, waits too.
 
 **Connected:** every 15 s the supervisor reads `wg0`. No peer, an error (for example `wg0`
 deleted), or a handshake older than 180 s at two checks in a row means reconnecting. WireGuard
