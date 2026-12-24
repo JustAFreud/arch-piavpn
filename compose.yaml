@@ -34,6 +34,7 @@ services:
       WEBUI_PORT: ${WEBUI_PORT:-8080}
       INBOUND_PORTS: ${INBOUND_PORTS:-}
       WEBUI_ALLOWED_CIDRS: ${WEBUI_ALLOWED_CIDRS:-}  # empty: private and home VPN networks
+      WEBUI_BIND: ${WEBUI_BIND:-0.0.0.0}  # only checked: must be IPv4
       WG_MTU: ${WG_MTU:-1420}
       DNS_MODE: ${DNS_MODE:-doh}
       DNS_PROVIDER: ${DNS_PROVIDER:-quad9}

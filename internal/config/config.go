@@ -163,6 +163,8 @@ func (l *loader) loadNetwork(n *Network) {
 	n.WebUIPort = parse(l, "WEBUI_PORT", "8080", parsePort)
 	n.InboundPorts = parse(l, "INBOUND_PORTS", "", parsePortList)
 	n.WebUIAllowedCIDRs = parse(l, "WEBUI_ALLOWED_CIDRS", homeNetworks, parseCIDRList)
+	// Compose uses this one; piavpn only checks it (see parseBind).
+	_ = parse(l, "WEBUI_BIND", "0.0.0.0", parseBind)
 	n.WGMTU = parse(l, "WG_MTU", "1420", parseMTU)
 	for _, p := range n.InboundPorts {
 		if p == n.WebUIPort {
@@ -226,7 +228,7 @@ func (l *loader) loadLog(g *Log) {
 // silently ignored.
 var knownKeys = map[string]bool{
 	"PIA_USERNAME_FILE": true, "PIA_PASSWORD_FILE": true, "PIA_REGIONS": true, "PORT_FORWARDING": true,
-	"WEBUI_PORT": true, "INBOUND_PORTS": true, "WEBUI_ALLOWED_CIDRS": true, "WG_MTU": true,
+	"WEBUI_PORT": true, "INBOUND_PORTS": true, "WEBUI_ALLOWED_CIDRS": true, "WEBUI_BIND": true, "WG_MTU": true,
 	"DNS_MODE": true, "DNS_PROVIDER": true, "DNS_UPSTREAMS": true,
 	"CONTROL_API_USERNAME": true, "CONTROL_API_PASSWORD_FILE": true,
 	"LOG_LEVEL": true, "LOG_FORMAT": true,

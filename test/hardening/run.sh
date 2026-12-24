@@ -121,6 +121,12 @@ bad_member "the member check catches a container in piavpn's process namespace" 
   "shares another container's process namespace" --pid "container:$vpn"
 bad_member "the member check catches a container in the host's process namespace" \
   "uses the host's process namespace" --pid host
+# Any container will do for the vpn container here; [::1] keeps the port local.
+published="$(docker run -d --rm -p '[::1]::9' --entrypoint sleep "$IMAGE" 120)"
+out="$("$STACK_ROOT/scripts/check-members.sh" "$published" 2>&1 || true)"
+docker rm -f -v "$published" >/dev/null
+expect "the member check catches a port published over IPv6" \
+  "$(grep -F "the vpn container:" <<<"$out")" "FAIL  the vpn container: publishes 9/tcp over IPv6"
 status=0
 out="$("$STACK_ROOT/scripts/check-members.sh" "$vpn" 2>&1)" || status=$?
 expect "the member check passes the stack as shipped" "$status" 0

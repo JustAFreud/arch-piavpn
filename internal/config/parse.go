@@ -75,6 +75,18 @@ func parsePortList(s string) ([]uint16, error) {
 	return ports, nil
 }
 
+// parseBind accepts the host address the WebUI is published on. It must be
+// IPv4: the vpn network has no IPv6, so Docker passes on a connection made
+// over IPv6 as if it came from the network's own gateway. That is a private
+// address, and WEBUI_ALLOWED_CIDRS would let every client in.
+func parseBind(s string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(s)
+	if err != nil || !a.Is4() {
+		return netip.Addr{}, fmt.Errorf("%q is not an IPv4 address of the host: over IPv6, WEBUI_ALLOWED_CIDRS cannot tell who connects", s)
+	}
+	return a, nil
+}
+
 // homeNetworks is the default WEBUI_ALLOWED_CIDRS: the private ranges of home
 // and Docker networks, and the shared range that home VPNs such as Tailscale
 // use. No address on the internet is in them.
