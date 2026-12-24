@@ -100,7 +100,8 @@ and last error.
 - `WEBUI_PORT` must equal qBittorrent's own WebUI port (Options, WebUI). If you changed it in
   qBittorrent, set `WEBUI_PORT` to match and run `docker compose up -d`.
 - `WEBUI_BIND` is the host address it is published on: `127.0.0.1` makes it reachable from
-  the host only.
+  the host only. It must be IPv4. Docker passes on a connection made over IPv6 as if it came
+  from the vpn network's gateway, so `WEBUI_ALLOWED_CIDRS` could not limit who connects.
 - The browser's address must be in one of the networks of `WEBUI_ALLOWED_CIDRS`: by default the
   private ranges and `100.64.0.0/10` (Tailscale and other home VPNs). From an internet address,
   through a port opened on your router, the page only times out: add that address, or `0.0.0.0/0`

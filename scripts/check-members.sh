@@ -15,6 +15,9 @@
 # vpn container, or "container:" a container that is (a chain, such as a
 # container joined to qBittorrent). Docker offers no other way in.
 #
+# The vpn container publishes the ports of them all, so it is checked too: over
+# IPv6, Docker hides who connects, and WEBUI_ALLOWED_CIDRS lets everyone in.
+#
 # It reads what each container could ever do, not what its first process
 # happens to hold: the bounding set (CapBnd) limits every process the
 # container runs, "docker exec" included. It reads /proc on the host, so the
@@ -71,6 +74,14 @@ pid_problem() {
   esac
 }
 
+# port_problem CONTAINER: the ports it publishes over IPv6, or nothing. A port
+# published without a host address is on every IPv4 and every IPv6 address.
+port_problem() {
+  # The Go template's $port and $hosts are not shell variables.
+  # shellcheck disable=SC2016
+  echo -n "$(docker inspect --format '{{range $port, $hosts := .NetworkSettings.Ports}}{{range $hosts}}{{if gt (len (split .HostIp ":")) 1}}publishes {{$port}} over IPv6; {{end}}{{end}}{{end}}' "$1")"
+}
+
 # member_problems CONTAINER: what is wrong with a container in the vpn
 # network, or nothing.
 member_problems() {
@@ -99,7 +110,7 @@ main() {
     { echo "$vpn is not a running container" >&2; exit 2; }
   # The vpn container is not a member (piavpn needs NET_ADMIN), but sharing
   # its process namespace opens it the same way, from its own side.
-  problems="$(pid_problem "$vpn")"
+  problems="$(pid_problem "$vpn")$(port_problem "$vpn")"
   if [[ -n "$problems" ]]; then
     echo "FAIL  the vpn container: ${problems%; }" >&2
     failed=1
@@ -116,7 +127,7 @@ main() {
   done
   echo "$members container(s) checked in the network of $(docker inspect --format '{{.Name}}' "$vpn" | tr -d /)"
   if ((failed)); then
-    echo "$fix; no privileged, no pid:, and no cap_add that this check names (README)." >&2
+    echo "$fix; no privileged, no pid:, and no cap_add that this check names; publish ports on an IPv4 address (README)." >&2
   fi
   return "$failed"
 }

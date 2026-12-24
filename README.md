@@ -98,7 +98,7 @@ These settings in `.env` are for Compose and the qBittorrent container:
 | `QBT_CONFIG_DIR` | `./qbittorrent` | Host folder for qBittorrent's settings and torrents (`/config` in its container). |
 | `DOWNLOADS_DIR` | `./downloads` | Host folder for downloads (`/data` in its container). |
 | `GLUETUN_INCOMING_PORT` | `yes` | qBittorrent's image takes the forwarded port from piavpn. Set `no` with `PORT_FORWARDING=false`. |
-| `WEBUI_BIND` | `0.0.0.0` | Host address the WebUI is published on. Your LAN address keeps it off other interfaces. |
+| `WEBUI_BIND` | `0.0.0.0` | Host address the WebUI is published on: IPv4 only. Your LAN address keeps it off other interfaces. |
 | `VPN_SUBNET` | `172.29.0.0/24` | The two containers' Docker network. Must not overlap PIA's 10.0.0.0/8, your LAN or other Docker networks. |
 | `SECRETS_DIR` | `./secrets` | Where the secret files are. |
 | `VPN_IMAGE`, `QBT_IMAGE` | the published images | Images to run instead, such as a date tag (see "Upgrading and rolling back"). |
@@ -116,10 +116,11 @@ own under Options, WebUI.
 
 **Other containers in the vpn container's network.** A container whose traffic should leave only
 through the tunnel can join the vpn container's network, as qBittorrent does. Docker does not
-let it publish ports of its own: publish them on the vpn service, and list them in
-`INBOUND_PORTS` so the firewall lets the LAN in. Nothing in this network can open a connection
-to your LAN, so an app that must reach other machines at home does not belong here. Containers
-in the network reach each other, and qBittorrent, on `localhost`.
+let it publish ports of its own: publish them on the vpn service, on an IPv4 address as in the
+example below, and list them in `INBOUND_PORTS` so the firewall lets the LAN in. Over IPv6,
+Docker hides who connects, and `WEBUI_ALLOWED_CIDRS` would let everyone in. Nothing in this
+network can open a connection to your LAN, so an app that must reach other machines at home does
+not belong here. Containers in the network reach each other, and qBittorrent, on `localhost`.
 
 Give every such container `cap_drop: [NET_RAW]` (or `[ALL]` if the app runs without
 capabilities) and `security_opt: [no-new-privileges:true]`. Do not add capabilities (`cap_add`), `privileged` or
@@ -133,7 +134,8 @@ qBittorrent, say) is in the same network and needs the same. To check your runni
 `scripts/check-members.sh` from a clone of this repository, in the folder with your
 `compose.yaml` (or give it the vpn container's name); it fails on any container in the
 network that has `NET_RAW` or a capability Docker does not give by default, runs without
-no-new-privileges or privileged, or shares a process namespace.
+no-new-privileges or privileged, or shares a process namespace, and on any port published over
+IPv6.
 
 In `compose.override.yaml`, which Compose reads together with `compose.yaml` (add it to
 `COMPOSE_FILE` if `.env` sets that), with `INBOUND_PORTS=9117` in `.env`:

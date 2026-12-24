@@ -133,6 +133,8 @@ func TestLoadErrors(t *testing.T) {
 		{"inbound dup of webui", map[string]string{"INBOUND_PORTS": "8080"}, nil, "INBOUND_PORTS", "already the WebUI port"},
 		{"cidr list without a network", map[string]string{"WEBUI_ALLOWED_CIDRS": " , "}, nil, "WEBUI_ALLOWED_CIDRS", "names no network"},
 		{"cidr ipv6", map[string]string{"WEBUI_ALLOWED_CIDRS": "fd00::/8"}, nil, "WEBUI_ALLOWED_CIDRS", "IPv4"},
+		{"bind ipv6", map[string]string{"WEBUI_BIND": "[::]"}, nil, "WEBUI_BIND", "IPv4"},
+		{"bind ipv6 address", map[string]string{"WEBUI_BIND": "2001:db8::1"}, nil, "WEBUI_BIND", "IPv4"},
 		{"mtu low", map[string]string{"WG_MTU": "576"}, nil, "WG_MTU", "1280 to 1500"},
 		{"dns mode", map[string]string{"DNS_MODE": "dot"}, nil, "DNS_MODE", "one of"},
 		{"dns provider", map[string]string{"DNS_PROVIDER": "google"}, nil, "DNS_PROVIDER", "one of"},
