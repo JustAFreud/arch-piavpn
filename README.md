@@ -68,7 +68,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `PORT_FORWARDING` | `true` | Obtain and keep a forwarded port. Only regions with port forwarding are used; with `false`, the others (such as most US regions) are too. |
 | `WEBUI_PORT` | `8080` | qBittorrent's WebUI port, reachable from the LAN. Must match qBittorrent's own setting. |
 | `INBOUND_PORTS` | *(none)* | Extra TCP ports reachable from the LAN, comma-separated. |
-| `WEBUI_ALLOWED_CIDRS` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` | IPv4 networks allowed to reach the WebUI and `INBOUND_PORTS`: by default the private ranges, and the one home VPNs such as Tailscale use. Narrow it to your LAN, e.g. `192.168.1.0/24`. To reach the WebUI from an internet address, add that address; `0.0.0.0/0` allows any. |
+| `WEBUI_ALLOWED_CIDRS` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` | IPv4 networks allowed to reach the WebUI and `INBOUND_PORTS`: by default the private ranges, and the one home VPNs such as Tailscale use (some internet providers use it for their customers too). Narrow it to your LAN, e.g. `192.168.1.0/24`. To reach the WebUI from an internet address, add that address; `0.0.0.0/0` allows any. |
 | `WG_MTU` | `1420` | WireGuard MTU, 1280-1500. Lower it if large transfers stall. |
 | `DNS_MODE` | `doh` | `doh` (DNS-over-HTTPS), `plain` (plain DNS through the tunnel) or `pia` (PIA's resolver). |
 | `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
@@ -121,6 +121,9 @@ example below, and list them in `INBOUND_PORTS` so the firewall lets the LAN in.
 Docker hides who connects, and `WEBUI_ALLOWED_CIDRS` would let everyone in. Nothing in this
 network can open a connection to your LAN, so an app that must reach other machines at home does
 not belong here. Containers in the network reach each other, and qBittorrent, on `localhost`.
+PIA picks the forwarded port, never one of `INBOUND_PORTS`. If it picks another one that an app
+listens on, the internet reaches the app: list every port the app opens, or have it listen on
+`127.0.0.1`.
 
 Give every such container `cap_drop: [NET_RAW]` (or `[ALL]` if the app runs without
 capabilities) and `security_opt: [no-new-privileges:true]`. Do not add capabilities (`cap_add`), `privileged` or
@@ -313,7 +316,8 @@ docker compose exec vpn piavpn regions     # PIA's regions: which forward ports,
 ```
 
 Requested reconnects are at most once a minute. A stop lasts until `start`, or until the
-container restarts. A restart, by contrast, returns to the same server and forwarded port.
+container restarts, or piavpn's worker process in it (after a crash): both connect again, to
+the same server and forwarded port.
 
 piavpn looks after itself: a lost tunnel is reconnected, a server whose port forwarding or DNS
 keeps failing is left for another one, and a changed firewall or routing table is put back.

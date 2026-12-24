@@ -111,6 +111,7 @@ type queryOptions struct {
 	class   dnsmessage.Class
 	edns    int  // the client's UDP size; 0 means no OPT record
 	do      bool // DNSSEC OK
+	cd      bool // checking disabled
 	options []dnsmessage.Option
 }
 
@@ -123,7 +124,7 @@ func buildQuery(t testing.TB, o queryOptions) []byte {
 		o.class = dnsmessage.ClassINET
 	}
 	m := dnsmessage.Message{
-		Header:    dnsmessage.Header{ID: o.id, RecursionDesired: true},
+		Header:    dnsmessage.Header{ID: o.id, RecursionDesired: true, CheckingDisabled: o.cd},
 		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(o.name), Type: o.qtype, Class: o.class}},
 	}
 	if o.edns > 0 {
@@ -154,7 +155,7 @@ func TestAnswersThroughTheUpstream(t *testing.T) {
 	f, _ := newForwarder(u, newClock())
 	// The client's EDNS options (here a client subnet) must not go upstream.
 	subnet := dnsmessage.Option{Code: 8, Data: []byte{0, 1, 24, 0, 203, 0, 113}}
-	reply := unpack(t, f.answer(context.Background(), buildQuery(t, queryOptions{id: 4242, name: "Example.COM.", edns: 4096, options: []dnsmessage.Option{subnet}}), false))
+	reply := unpack(t, f.answer(context.Background(), buildQuery(t, queryOptions{id: 4242, name: "Example.COM.", edns: 4096, cd: true, options: []dnsmessage.Option{subnet}}), false))
 	if reply.ID != 4242 || !reply.Response || reply.RCode != dnsmessage.RCodeSuccess || len(reply.Answers) != 1 {
 		t.Fatalf("reply = %+v", reply.Header)
 	}
@@ -176,7 +177,7 @@ func TestAnswersThroughTheUpstream(t *testing.T) {
 	if sent.ID == 4242 {
 		t.Error("the upstream query reused the client's ID")
 	}
-	if !sent.RecursionDesired || len(sent.Additionals) != 1 {
+	if !sent.RecursionDesired || !sent.CheckingDisabled || len(sent.Additionals) != 1 {
 		t.Errorf("upstream query = %+v, additionals %d", sent.Header, len(sent.Additionals))
 	}
 	if opt := sent.Additionals[0].Body.(*dnsmessage.OPTResource); len(opt.Options) != 0 {

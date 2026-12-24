@@ -1,14 +1,17 @@
 package pia
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/JustAFreud/arch-piavpn/internal/config"
@@ -37,7 +40,7 @@ func TestTokenIsCachedAndRenewed(t *testing.T) {
 	if again.Value() != first.Value() || len(p.Tokens) != 1 {
 		t.Errorf("a fresh token was not reused (%d requests)", len(p.Tokens))
 	}
-	now = now.Add(tokenRefreshAfter + time.Minute)
+	now = now.Add(24 * time.Hour) // as long as PIA accepts a token
 	renewed, _ := ts.Token(context.Background())
 	if renewed.Value() == first.Value() {
 		t.Error("an old token was not renewed")
@@ -70,7 +73,7 @@ func TestTokenErrors(t *testing.T) {
 		{"token too long", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `{"token":"` + strings.Repeat("a", 2000) + `"}` }, isUnusable, "no usable token"},
 		{"not JSON", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = `<html>` },
 			func(err error) bool { return strings.Contains(err.Error(), "not valid JSON") }, "a JSON error"},
-		{"endless answer", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = strings.Repeat(" ", maxResponse+1) },
+		{"answer too large", func(p *fakepia.Server, _ *TokenSource) { p.TokenBody = strings.Repeat(" ", maxResponse+1) },
 			func(err error) bool { return strings.Contains(err.Error(), "larger than") }, "a size error"},
 	}
 	for _, tt := range tests {
@@ -110,6 +113,16 @@ func TestRefusedLoginsWait(t *testing.T) {
 	now = now.Add(time.Second)
 	if _, err := ts.Token(context.Background()); err != nil {
 		t.Errorf("after the wait: %v", err)
+	}
+}
+
+// An answer without an end must not be read into memory first and then found
+// too large.
+func TestEndlessAnswersAreCutOff(t *testing.T) {
+	endless := io.MultiReader(bytes.NewReader(make([]byte, 10*maxResponse)), iotest.ErrReader(errors.New("still reading")))
+	_, err := readLimited(&http.Response{Body: io.NopCloser(endless)}, maxResponse)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("err = %v, want a size error", err)
 	}
 }
 

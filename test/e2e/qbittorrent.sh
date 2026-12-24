@@ -257,8 +257,9 @@ echo "==> with basic auth on the control API"
 # Random letters and digits, as the control API requires.
 password="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
 STACK_OVERRIDES=(compose.control-api-auth.yaml)
-stack_init "$IMAGE" piavpn-qbt CONTROL_API_USERNAME=qbit "CONTROL_API_PASSWORD=$password"
-# As a user would: make secrets copies the password from .env.
+stack_init "$IMAGE" piavpn-qbt CONTROL_API_USERNAME=qbit "CONTROL_API_PASSWORD='$password' # Compose allows this"
+# As a user would: make secrets copies the password from .env, and must read
+# it there as Compose does.
 SECRETS_DIR="$STACK_WORK/secrets" ENV_FILE="$STACK_WORK/.env" "$STACK_ROOT/scripts/make-secrets.sh" </dev/null >/dev/null
 up
 check_port "auth"

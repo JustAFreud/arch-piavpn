@@ -111,6 +111,9 @@ func TestForwardsThePortWhileConnected(t *testing.T) {
 	if spec := w.lastSpec(); spec.ForwardedPort != 40001 || !spec.WGEndpoint.IsValid() {
 		t.Errorf("firewall %+v", spec)
 	}
+	w.mu.Lock()
+	opened := len(w.specs) // what follows is after the port was open
+	w.mu.Unlock()
 
 	s.Reconnect()
 	w.waitState(t, Connecting)
@@ -122,13 +125,15 @@ func TestForwardsThePortWhileConnected(t *testing.T) {
 	if pf.disconnects != 1 || len(pf.connected) != 2 {
 		t.Errorf("disconnects %d, connections %v", pf.disconnects, pf.connected)
 	}
-	// Between the two connections there was a spec with no port.
-	closed := false
-	for _, spec := range w.specs {
-		closed = closed || (spec.ForwardedPort == 0 && !spec.WGEndpoint.IsValid())
+	// The port closes with the old connection, and stays closed until the new
+	// one's endpoint is set.
+	for _, spec := range w.specs[opened:] {
+		if !spec.WGEndpoint.IsValid() && spec.ForwardedPort != 0 {
+			t.Errorf("port %d stayed open between connections", spec.ForwardedPort)
+		}
 	}
-	if !closed {
-		t.Error("the port was never closed between connections")
+	if len(w.specs) == opened {
+		t.Error("the firewall was never closed between connections")
 	}
 }
 
