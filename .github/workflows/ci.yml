@@ -125,10 +125,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Load pinned tool versions
-        run: grep -E '^[A-Z0-9_]+=' tools.env >> "$GITHUB_ENV"
-      - name: hadolint
-        run: docker run --rm -i "$HADOLINT_IMAGE" < Dockerfile
+      - name: hadolint, and no build frontend of the Dockerfile's own
+        run: scripts/dockerfile-check.sh
       - name: Install Trivy (checksum-verified)
         run: scripts/install-tool.sh trivy "$RUNNER_TEMP"
       - name: trivy config

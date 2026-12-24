@@ -130,8 +130,8 @@ shellcheck: ## Lint shell scripts (shellcheck)
 	shellcheck scripts/*.sh test/*/*.sh
 
 .PHONY: docker-lint
-docker-lint: ## Lint the Dockerfile (hadolint)
-	docker run --rm -i $(HADOLINT_IMAGE) < Dockerfile
+docker-lint: ## Lint the Dockerfile (hadolint), and check that it names no build frontend
+	scripts/dockerfile-check.sh
 
 .PHONY: threat-check
 threat-check: ## Check every threat in docs/security.md links to tests that exist

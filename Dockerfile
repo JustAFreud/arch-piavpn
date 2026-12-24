@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Base: Arch Linux's official image on GHCR, signed by Arch's own CI with
 # cosign. CI verifies the signature before every build (see
 # .github/workflows/ci.yml); Renovate updates the tag and digest together.
