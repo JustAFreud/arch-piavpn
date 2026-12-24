@@ -1091,7 +1091,51 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "postrouting",
-        "handle": 44,
+        "handle": 43,
+        "expr": [
+          {
+            "match": {
+              "op": "!=",
+              "left": {
+                "meta": {
+                  "key": "oifname"
+                }
+              },
+              "right": "lo"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": {
+                "payload": {
+                  "protocol": "ip",
+                  "field": "daddr"
+                }
+              },
+              "right": {
+                "prefix": {
+                  "addr": "127.0.0.0",
+                  "len": 8
+                }
+              }
+            }
+          },
+          {
+            "counter": "blocked_egress"
+          },
+          {
+            "drop": null
+          }
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "inet",
+        "table": "piavpn",
+        "chain": "postrouting",
+        "handle": 45,
         "expr": [
           {
             "match": {
@@ -1131,7 +1175,7 @@
         "family": "inet",
         "table": "piavpn",
         "chain": "dns_redirect",
-        "handle": 46,
+        "handle": 47,
         "expr": [
           {
             "match": {

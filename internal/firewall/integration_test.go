@@ -707,3 +707,29 @@ func TestLiveEgressFilterNeedsPiavpnsMarks(t *testing.T) {
 		t.Errorf("without the filter, %d frames from a socket bound to eth0 left, want 1: the cases above prove nothing", got)
 	}
 }
+
+// A socket bound to eth0 stays bound when its DNS query is redirected to
+// 127.0.0.1, so the kernel would send the query out of eth0. The firewall must
+// drop it, before even an ARP request for 127.0.0.1 leaves.
+func TestLiveRedirectedQueriesStayOffTheWire(t *testing.T) {
+	setup(t)
+	_ = sendUDP(t, MarkWireGuard, endpoint+":1337") // this one leaves, and is counted
+	if _, sent := counters(t); sent == 0 {
+		t.Fatal("eth0 counts no packets, so the check below proves nothing")
+	}
+	for _, network := range []string{"udp4", "tcp4"} {
+		blockedBefore, sentBefore := counters(t)
+		d := net.Dialer{Timeout: 300 * time.Millisecond, Control: sockOpt(func(fd int) error {
+			return syscall.SetsockoptString(fd, syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, "eth0")
+		})}
+		conn, err := d.DialContext(context.Background(), network, "8.8.8.8:53")
+		if err == nil {
+			_, err = conn.Write([]byte("leak-test"))
+			_ = conn.Close()
+		}
+		blocked, sent := counters(t)
+		if blocked == blockedBefore || sent != sentBefore {
+			t.Errorf("%s query from a socket bound to eth0: %d dropped, %d left (err = %v)", network, blocked-blockedBefore, sent-sentBefore, err)
+		}
+	}
+}

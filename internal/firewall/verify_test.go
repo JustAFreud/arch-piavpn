@@ -131,6 +131,7 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 			}
 			d["nftables"] = kept
 		}, "chain forward is missing"},
+		{"redirected queries may leave by another interface", func(d map[string]any) { removeRules(d, "postrouting", `"127.0.0.0"`) }, "chain postrouting: no rule first drops"},
 		{"plain eth0 accept", func(d map[string]any) { addRule(d, "output", 99, ethAccept) }, "accept rule is not one of the allowed ones"},
 		{"bootstrap without destination set", func(d map[string]any) {
 			addRule(d, "output", 99, `[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"eth0"}},{"match":{"op":"==","left":{"meta":{"key":"mark"}},"right":20816}},{"accept":null}]`)

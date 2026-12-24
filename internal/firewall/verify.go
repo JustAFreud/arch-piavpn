@@ -24,7 +24,9 @@ import (
 //     own ports is dropped unless the receiving socket carries
 //     MarkListener (ownPortRules, exactly: a drop rule with more conditions
 //     would drop less);
-//   - the DNS redirect exists;
+//   - the DNS redirect exists, and postrouting drops what is addressed to
+//     loopback but leaves by another interface (a redirected query from a
+//     socket bound to one);
 //   - no rule jumps elsewhere, or decides by a verdict map, which would hide
 //     what it accepts;
 //   - the table has no "owner" flag: piavpn never sets it, and a table
@@ -52,6 +54,7 @@ func Verify(liveJSON []byte) []string {
 	v = append(v, checkIPv6First(rs, "output", `meta oifname == "lo"`)...)
 	v = append(v, checkOwnPorts(rs)...)
 	v = append(v, checkDNSRedirect(rs)...)
+	v = append(v, checkLoopbackStays(rs)...)
 	if rs.owned {
 		v = append(v, `the table has the "owner" flag, which piavpn never sets: another process holds it, and piavpn cannot replace it`)
 	}
@@ -372,4 +375,22 @@ func checkDNSRedirect(rs ruleset) []string {
 		}
 	}
 	return []string{"the DNS redirect rule (port 53 to the local forwarder) is missing"}
+}
+
+// checkLoopbackStays makes sure postrouting, which sees the interface a packet
+// really leaves by, drops loopback destinations on any other than loopback,
+// before it accepts anything.
+func checkLoopbackStays(rs ruleset) []string {
+	want := []string{`meta oifname != "lo"`, `ip daddr == {"prefix":{"addr":"127.0.0.0","len":8}}`}
+	if c := rs.chains["postrouting"]; c.Type == "filter" && c.Hook == "postrouting" {
+		for _, r := range rs.rules["postrouting"] {
+			if r.verdict == "drop" && r.hasExactly(want) {
+				return nil
+			}
+			if r.verdict != "" {
+				break
+			}
+		}
+	}
+	return []string{"chain postrouting: no rule first drops loopback destinations that leave by another interface, so a redirected DNS query could"}
 }
