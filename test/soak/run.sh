@@ -40,6 +40,11 @@ TUNNEL_SITE=http://10.13.128.1/   # the fake's web server, inside the tunnel onl
 in_core() { docker exec "$(vpn)" sh -c "$1"; }
 
 cleanup() {
+  local status=$?
+  if (( status != 0 && failures == 0 )) && [[ -n "${fault:-}" ]]; then
+    fail "$n $fault: a command of this test failed (its error is above)"
+    stack_logs || true
+  fi
   sudo tc qdisc del dev "$(host_veth 2>/dev/null)" root 2>/dev/null || true
   docker unpause "$(compose ps -q fakepia 2>/dev/null)" >/dev/null 2>&1 || true
   stack_exit
@@ -83,13 +88,13 @@ fault_network_down() { # nothing reaches the container
 }
 fault_token_api_down() { # bites only when piavpn needs a new token: it keeps a valid one
   fakepia token-status 502
-  in_core "piavpn reconnect" >/dev/null || true
+  fault_reconnect
   sleep "$1"
   fakepia token-status 0
 }
 fault_region_fails() { # the first region's servers refuse new keys
   fakepia fail uk
-  in_core "piavpn reconnect" >/dev/null || true
+  fault_reconnect
   sleep "$1"
   fakepia fail ""
 }
@@ -109,7 +114,11 @@ fault_stopped() {
   in_core "piavpn start" >/dev/null
 }
 ONE_SHOT=" reconnect firewall_deleted rule_deleted wg0_deleted peer_removed core_killed "
-fault_reconnect() { in_core "piavpn reconnect" >/dev/null || true; }
+fault_reconnect() { # piavpn may be busy and act on it later, with the old
+  # tunnel still up, so recovered waits for an address other than left_ip
+  left_ip="$(vpn_status "tunnel ip")"
+  in_core "piavpn reconnect" >/dev/null
+}
 fault_firewall_deleted() { docker_host_ok=1; in_core "nft delete table inet piavpn"; }
 fault_rule_deleted() { in_core "ip rule del pref 32765"; }
 fault_wg0_deleted() { in_core "ip link del wg0"; }
@@ -129,12 +138,14 @@ fi
 mapfile -t FAULTS < <(declare -F | awk '{print $3}' | sed -n 's/^fault_//p')
 
 # recovered: the kill switch is whole again (the watchdog has undone any
-# tampering), the tunnel is connected with a forwarded port, and traffic
-# and DNS go through it.
+# tampering), the tunnel is connected with a forwarded port (a new tunnel, if
+# a reconnect was requested), and traffic and DNS go through it.
 recovered() {
+  local ip
+  ip="$(vpn_status "tunnel ip")"
   in_core "nft list table inet piavpn >/dev/null && ip rule show pref 32765 | grep -q 51820" 2>/dev/null &&
     [[ "$(vpn_status state)" == CONNECTED && -n "$(port)" ]] &&
-    [[ "$(in_vpn get "$TUNNEL_SITE")" == "$(vpn_status "tunnel ip")" ]] &&
+    [[ -n "$ip" && "$ip" != "$left_ip" && "$(in_vpn get "$TUNNEL_SITE")" == "$ip" ]] &&
     [[ "$(in_vpn resolve "$DNS_NAME")" == "$DNS_ANSWER" ]]
 }
 
@@ -167,6 +178,7 @@ while (( SECONDS < end )) && (( failures == 0 )); do
   hold=$((5 + RANDOM % 56))
   [[ "$ONE_SHOT" == *" $fault "* ]] && hold=0
   docker_host_ok=0
+  left_ip=""
   capture_start "fault-$n"
   "fault_$fault" "$hold"
   started=$SECONDS
@@ -217,6 +229,7 @@ if ! awk -F'\t' '
     }
     exit bad
   }' "$SOAK_METRICS"; then
+  failures=1
   exit 1
 fi
 echo "soak passed: $n faults in $DURATION, no leak, every one recovered"
