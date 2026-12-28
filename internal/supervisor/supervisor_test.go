@@ -111,7 +111,6 @@ func (w *world) Status() (netcfg.Status, error) {
 func region(id, ip string) pia.Region {
 	r := pia.Region{ID: id, PortForward: true}
 	r.Servers.WireGuard = []pia.Server{{IP: netip.MustParseAddr(ip), CN: id + "-1"}}
-	r.Servers.Meta = r.Servers.WireGuard
 	return r
 }
 
@@ -152,7 +151,7 @@ func (w *world) AddKey(_ context.Context, s pia.Server, _ config.Secret, _ wgtyp
 	if err := w.addKeyErr[s.CN]; err != nil {
 		return nil, err
 	}
-	return &pia.Peer{Endpoint: netip.AddrPortFrom(s.IP, 1337), PeerIP: netip.MustParseAddr("10.13.1.2"), ServerVIP: netip.MustParseAddr("10.13.128.1")}, nil
+	return &pia.Peer{Endpoint: netip.AddrPortFrom(s.IP, 1337), PeerIP: netip.MustParseAddr("10.13.1.2")}, nil
 }
 
 func (w *world) after(d time.Duration) <-chan time.Time {

@@ -32,8 +32,7 @@ type Region struct {
 	PortForward bool   `json:"port_forward"`
 	Offline     bool   `json:"offline"`
 	Servers     struct {
-		WireGuard []Server `json:"wg"`
-		Meta      []Server `json:"meta"` // the region's API servers (token, port forwarding)
+		WireGuard []Server `json:"wg"` // also the region's API servers (addKey, port forwarding)
 	} `json:"servers"`
 }
 
@@ -87,11 +86,9 @@ func parseServerList(body []byte) (*ServerList, error) {
 		if !regionIDPattern.MatchString(r.ID) {
 			return nil, fmt.Errorf("server list: invalid region id %q", truncate(r.ID))
 		}
-		for _, group := range [][]Server{r.Servers.WireGuard, r.Servers.Meta} {
-			for _, s := range group {
-				if err := CheckServer(s); err != nil {
-					return nil, fmt.Errorf("server list: region %s: %w", r.ID, err)
-				}
+		for _, s := range r.Servers.WireGuard {
+			if err := CheckServer(s); err != nil {
+				return nil, fmt.Errorf("server list: region %s: %w", r.ID, err)
 			}
 		}
 	}
@@ -99,7 +96,7 @@ func parseServerList(body []byte) (*ServerList, error) {
 }
 
 // Usable returns the wanted regions, in the order given, that are online,
-// have WireGuard and API servers and, if portForward, support port
+// have WireGuard servers and, if portForward, support port
 // forwarding. Unknown IDs are reported, so a typo does not go unnoticed.
 func (l *ServerList) Usable(ids []string, portForward bool) (usable []Region, unknown []string) {
 	for _, id := range ids {
@@ -109,7 +106,7 @@ func (l *ServerList) Usable(ids []string, portForward bool) (usable []Region, un
 			continue
 		}
 		r := l.Regions[i]
-		if (r.PortForward || !portForward) && !r.Offline && len(r.Servers.WireGuard) > 0 && len(r.Servers.Meta) > 0 {
+		if (r.PortForward || !portForward) && !r.Offline && len(r.Servers.WireGuard) > 0 {
 			usable = append(usable, r)
 		}
 	}
