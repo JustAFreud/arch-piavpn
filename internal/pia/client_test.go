@@ -168,7 +168,7 @@ func TestAddKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	if peer.Endpoint != netip.MustParseAddrPort(fakepia.ServerIP+":1337") || peer.PeerIP != netip.MustParseAddr("10.13.1.2") ||
-		peer.ServerVIP != netip.MustParseAddr("10.13.128.1") || len(peer.DNS) != 1 || peer.DNS[0] != netip.MustParseAddr(fakepia.TunnelResolver) {
+		len(peer.DNS) != 1 || peer.DNS[0] != netip.MustParseAddr(fakepia.TunnelResolver) {
 		t.Errorf("peer = %+v", peer)
 	}
 	if len(p.RegisteredKey) != 1 || p.RegisteredKey[0] != pub.String()+" "+tok.Value() {
@@ -223,7 +223,7 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 	ok := func(field, value string) string {
 		fields := map[string]string{
 			"status": `"OK"`, "server_key": `"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="`, "server_port": `1337`,
-			"peer_ip": `"10.13.1.2"`, "server_vip": `"10.13.128.1"`, "dns_servers": `["10.0.0.243"]`,
+			"peer_ip": `"10.13.1.2"`, "dns_servers": `["10.0.0.243"]`,
 		}
 		fields[field] = value
 		var parts []string
@@ -239,7 +239,6 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 		"port 70000":            ok("server_port", `70000`),
 		"peer ip on the LAN":    ok("peer_ip", `"192.168.1.50"`),
 		"peer ip public":        ok("peer_ip", `"8.8.8.8"`),
-		"server vip public":     ok("server_vip", `"1.1.1.1"`),
 		"DNS server on the LAN": ok("dns_servers", `["192.168.1.1"]`),
 		"DNS server IPv6":       ok("dns_servers", `["fe80::1"]`),
 		"too many DNS servers":  ok("dns_servers", `["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5"]`),
@@ -270,7 +269,7 @@ func TestAddKeyHostileAnswers(t *testing.T) {
 }
 
 func FuzzParseAddKey(f *testing.F) {
-	f.Add([]byte(`{"status":"OK","server_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server_port":1337,"peer_ip":"10.1.2.3","server_vip":"10.1.0.1","dns_servers":["10.0.0.243"]}`))
+	f.Add([]byte(`{"status":"OK","server_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server_port":1337,"peer_ip":"10.1.2.3","dns_servers":["10.0.0.243"]}`))
 	server := netip.MustParseAddr(fakepia.ServerIP)
 	f.Fuzz(func(t *testing.T, body []byte) {
 		p, err := parseAddKey(body, server)
@@ -278,7 +277,7 @@ func FuzzParseAddKey(f *testing.F) {
 			return
 		}
 		// Accepted answers can only point inside PIA's network, or at the server we called.
-		if p.Endpoint.Addr() != server || !pia10.Contains(p.PeerIP) || !pia10.Contains(p.ServerVIP) {
+		if p.Endpoint.Addr() != server || !pia10.Contains(p.PeerIP) {
 			t.Fatalf("accepted %+v", p)
 		}
 		for _, d := range p.DNS {

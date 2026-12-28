@@ -102,7 +102,7 @@ func TestTamperedListsAreRejected(t *testing.T) {
 // the test key, so only the content decides.
 func TestHostileContentIsRejected(t *testing.T) {
 	region := func(id, ip, cn string) string {
-		return `{"regions":[{"id":"` + id + `","port_forward":true,"servers":{"wg":[{"ip":"` + ip + `","cn":"` + cn + `"}],"meta":[{"ip":"1.2.3.4","cn":"m"}]}}]}`
+		return `{"regions":[{"id":"` + id + `","port_forward":true,"servers":{"wg":[{"ip":"` + ip + `","cn":"` + cn + `"}]}}]}`
 	}
 	tests := map[string]string{
 		"not JSON":           `{"regions":`,
@@ -131,10 +131,10 @@ func TestHostileContentIsRejected(t *testing.T) {
 
 func TestUsableSkipsRegionsWithoutPortForwardingOrServers(t *testing.T) {
 	body := `{"regions":[
-		{"id":"nopf","port_forward":false,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}],"meta":[{"ip":"1.2.3.4","cn":"a"}]}},
-		{"id":"down","port_forward":true,"offline":true,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}],"meta":[{"ip":"1.2.3.4","cn":"a"}]}},
-		{"id":"nowg","port_forward":true,"servers":{"meta":[{"ip":"1.2.3.4","cn":"a"}]}},
-		{"id":"good","port_forward":true,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}],"meta":[{"ip":"1.2.3.4","cn":"a"}]}}]}`
+		{"id":"nopf","port_forward":false,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}]}},
+		{"id":"down","port_forward":true,"offline":true,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}]}},
+		{"id":"nowg","port_forward":true,"servers":{}},
+		{"id":"good","port_forward":true,"servers":{"wg":[{"ip":"1.2.3.4","cn":"a"}]}}]}`
 	list, err := parseSignedServerList(sign(t, body), &testKey().PublicKey)
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func FuzzParseServerList(f *testing.F) {
 			if !regionIDPattern.MatchString(r.ID) {
 				t.Fatalf("accepted region %q", r.ID)
 			}
-			for _, s := range append(r.Servers.WireGuard, r.Servers.Meta...) {
+			for _, s := range r.Servers.WireGuard {
 				if !s.IP.Is4() || s.IP.IsPrivate() || !s.IP.IsGlobalUnicast() || !cnPattern.MatchString(s.CN) {
 					t.Fatalf("accepted server %+v", s)
 				}

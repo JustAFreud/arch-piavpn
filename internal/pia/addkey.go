@@ -28,7 +28,6 @@ type Peer struct {
 	Endpoint  netip.AddrPort // the server we registered with, and its WireGuard port
 	ServerKey wgtypes.Key
 	PeerIP    netip.Addr   // our address inside the tunnel
-	ServerVIP netip.Addr   // the server's address inside the tunnel (only shown in status.json)
 	DNS       []netip.Addr // PIA's resolvers, reachable only through the tunnel
 }
 
@@ -110,7 +109,6 @@ func parseAddKey(body []byte, server netip.Addr) (*Peer, error) {
 		ServerKey  string   `json:"server_key"`
 		ServerPort int      `json:"server_port"`
 		PeerIP     string   `json:"peer_ip"`
-		ServerVIP  string   `json:"server_vip"`
 		DNSServers []string `json:"dns_servers"`
 	}
 	if err := json.Unmarshal(body, &a); err != nil {
@@ -130,14 +128,10 @@ func parseAddKey(body []byte, server netip.Addr) (*Peer, error) {
 	if err != nil {
 		return nil, err
 	}
-	vip, err := tunnelAddr("server_vip", a.ServerVIP)
-	if err != nil {
-		return nil, err
-	}
 	if len(a.DNSServers) > 4 {
 		return nil, fmt.Errorf("%d DNS servers, more than the 4 expected", len(a.DNSServers))
 	}
-	p := &Peer{Endpoint: netip.AddrPortFrom(server, uint16(a.ServerPort)), ServerKey: key, PeerIP: peerIP, ServerVIP: vip}
+	p := &Peer{Endpoint: netip.AddrPortFrom(server, uint16(a.ServerPort)), ServerKey: key, PeerIP: peerIP}
 	for _, d := range a.DNSServers {
 		addr, err := tunnelAddr("dns_servers", d)
 		if err != nil {

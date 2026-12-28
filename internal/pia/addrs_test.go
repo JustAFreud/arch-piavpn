@@ -84,7 +84,7 @@ func TestCachedResolverFiltersTheStateFile(t *testing.T) {
 func TestServerListRefusesSpecialAddresses(t *testing.T) {
 	withoutDocumentation(t)
 	for _, addr := range []string{"100.64.0.1", "198.18.0.1", "240.0.0.1", "192.0.2.1"} {
-		body := `{"regions":[{"id":"uk","port_forward":true,"servers":{"wg":[{"ip":"` + addr + `","cn":"london1"}],"meta":[{"ip":"1.2.3.4","cn":"m"}]}}]}`
+		body := `{"regions":[{"id":"uk","port_forward":true,"servers":{"wg":[{"ip":"` + addr + `","cn":"london1"}]}}]}`
 		if _, err := parseSignedServerList(sign(t, body), &testKey().PublicKey); err == nil {
 			t.Errorf("a server at %s accepted", addr)
 		}

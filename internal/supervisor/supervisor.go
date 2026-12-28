@@ -103,7 +103,6 @@ type Status struct {
 	Server    string         `json:"server,omitempty"` // the server's certificate name
 	Endpoint  netip.AddrPort `json:"endpoint,omitzero"`
 	PeerIP    netip.Addr     `json:"peer_ip,omitzero"`
-	ServerVIP netip.Addr     `json:"server_vip,omitzero"`
 	DNS       []netip.Addr   `json:"dns,omitempty"` // PIA's resolvers, reachable only through the tunnel
 	LastError string         `json:"last_error,omitempty"`
 	// PortForwarding is on; Port is the forwarded port while connected,
@@ -407,7 +406,7 @@ func (s *Supervisor) connect(ctx context.Context) {
 		s.failed, s.tried, s.staleN, s.left = 0, 0, 0, ""
 		clear(s.avoid)
 		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region.ID, attempt.server.CN, attempt.peer.Endpoint
-		s.status.PeerIP, s.status.ServerVIP = attempt.peer.PeerIP, attempt.peer.ServerVIP
+		s.status.PeerIP = attempt.peer.PeerIP
 		s.status.DNS = attempt.peer.DNS
 		s.set(Connected, nil)
 		s.log.Info("connected", "region", attempt.region.ID, "server", attempt.server.CN, "endpoint", attempt.peer.Endpoint.String())
@@ -804,7 +803,7 @@ func (s *Supervisor) set(st State, err error) {
 		s.status.Since = s.now()
 		if st != Connected {
 			s.status.Region, s.status.Server, s.status.Endpoint = "", "", netip.AddrPort{}
-			s.status.PeerIP, s.status.ServerVIP = netip.Addr{}, netip.Addr{}
+			s.status.PeerIP = netip.Addr{}
 			s.status.DNS, s.status.Port = nil, nil
 		}
 	}
