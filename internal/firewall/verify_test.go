@@ -104,6 +104,16 @@ func ownPortUDP(extra string, mark int) string {
 		fmt.Sprintf(`{"match":{"op":"!=","left":{"socket":{"key":"mark"}},"right":%d}},{"drop":null}]`, mark)
 }
 
+// dnsRedirectRule is the DNS redirect as nft reports it, with extra
+// conditions in front and the port it redirects to.
+func dnsRedirectRule(extra string, port int) string {
+	return `[` + extra + `{"match":{"op":"!=","left":{"meta":{"key":"mark"}},"right":20819}},` +
+		`{"match":{"op":"!=","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"127.0.0.1"}},` +
+		`{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":{"set":["tcp","udp"]}}},` +
+		`{"match":{"op":"==","left":{"payload":{"protocol":"th","field":"dport"}},"right":53}},` +
+		fmt.Sprintf(`{"redirect":{"port":%d}}]`, port)
+}
+
 func TestVerifyAcceptsTheRealRuleset(t *testing.T) {
 	if v := Verify(encode(t, loadLive(t))); len(v) != 0 {
 		t.Errorf("violations in the real ruleset:\n%s", strings.Join(v, "\n"))
@@ -166,7 +176,22 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 			removeRules(d, "input", `"ipv6"`)
 			addRule(d, "input", 99, `[{"match":{"op":"==","left":{"meta":{"key":"nfproto"}},"right":"ipv6"}},{"drop":null}]`)
 		}, "chain input: an accept rule comes before the IPv6 drop"},
+		{"ipv6 drop narrowed by a condition", func(d map[string]any) {
+			removeRules(d, "output", `"ipv6"`)
+			addRule(d, "output", 0, `[{"match":{"op":"==","left":{"meta":{"key":"nfproto"}},"right":"ipv6"}},{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"eth9"}},{"drop":null}]`)
+		}, "chain output: an accept rule comes before the IPv6 drop"},
 		{"dns redirect removed", func(d map[string]any) { removeRules(d, "dns_redirect", "redirect") }, "DNS redirect rule"},
+		{"dns redirect narrowed by a condition", func(d map[string]any) {
+			removeRules(d, "dns_redirect", "redirect")
+			addRule(d, "dns_redirect", 0, dnsRedirectRule(`{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"192.0.2.1"}},`, 53))
+		}, "DNS redirect rule"},
+		{"dns redirect to another port", func(d map[string]any) {
+			removeRules(d, "dns_redirect", "redirect")
+			addRule(d, "dns_redirect", 0, dnsRedirectRule("", 5353))
+		}, "DNS redirect rule"},
+		{"queries accepted before the dns redirect", func(d map[string]any) {
+			addRule(d, "dns_redirect", 0, `[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"192.0.2.1"}},{"accept":null}]`)
+		}, "DNS redirect rule"},
 		// Verdict maps hide what they accept (found by the security
 		// validation, B-004): "meta l4proto vmap { udp : accept }", and the
 		// same with a named map.
