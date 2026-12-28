@@ -1,7 +1,7 @@
 # Base: Arch Linux's official image on GHCR, signed by Arch's own CI with
 # cosign. CI verifies the signature before every build (see
 # .github/workflows/ci.yml); Renovate updates the tag and digest together.
-ARG BASE_IMAGE=ghcr.io/archlinux/archlinux:base-20261213.0.638998@sha256:2e87adde90430ce26866778370629a55735b2947634508b053abf011d567d758
+ARG BASE_IMAGE=ghcr.io/archlinux/archlinux:base-20261227.0.654923@sha256:bd371c09f3bdac91bf47ce7dc375fd5fb4e58e6805dc00f535412ad15ae09d9b
 
 # ---- arch: the base, with pacman pinned to the archive snapshot of the base
 # image's own date. Builds are then repeatable, and packages always match the
