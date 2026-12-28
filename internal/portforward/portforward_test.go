@@ -153,6 +153,12 @@ func TestRestartKeepsThePort(t *testing.T) {
 		t.Errorf("after a restart: port %d, signed %d", again.Status().Port, w.api.signed)
 	}
 
+	moved := w.manager()
+	moved.Connected(region, pia.Server{CN: server.CN, IP: server2.IP})
+	if moved.grant != nil {
+		t.Error("the lease was reused for the same name at another address")
+	}
+
 	other := w.manager()
 	other.Connected(region, server2)
 	other.Tick(context.Background())

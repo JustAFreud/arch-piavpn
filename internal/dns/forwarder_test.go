@@ -542,6 +542,67 @@ func TestServeUDPAndTCP(t *testing.T) {
 	}
 }
 
+// At most maxInFlight UDP queries are asked upstream at once, and at most
+// maxTCPConns TCP clients are served; the others wait for their turn.
+func TestServeIsBounded(t *testing.T) {
+	up, release := newUpstream(), make(chan struct{})
+	up.answer = func([]byte) ([]byte, error) { <-release; return nil, errors.New("late") }
+	f, _ := newForwarder(up, newClock())
+	addr := serve(t, f)
+	conn := dial(t, "udp4", addr)
+	// In steps, so the socket's buffer never overflows.
+	for id := uint16(1); id <= maxInFlight+20; id++ {
+		if _, err := conn.Write(buildQuery(t, queryOptions{id: id, name: "example.com."})); err != nil {
+			t.Fatal(err)
+		}
+		for wait := time.Now(); up.calls() < min(int(id), maxInFlight) && time.Since(wait) < 5*time.Second; {
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // for a query beyond the limit to arrive
+	if n := up.calls(); n != maxInFlight {
+		t.Errorf("%d UDP queries asked at once, want %d", n, maxInFlight)
+	}
+	close(release)
+
+	f, _ = newForwarder(newUpstream(), newClock())
+	addr = serve(t, f)
+	ask := func(c net.Conn, wait time.Duration) error {
+		_ = c.SetDeadline(time.Now().Add(wait))
+		if err := writeFramed(c, buildQuery(t, queryOptions{id: 7, name: "example.com."})); err != nil {
+			return err
+		}
+		_, err := readFramed(c)
+		return err
+	}
+	var clients []net.Conn
+	for i := range maxTCPConns {
+		clients = append(clients, dial(t, "tcp4", addr))
+		if err := ask(clients[i], 5*time.Second); err != nil {
+			t.Fatalf("client %d: %v", i+1, err)
+		}
+	}
+	waiting := dial(t, "tcp4", addr)
+	if ask(waiting, 100*time.Millisecond) == nil {
+		t.Errorf("client %d was served while %d others were connected", maxTCPConns+1, maxTCPConns)
+	}
+	_ = clients[0].Close() // its place goes to the waiting one
+	_ = waiting.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := readFramed(waiting); err != nil {
+		t.Errorf("the waiting client, after another left: %v", err)
+	}
+}
+
+func dial(t *testing.T, network, addr string) net.Conn {
+	t.Helper()
+	c, err := (&net.Dialer{}).DialContext(context.Background(), network, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
 func TestCanary(t *testing.T) {
 	u := newUpstream()
 	f, _ := newForwarder(u, newClock())

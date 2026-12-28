@@ -398,8 +398,12 @@ func TestStaleHandshakeReconnects(t *testing.T) {
 	w.mu.Lock()
 	w.silent, w.silentSince = true, w.now // the server goes silent
 	w.mu.Unlock()
-	w.waitState(t, Reconnecting)
+	lost := w.waitState(t, Reconnecting)
 	w.mu.Lock()
+	// Stale at two checks in a row: no sooner, and no later.
+	if d := lost.Since.Sub(w.silentSince); d <= StaleHandshake+checkInterval || d > StaleHandshake+2*checkInterval {
+		t.Errorf("reconnected %s after the last handshake, want at the second check after %s", d, StaleHandshake)
+	}
 	w.silent = false
 	w.mu.Unlock()
 	st := w.waitState(t, Connected)

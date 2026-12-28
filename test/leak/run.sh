@@ -129,7 +129,7 @@ webui_answers() { [[ "$(webui_status)" =~ ^(200|401|403)$ ]]; }
 # ---- CONFIG_ERROR: invalid settings; the gateway must stay closed. --------
 stack_init "$IMAGE" piavpn-leak "PIA_REGIONS=not a region!"
 stack_up -d vpn
-wait_for 60 log_has vpn "setup checks failed" || true
+wait_for 60 log_has vpn "setup checks failed" || fail "config error: the setup checks did not fail, so the state was not reached"
 echo "==> state: config error"
 capture_start "config error"
 run_probes "config error"

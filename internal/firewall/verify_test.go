@@ -171,6 +171,9 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 			addRule(d, "input", 99, `[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"eth0"}},{"accept":null}]`)
 		}, "chain input: accept rule"},
 		{"jump hides rules", func(d map[string]any) { addRule(d, "output", 2, `[{"jump":{"target":"other"}}]`) }, "cannot be verified"},
+		{"goto hides rules", func(d map[string]any) { addRule(d, "output", 2, `[{"goto":{"target":"other"}}]`) }, "cannot be verified"},
+		{"queue lets a program decide", func(d map[string]any) { addRule(d, "output", 2, `[{"queue":null}]`) }, "cannot be verified"},
+		{"continue is not one of ours", func(d map[string]any) { addRule(d, "output", 2, `[{"continue":null}]`) }, "cannot be verified"},
 		{"ipv6 drop removed", func(d map[string]any) { removeRules(d, "output", `"ipv6"`) }, "chain output: an accept rule comes before the IPv6 drop"},
 		{"ipv6 drop after wg0 accept", func(d map[string]any) {
 			removeRules(d, "input", `"ipv6"`)
