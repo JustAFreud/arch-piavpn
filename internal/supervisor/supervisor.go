@@ -784,8 +784,12 @@ func (s *Supervisor) leave() {
 }
 
 // spaceRequests sets when a requested connection may start: at least
-// requestGap after the previous one (connect waits until then).
+// requestGap after the previous one (connect waits until then). A request
+// during that wait is served by the connection it waits for.
 func (s *Supervisor) spaceRequests() {
+	if s.requestedAt.After(s.now()) {
+		return
+	}
 	next := s.requestedAt.Add(requestGap)
 	if now := s.now(); next.Before(now) {
 		next = now
