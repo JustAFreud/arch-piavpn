@@ -2,7 +2,8 @@
 // file. On the /state volume it holds:
 //
 //   - the forwarded port's lease and the server it belongs to, so a restart
-//     reconnects there and keeps the same port;
+//     reconnects there and keeps the same port. The lease's payload, made by
+//     PIA, contains the token it was asked for with;
 //   - the addresses PIA's API names resolved to, for when DoH is down.
 //
 // PIA's token goes in a file of its own under /run, in memory, so a restart

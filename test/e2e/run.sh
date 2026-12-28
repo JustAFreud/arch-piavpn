@@ -109,8 +109,13 @@ if wait_new_tunnel "$tunnel_ip"; then
     "$(fakepia tokens)" "$tokens_before"
   expect "DNS answers on the same socket" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
 fi
-expect "the state volume holds no token" \
-  "$(docker exec "$(vpn)" grep -c '"token"' /state/state.json || true)" "0"
+# PIA puts the token inside the lease's payload (docs/security.md, T24), so
+# that field is decoded: the check sees the token wherever else it is.
+token="$(docker exec "$(vpn)" cat /run/piavpn/token.json | jq -r .token.value)"
+state="$(docker exec "$(vpn)" cat /state/state.json)"
+expect "the state volume holds the token only in the lease's payload" \
+  "$(jq --arg t "$token" '[paths(strings) as $p | {p: ($p | join(".")), v: getpath($p)}
+    | select((.v | contains($t)) or (.v | (@base64d? // "") | contains($t))) | .p] | join(" ")' <<<"$state")" '"lease.payload"'
 if log_has vpn "restarting the core"; then pass "the restart is logged"; else fail "no 'restarting the core' in the log"; fi
 expect "a program trying all the while took none of piavpn's ports" "$(squatter_result)" "took 0, received 0"
 stack_cleanup
