@@ -303,6 +303,33 @@ func TestFailsOverToTheNextRegionAtOnce(t *testing.T) {
 	}
 }
 
+// When the tunnel was in the last region of the list, its failure is not the
+// end of the round: the regions before it are tried at once.
+func TestEveryRegionIsTriedBeforeTheBackoff(t *testing.T) {
+	w, s := newWorld(t, "uk", "nl")
+	w.addKeyErr["uk"] = &pia.StatusError{Op: "addKey", Status: 503}
+	start(t, s)
+	if st := w.waitState(t, Connected); st.Region != "nl" {
+		t.Fatalf("connected to %s, want nl", st.Region)
+	}
+	w.mu.Lock()
+	delete(w.addKeyErr, "uk")
+	w.addKeyErr["nl"] = &pia.StatusError{Op: "addKey", Status: 503}
+	w.waits = nil
+	w.hasPeer = false // the tunnel is lost
+	w.mu.Unlock()
+	if st := w.waitState(t, Connected); st.Region != "uk" {
+		t.Fatalf("connected to %s, want uk", st.Region)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, d := range w.waits {
+		if d >= backoffMin*8/10 {
+			t.Errorf("waited %s before trying uk", d)
+		}
+	}
+}
+
 func TestBacksOffWhenEveryRegionFails(t *testing.T) {
 	w, s := newWorld(t)
 	w.listErr = errors.New("unreachable")

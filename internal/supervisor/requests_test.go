@@ -77,6 +77,11 @@ func TestPickServerAvoids(t *testing.T) {
 			t.Fatalf("picked %s, which is avoided", got.CN)
 		}
 	}
+	for range 50 { // both avoided: the first is given up first
+		if got := pickServer([]pia.Server{a, b}, "b", "a"); got.CN != "b" {
+			t.Fatalf("picked %s, the last one to go back to", got.CN)
+		}
+	}
 	if got := pickServer([]pia.Server{a}, "a"); got.CN != "a" {
 		t.Errorf("the only server was not picked: %s", got.CN)
 	}
@@ -171,5 +176,48 @@ func TestReconnectLeavesTheLeasesServer(t *testing.T) {
 	w.waitState(t, Reconnecting)
 	if got := w.connectedServer(t); got == "uk-2" {
 		t.Error("a requested reconnect stayed on the lease's server")
+	}
+}
+
+// While another region fails too, a saved lease's server that is down is not
+// the only one tried in its region: the next round picks another.
+func TestDeadLeaseServerIsLeftForAnother(t *testing.T) {
+	w, s, pf := newPFWorld(t, 40001, "uk", "nl")
+	w.ukServers = 2
+	pf.lastRegion, pf.last = "uk", pia.Server{IP: netip.MustParseAddr("203.0.113.12"), CN: "uk-2"}
+	w.addKeyErr["uk-2"] = &pia.StatusError{Op: "addKey", Status: 503}
+	w.addKeyErr["nl"] = &pia.StatusError{Op: "addKey", Status: 503}
+	start(t, s)
+	if got := w.connectedServer(t); got != "uk-1" {
+		t.Errorf("connected to %s, want uk-1", got)
+	}
+}
+
+// A server that a requested reconnect left stays left until another
+// connection is up, also when the first attempts elsewhere fail: the saved
+// lease would otherwise lead straight back to it.
+func TestALeftServerStaysLeftAfterAFailedAttempt(t *testing.T) {
+	w, s, pf := newPFWorld(t, 40001, "uk")
+	w.ukServers = 2 // as PIA's list has for many regions
+	pf.lastRegion, pf.last = "uk", pia.Server{IP: netip.MustParseAddr("203.0.113.12"), CN: "uk-2"}
+	start(t, s)
+	if got := w.connectedServer(t); got != "uk-2" {
+		t.Fatalf("connected to %s, want the lease's uk-2", got)
+	}
+	w.mu.Lock()
+	w.addKeyErr["uk-1"] = &pia.StatusError{Op: "addKey", Status: 503}
+	w.mu.Unlock()
+	s.Reconnect()
+	w.waitState(t, Reconnecting)
+	for { // the first attempt fails
+		if st := w.waitState(t, Connecting); st.LastError != "" {
+			break
+		}
+	}
+	w.mu.Lock()
+	clear(w.addKeyErr)
+	w.mu.Unlock()
+	if got := w.connectedServer(t); got == "uk-2" {
+		t.Error("back on the server the reconnect left")
 	}
 }

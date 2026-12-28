@@ -112,8 +112,10 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
    and cached in `/state` (a verified cache up to 7 days old is used when PIA is unreachable).
 3. The next region in `PIA_REGIONS` order that is online (and supports port forwarding, when
    `PORT_FORWARDING` is on), and a server in it: the one holding the saved forwarded port (see
-   below), unless the last attempt failed on it or a requested reconnect left it; otherwise one
-   of the list at random, avoiding that server if there is another.
+   below), unless the last attempt in the region failed on it, or a request or recovery (below)
+   left it and no other connection has been up since; otherwise one of the list at random,
+   avoiding both. If the list names no other, the one that failed is tried again before the one
+   that was left.
 4. A token (reused for 20 hours, also across restarts of the core, and renewed on a 401), and
    a new WireGuard key, kept in memory only.
 5. addKey is called on the server (PIA's pinned CA).
@@ -121,7 +123,8 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
    the bootstrap set is emptied.
 7. A handshake must follow within 20 s.
 
-A failed attempt moves to the next region at once. After every region has failed, rounds are
+A failed attempt moves to the next region at once, starting from the region of the lost
+connection. After every region has failed, rounds are
 spaced by an exponential backoff from 30 s to 15 min (±20%). Bad credentials wait 30-60 minutes
 instead, so the account is not locked. No login is sent in the first 30 of them, whatever asks
 for a token: port forwarding, which needs one while connected, waits too.
