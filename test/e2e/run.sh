@@ -108,6 +108,8 @@ if wait_new_tunnel "$tunnel_ip"; then
   expect "the restarted core reuses the token (no new login)" \
     "$(fakepia tokens)" "$tokens_before"
   expect "DNS answers on the same socket" "$(in_vpn resolve "$DNS_NAME")" "$DNS_ANSWER"
+else
+  fail "not reconnected after the core was killed"
 fi
 # PIA puts the token inside the lease's payload (docs/security.md, T24), so
 # that field is decoded: the check sees the token wherever else it is.
@@ -147,6 +149,8 @@ else
 fi
 if wait_for 60 log_has vpn "squat: done:"; then
   expect "the program received nothing" "$(compose logs vpn 2>&1 | sed -n 's/.*squat: done: took [0-9]*, //p')" "received 0"
+else
+  fail "the program never reported what it received"
 fi
 if wait_for 120 docker exec "$(vpn)" piavpn health >/dev/null 2>&1; then
   pass "piavpn took its ports once they were free, connected, and is healthy"
@@ -182,10 +186,14 @@ expect "and over TCP" "$(in_vpn dns 192.0.2.2 tcp)" "$DNS_ANSWER"
 docker exec "$(vpn)" piavpn stop >/dev/null
 if wait_status STOPPED 30; then
   expect "while the tunnel is down: SERVFAIL, at once" "$(in_vpn dns 192.0.2.2 udp)" SERVFAIL
+else
+  fail "not STOPPED, so DNS with the tunnel down was not tested"
 fi
 docker exec "$(vpn)" piavpn start >/dev/null
 if wait_port "" 120 >/dev/null; then
   expect "health checks DNS too" "$(healthy)" healthy
+else
+  fail "no port after piavpn start"
 fi
 stack_cleanup
 
@@ -217,6 +225,8 @@ if forwarded="$(wait_port "")"; then
   else
     fail "port forwarding calls did not all come through the tunnel"
   fi
+else
+  fail "no forwarded port"
 fi
 
 echo "==> port forwarding: a restart keeps the port"
@@ -231,6 +241,8 @@ if after="$(wait_port "" 90)"; then
   expect "the same server after a restart" "$(vpn_status server)" "$server"
   expect "the same port after a restart" "$after" "$forwarded"
   expect "no new port was requested" "$(grep -c "getSignature from" <<<"$(fakepia_logs)")" 1
+else
+  fail "no port after a restart"
 fi
 
 echo "==> port forwarding: PIA refuses the lease"
@@ -238,13 +250,15 @@ new_lease
 if refused="$(wait_port "$forwarded")"; then
   pass "a new port after the refusal ($forwarded -> $refused)"
   expect "health" "$(healthy)" healthy
+else
+  fail "no new port after the refusal"
 fi
 
 echo "==> port forwarding: bindPort busy (409)"
 pf bind-status 409
 if wait_port_error "HTTP 409"; then pass "the status shows the error"; else fail "no 'HTTP 409' in the status"; fi
 pf bind-status 0
-if busy="$(wait_port "$refused")"; then pass "a new port after 409 ($refused -> $busy)"; fi
+if busy="$(wait_port "$refused")"; then pass "a new port after 409 ($refused -> $busy)"; else fail "no new port after 409"; fi
 
 echo "==> port forwarding: getSignature rejects the token (401)"
 # tunnel_logins / outside_logins: logins the fake saw through the tunnel or
@@ -256,7 +270,7 @@ pf signature-status 401
 new_lease
 if wait_port_error "HTTP 401"; then pass "the status shows the error"; else fail "no 'HTTP 401' in the status"; fi
 pf signature-status 0
-if rejected="$(wait_port "$busy")"; then pass "a new port once PIA accepts again ($busy -> $rejected)"; fi
+if rejected="$(wait_port "$busy")"; then pass "a new port once PIA accepts again ($busy -> $rejected)"; else fail "no new port once PIA accepts again"; fi
 expect "the tunnel stayed up throughout" "$(vpn_status state)" CONNECTED
 # The rejected token was renewed while connected: through the tunnel, never
 # through the bootstrap exception outside it.
@@ -275,6 +289,8 @@ new_lease
 if short="$(wait_port "$rejected")"; then
   pf lifetime 1440h
   if renewed="$(wait_port "$short" 60)"; then pass "renewed before it expired ($short -> $renewed)"; else fail "a 40 s lease was not renewed"; fi
+else
+  fail "no 40 s lease, so its renewal was not tested"
 fi
 
 echo "==> port forwarding: a port in use inside the gateway is never forwarded"
@@ -283,6 +299,8 @@ pf next-port "$WEBUI_PORT"
 new_lease
 if collided="$(wait_port "$before")"; then
   if [[ "$collided" != "$WEBUI_PORT" ]]; then pass "WEBUI_PORT ($WEBUI_PORT) was refused; got $collided"; else fail "WEBUI_PORT was forwarded"; fi
+else
+  fail "no other port after a colliding one"
 fi
 if log_has vpn "PIA gave an unusable port: port $WEBUI_PORT is used inside the gateway"; then
   pass "the collision is logged"
@@ -317,6 +335,8 @@ if first="$(wait_port "")"; then
     pass "PUT running connects again, with a new port ($first -> $second)"
     if [[ "$(vpn_status server)" != "$server" ]]; then pass "on another server"; else fail "on the same server ($server)"; fi
     expect "qBittorrent's image reads the new port" "$(in_vpn get "$API/portforward")" "{\"port\":$second}"
+  else
+    fail "PUT running: no new port"
   fi
   if log_has vpn "control API: stop requested"; then pass "who asked is logged"; else fail "the API's request is not logged"; fi
 
@@ -345,6 +365,8 @@ if first="$(wait_port "")"; then
   if wait_port "" 120 >/dev/null; then
     pass "piavpn start"
     expect "health after start" "$(healthy)" healthy
+  else
+    fail "piavpn start: no port"
   fi
 
   regions="$(docker exec "$(vpn)" piavpn regions 2>&1)"
@@ -353,6 +375,8 @@ if first="$(wait_port "")"; then
   else
     fail "piavpn regions printed: $regions"
   fi
+else
+  fail "no forwarded port, so the control API and the CLI were not tested"
 fi
 stack_cleanup
 
@@ -399,6 +423,8 @@ if wait_status AUTH_FAILED 90; then
   else
     pass "no password in the logs"
   fi
+else
+  fail "wrong credentials did not lead to AUTH_FAILED"
 fi
 
 finish end-to-end
