@@ -45,7 +45,8 @@ ARG BUILD_TAGS=""
 RUN go build -buildvcs=false -tags "${BUILD_TAGS}" -ldflags "-s -w -X main.version=${VERSION}" -o /out/piavpn ./cmd/piavpn \
  && if [ "${BUILD_TAGS}" = fakepia ]; then go build -buildvcs=false -tags fakepia -o /out/fakepia ./test/fakepia/cmd/fakepia; fi
 
-# ---- runtime: the base plus the kernel networking tools piavpn drives.
+# ---- runtime: the base plus nft, which piavpn runs, and wg, which piavpn does
+# not run: it is there for the tests and for a user's "wg show".
 FROM arch
 # captree (from libcap) is a Go diagnostic tool Arch builds with whatever Go
 # was current at the time; it is unused here, and removing it keeps its
