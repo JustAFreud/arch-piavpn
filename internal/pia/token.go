@@ -104,7 +104,7 @@ type TokenSource struct {
 	HTTP               *http.Client
 	URL                string // TokenURL, or a test server
 	Username, Password config.Secret
-	State              *state.Store     // keeps the token across core restarts (under /run); nil: memory only
+	State              *state.Store     // keeps the token, or its refusal, across core restarts (under /run); nil: memory only
 	Now                func() time.Time // for tests; nil means time.Now
 
 	mu      sync.Mutex
@@ -131,6 +131,7 @@ func (s *TokenSource) Token(ctx context.Context) (config.Secret, error) {
 	t, err := requestToken(ctx, s.HTTP, s.URL, s.Username, s.Password)
 	if errors.Is(err, ErrBadCredentials) {
 		s.refused = now
+		s.save(state.Token{Refused: now, Account: s.account()}) // a restarted core waits too
 	}
 	if err != nil {
 		return config.Secret{}, err
@@ -149,15 +150,16 @@ func (s *TokenSource) Invalidate() {
 	s.save(state.Token{})
 }
 
-// loadSaved takes the saved token, once, if it belongs to this account.
+// loadSaved takes the saved token, or its refusal, once, if it belongs to
+// this account.
 func (s *TokenSource) loadSaved() {
 	if s.loaded || s.State == nil {
 		return
 	}
 	s.loaded = true
 	st, err := s.State.Load()
-	if err == nil && st.Token.Value.IsSet() && st.Token.Account == s.account() {
-		s.token, s.fetched = st.Token.Value, st.Token.Fetched
+	if err == nil && st.Token.Account == s.account() {
+		s.token, s.fetched, s.refused = st.Token.Value, st.Token.Fetched, st.Token.Refused
 	}
 }
 

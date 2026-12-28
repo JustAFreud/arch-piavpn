@@ -44,11 +44,13 @@ type State struct {
 	Resolved map[string]Resolved // by host name
 }
 
-// Token is PIA's API token, when it was issued, and for which account (a
-// hash of the username, so a changed username never reuses it).
+// Token is PIA's API token and when it was issued, or, without one, when PIA
+// refused the login; and for which account (a hash of the username, so a
+// changed username never reuses it).
 type Token struct {
 	Value   config.Secret
 	Fetched time.Time
+	Refused time.Time
 	Account string
 }
 
@@ -172,6 +174,7 @@ type file struct {
 type fileToken struct {
 	Value   string    `json:"value"`
 	Fetched time.Time `json:"fetched"`
+	Refused time.Time `json:"refused,omitzero"`
 	Account string    `json:"account"`
 }
 
@@ -188,8 +191,8 @@ type fileLease struct {
 
 func fileOf(st State) file {
 	f := file{Version: Version, Resolved: st.Resolved}
-	if st.Token.Value.IsSet() {
-		f.Token = &fileToken{st.Token.Value.Value(), st.Token.Fetched, st.Token.Account}
+	if t := st.Token; t.Value.IsSet() || !t.Refused.IsZero() {
+		f.Token = &fileToken{t.Value.Value(), t.Fetched, t.Refused, t.Account}
 	}
 	if l := st.Lease; l.IsSet() {
 		f.Lease = &fileLease{l.Region, l.Server, l.ServerIP, l.Port, l.Obtained, l.Expires, l.Payload.Value(), l.Signature.Value()}
@@ -203,7 +206,7 @@ func (f file) state() State {
 		st.Resolved = map[string]Resolved{}
 	}
 	if f.Token != nil {
-		st.Token = Token{config.NewSecret(f.Token.Value), f.Token.Fetched, f.Token.Account}
+		st.Token = Token{config.NewSecret(f.Token.Value), f.Token.Fetched, f.Token.Refused, f.Token.Account}
 	}
 	if l := f.Lease; l != nil {
 		st.Lease = Lease{l.Region, l.Server, l.ServerIP, l.Port, l.Obtained, l.Expires, config.NewSecret(l.Payload), config.NewSecret(l.Signature)}

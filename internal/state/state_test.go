@@ -30,7 +30,7 @@ var (
 func TestRoundTrip(t *testing.T) {
 	s := newStore(t)
 	err := s.Update(func(st *State) {
-		st.Token = Token{config.NewSecret("token-secret"), when, "acct"}
+		st.Token = Token{config.NewSecret("token-secret"), when, time.Time{}, "acct"}
 		st.Lease = lease
 		st.Resolved["www.privateinternetaccess.com"] = Resolved{[]netip.Addr{netip.MustParseAddr("203.0.113.7")}, when}
 	})
@@ -74,7 +74,7 @@ func TestFileIsPrivate(t *testing.T) {
 
 // Secrets are in the file (that is its purpose) but never in what prints.
 func TestSecretsNeverPrint(t *testing.T) {
-	st := State{Token: Token{config.NewSecret("token-secret"), when, "acct"}, Lease: lease}
+	st := State{Token: Token{config.NewSecret("token-secret"), when, time.Time{}, "acct"}, Lease: lease}
 	for _, out := range []string{fmt.Sprint(st), fmt.Sprintf("%+v", st), fmt.Sprintf("%#v", st)} {
 		for _, value := range []string{"token-secret", "fake-payload", "fake-signature"} {
 			if strings.Contains(out, value) {

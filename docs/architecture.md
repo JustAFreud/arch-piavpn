@@ -291,8 +291,9 @@ it can be fetched again.
 
 The PIA token is kept apart, in `/run/piavpn/token.json` (memory, gone when the container stops),
 with a hash of the username it belongs to, so a changed username never reuses it. A restart of the
-core reuses it; a container restart logs in once. A token an older version saved in `state.json`
-is removed at start.
+core reuses it; a container restart logs in once. After refused credentials the file holds the time
+of the refusal instead, so a restarted core waits too. A token an older version saved in
+`state.json` is removed at start.
 
 ## How packets flow
 
