@@ -152,6 +152,7 @@ func TestLoadErrors(t *testing.T) {
 		{"secret relative path", map[string]string{"PIA_PASSWORD_FILE": "pw.txt"}, nil, "PIA_PASSWORD_FILE", "absolute"},
 		{"username spaces", nil, map[string]*fstest.MapFile{"run/secrets/pia_username": secretFile("p123 4567")}, "PIA_USERNAME_FILE", "spaces"},
 		{"api user symbols", map[string]string{"CONTROL_API_USERNAME": "a b"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abcDEF123456")}, "CONTROL_API_USERNAME", "letters and digits"},
+		{"api password in env, auth off", map[string]string{"CONTROL_API_PASSWORD": "hunter2"}, nil, "CONTROL_API_PASSWORD", "must not be set in the environment"},
 		{"api password short", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("short")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
 		{"api password symbols", map[string]string{"CONTROL_API_USERNAME": "qbt"}, map[string]*fstest.MapFile{"run/secrets/control_api_password": secretFile("abc$DEF123456")}, "CONTROL_API_PASSWORD_FILE", "12-128"},
 	}
