@@ -98,8 +98,13 @@ func TestTokenErrors(t *testing.T) {
 func TestRefusedLoginsWait(t *testing.T) {
 	p := fakepia.New(t)
 	now := time.Now()
-	ts := tokens(p)
-	ts.Now = func() time.Time { return now }
+	store := stateStore(t)
+	source := func() *TokenSource {
+		ts := tokens(p)
+		ts.State, ts.Now = store, func() time.Time { return now }
+		return ts
+	}
+	ts := source()
 	right := p.Password
 	p.Password = "changed"
 	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrBadCredentials) {
@@ -109,6 +114,10 @@ func TestRefusedLoginsWait(t *testing.T) {
 	now = now.Add(refusedWait - time.Second)
 	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrBadCredentials) {
 		t.Errorf("before the wait is over: %v, want ErrBadCredentials without asking PIA", err)
+	}
+	ts = source() // a restarted core
+	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrBadCredentials) {
+		t.Errorf("before the wait is over, after a restart: %v, want ErrBadCredentials without asking PIA", err)
 	}
 	now = now.Add(time.Second)
 	if _, err := ts.Token(context.Background()); err != nil {
