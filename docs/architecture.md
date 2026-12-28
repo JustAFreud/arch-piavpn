@@ -284,9 +284,10 @@ The `/state` volume survives restarts and upgrades. It holds:
     are used for up to 30 days, internet addresses only; TLS still checks the names, so an old
     address can only fail;
   - the forwarded port's lease: region, server name and address, port, expiry, and PIA's payload
-    and signature (which contain the token).
+    and signature. The payload contains the token the port was asked for with, so keep a backup of
+    the volume as private as the secret files.
 
-It never holds the PIA username or password, anything derived from them, or the WireGuard private
+It never holds the PIA username or password, a hash of them, or the WireGuard private
 key. A file from another schema version, or a damaged one, is ignored and replaced: everything in
 it can be fetched again.
 

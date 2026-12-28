@@ -192,10 +192,11 @@ func (g *gateway) Run(ctx context.Context) {
 
 // openStores opens the state file on the /state volume, and the token's own
 // file under /run, which is in memory and gone when the container stops.
-// The token, and the hash of the username that goes with it, stay off the
-// volume (its backups, any other container that mounts it): a core restart
-// reuses the token from /run, and a container restart logs in once. A token
-// that an older version left in the state file is removed.
+// A core restart reuses the token from /run, and a container restart logs in
+// once. The volume (its backups, any other container that mounts it) never
+// gets the hash of the username that goes with the token, but it does hold a
+// token: the one inside the lease's payload. A token entry that an older
+// version left in the state file is removed.
 func openStores(log *slog.Logger, statePath, tokenPath string) (stateStore, tokenStore *state.Store) {
 	stateStore = &state.Store{Path: statePath}
 	saved, err := stateStore.Load()
