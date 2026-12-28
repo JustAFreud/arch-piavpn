@@ -282,7 +282,7 @@ var ErrTunnelSet = errors.New("a tunnel is set up; piavpn's calls go through it"
 // it, just before it dials ip (cmd/piavpn); the set empties whenever the
 // tunnel's endpoint changes (setEndpoint).
 //
-// While an endpoint is set (from the moment a peer is configured until the
+// While an endpoint is set (from just before a peer is configured until the
 // next attempt or a stop) it refuses with ErrTunnelSet, and the dialler
 // sends the call through the tunnel instead. The choice is made here, under
 // the lock setEndpoint takes, so no call opens the exception while a tunnel
@@ -554,19 +554,20 @@ func (s *Supervisor) register(ctx, loginCtx context.Context, server pia.Server) 
 }
 
 // bringUp configures the tunnel and waits for the first handshake. The order
-// matters: the peer first, then the firewall opens to its endpoint only, and
-// the bootstrap exceptions close.
+// matters: the firewall opens to the peer's endpoint only (the bootstrap
+// exceptions close), then the peer is configured. WireGuard sends a handshake
+// at once, and if the firewall drops it, the next one only 5 s later.
 func (s *Supervisor) bringUp(ctx context.Context, key wgtypes.Key, peer *pia.Peer) error {
 	// Again on every attempt: someone may have deleted wg0.
 	if err := s.tunnel.EnsureInterface(s.cfg.Network.WGMTU); err != nil {
 		return fmt.Errorf("creating %s: %w", netcfg.Interface, err)
 	}
+	if err := s.setEndpoint(ctx, peer.Endpoint); err != nil {
+		return fmt.Errorf("opening the firewall to %s: %w", peer.Endpoint, err)
+	}
 	err := s.tunnel.Configure(netcfg.Peer{PrivateKey: key, PublicKey: peer.ServerKey, Endpoint: peer.Endpoint, Address: peer.PeerIP})
 	if err != nil {
 		return err
-	}
-	if err := s.setEndpoint(ctx, peer.Endpoint); err != nil {
-		return fmt.Errorf("opening the firewall to %s: %w", peer.Endpoint, err)
 	}
 	if err := s.awaitHandshake(ctx); err != nil {
 		_ = s.tunnel.Deconfigure()

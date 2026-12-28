@@ -120,8 +120,8 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
 4. A token (reused for 20 hours, also across restarts of the core, and renewed on a 401), and
    a new WireGuard key, kept in memory only.
 5. addKey is called on the server (PIA's pinned CA).
-6. `wg0` is created if missing and configured; the firewall opens to that endpoint only, and
-   the bootstrap set is emptied.
+6. `wg0` is created if missing; the firewall opens to that endpoint only, and the bootstrap set
+   is emptied; then `wg0` is configured, so its first handshake packet is let out.
 7. A handshake must follow within 20 s.
 
 A failed attempt moves to the next region at once, starting from the region of the lost
