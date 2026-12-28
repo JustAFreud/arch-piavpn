@@ -25,6 +25,17 @@ inspect() { docker inspect --format "$2" "$1"; }
 # status_field CONTAINER FIELD: a field of /proc/self/status as seen by a process in the container.
 status_field() { docker exec "$1" awk -v f="$2:" '$1 == f { print $2 }' /proc/self/status; }
 
+echo "==> the release check refuses a test build"
+# IMAGE is one, which scripts/check-release-image.sh must refuse for each of
+# its reasons, and also when it cannot look (here: a go that fails).
+release_check() { "$STACK_ROOT/scripts/check-release-image.sh" "$IMAGE" 2>&1 | grep '^FAIL' | cut -c7- | paste -sd ';' || true; }
+expect "the release check refuses a test build" "$(release_check)" \
+  "piavpn was built with the fakepia tag;piavpn reports a test version;the image contains the fake PIA server"
+printf '#!/bin/sh\nexit 1\n' >"$STACK_WORK/go"
+chmod +x "$STACK_WORK/go"
+expect "the release check refuses an image it cannot read" "$(PATH="$STACK_WORK:$PATH" release_check)" \
+  "cannot read piavpn's build tags;piavpn reports a test version;the image contains the fake PIA server"
+
 echo "==> vpn container"
 expect "vpn: effective capabilities are exactly NET_ADMIN" "$(status_field "$vpn" CapEff)" "0000000000001000"
 expect "vpn: bounding set is exactly NET_ADMIN" "$(status_field "$vpn" CapBnd)" "0000000000001000"

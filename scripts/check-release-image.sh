@@ -23,11 +23,14 @@ fail() { echo "FAIL  $1" >&2; failed=1; }
 container="$(docker create "$IMAGE")"
 docker cp "$container:/usr/local/bin/piavpn" "$work/piavpn"
 
-# The build tags are recorded in the binary.
-if go version -m "$work/piavpn" | grep -E '^\s+build\s+-tags=' | grep -q fakepia; then
+# Each answer is read before it is searched, so a command that fails is a
+# failure too, not "no match". The build tags are recorded in the binary.
+build="$(go version -m "$work/piavpn")" || fail "cannot read piavpn's build tags"
+if grep -qE '^\s+build\s+-tags=.*fakepia' <<<"$build"; then
   fail "piavpn was built with the fakepia tag"
 fi
-if docker run --rm "$IMAGE" version | grep -q fakepia; then
+version="$(docker run --rm "$IMAGE" version)" || fail "cannot run piavpn"
+if [[ "$version" == *fakepia* ]]; then
   fail "piavpn reports a test version"
 fi
 if docker cp "$container:/usr/local/bin/fakepia" "$work/fakepia" >/dev/null 2>&1; then
@@ -35,7 +38,7 @@ if docker cp "$container:/usr/local/bin/fakepia" "$work/fakepia" >/dev/null 2>&1
 fi
 
 if (( failed )); then
-  echo "$IMAGE is a test build; never publish it" >&2
+  echo "$IMAGE is not known to be a release build; never publish it" >&2
   exit 1
 fi
 echo "ok    $IMAGE is a release build"
