@@ -207,6 +207,10 @@ var (
 func (l *loader) loadControlAPI(c *ControlAPI) {
 	c.Username = l.get("CONTROL_API_USERNAME", "")
 	if c.Username == "" {
+		// Off. A password in the environment is refused all the same.
+		if _, ok := l.src.LookupEnv("CONTROL_API_PASSWORD"); ok {
+			_ = l.secret("CONTROL_API_PASSWORD", "")
+		}
 		return
 	}
 	if !apiUsername.MatchString(c.Username) {
