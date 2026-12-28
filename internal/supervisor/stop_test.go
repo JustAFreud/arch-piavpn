@@ -16,9 +16,9 @@ import (
 	"github.com/JustAFreud/arch-piavpn/internal/pia"
 )
 
-// Stop takes effect during a connection attempt, not after it (found by the
-// security validation, B-002): a stop that arrived while the attempt waited
-// for its handshake used to let the tunnel come up and bind a port.
+// Stop takes effect during a connection attempt, not after it: a stop while
+// the attempt waits for its handshake must not let the tunnel come up and
+// bind a port.
 
 // requestingTunnel runs onPeer the first time it is asked for its status
 // with a peer configured: awaitHandshake's first look, during the attempt.

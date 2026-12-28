@@ -698,9 +698,8 @@ func TestCacheKeyFoldsASCIIOnly(t *testing.T) {
 	}
 }
 
-// DNS names compare without case for ASCII letters only (RFC 4343): an
-// answer for a name that is equal only by Unicode case folding is for
-// another name (found by the security validation).
+// DNS names compare without case for ASCII letters only (RFC 4343): an answer
+// for a name that is equal only by Unicode case folding is for another name.
 func TestSameQuestionFoldsASCIIOnly(t *testing.T) {
 	q := func(name string) dnsmessage.Question {
 		return dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}

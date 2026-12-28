@@ -52,11 +52,11 @@ func malformed(answer func(*http.Request) string) http.HandlerFunc {
 }
 
 // Errors go to the log, so they must not carry the login, the token or the
-// port forwarding payload, or any part of them, even when a server echoes them
-// back: in a redirect's Location header, in an answer's status or message, or
-// in one that is not HTTP at all, whole or cut short (found by the security validations, V-01 of
-// both). The secrets are as long as real ones: errors cut quoted text at
-// 64 characters, and a short test secret would always be quoted whole.
+// port forwarding payload, or any part of them, even when a server echoes
+// them back: in a redirect's Location header, in an answer's status or
+// message, or in one that is not HTTP at all, whole or cut short. The secrets
+// are as long as real ones: errors cut quoted text at 64 characters, and a
+// short test secret would always be quoted whole.
 func TestServerCallErrorsNeverCarrySecrets(t *testing.T) {
 	sum := sha512.Sum512([]byte("piavpn test token"))
 	token := hex.EncodeToString(sum[:]) // 128 characters, not periodic
