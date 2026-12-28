@@ -53,6 +53,10 @@ func IsPublicIPv4(ip netip.Addr) bool {
 	return true
 }
 
+// InTunnel reports whether ip is in PIA's network inside the tunnel, where
+// its resolvers are.
+func InTunnel(ip netip.Addr) bool { return pia10.Contains(ip) }
+
 func inAny(prefixes []netip.Prefix, ip netip.Addr) bool {
 	for _, p := range prefixes {
 		if p.Contains(ip) {
