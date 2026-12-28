@@ -173,7 +173,7 @@ func (k *kernelNFT) Run(_ context.Context, stdin string, args ...string) ([]byte
 
 // The transaction commits, then reading it back fails: the kernel holds the
 // new table, and the watchdog must keep it, not go back to the older, more
-// open one (found by the security validation, V-01).
+// open one.
 func TestRepairNeverRestoresAnOlderSpec(t *testing.T) {
 	ctx := context.Background()
 	k := &kernelNFT{fixture: liveFixture(t)}

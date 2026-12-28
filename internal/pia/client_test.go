@@ -179,9 +179,7 @@ func TestAddKey(t *testing.T) {
 // Certificates: only PIA's pinned CA, under the server's own name. A
 // certificate from a public CA is refused whatever name it covers: anyone who
 // can get one (a mis-issuing CA, a hijacked pvt.site name) could otherwise
-// stand in for the server. Before, a failed pinned check was retried under
-// the region's pvt.site name with public CAs (found by the security audit,
-// A-003).
+// stand in for the server.
 func TestAddKeyCertificates(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -195,9 +195,8 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 		{"queries accepted before the dns redirect", func(d map[string]any) {
 			addRule(d, "dns_redirect", 0, `[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"192.0.2.1"}},{"accept":null}]`)
 		}, "DNS redirect rule"},
-		// Verdict maps hide what they accept (found by the security
-		// validation, B-004): "meta l4proto vmap { udp : accept }", and the
-		// same with a named map.
+		// Verdict maps hide what they accept: "meta l4proto vmap { udp :
+		// accept }", and the same with a named map.
 		{"accept in an anonymous verdict map", func(d map[string]any) {
 			addRule(d, "output", 2, `[{"vmap":{"key":{"meta":{"key":"l4proto"}},"data":{"set":[["udp",{"accept":null}]]}}}]`)
 		}, "verdict map"},
@@ -210,7 +209,7 @@ func TestVerifyCatchesWeakenedRulesets(t *testing.T) {
 		{"verdict inside another expression", func(d map[string]any) {
 			addRule(d, "output", 2, `[{"map":{"key":{"meta":{"key":"l4proto"}},"data":{"set":[["udp",{"accept":null}]]}}}]`)
 		}, "verdict map"},
-		// The rules that keep piavpn's own ports for its sockets (F-01): gone,
+		// The rules that keep piavpn's own ports for its sockets: gone,
 		// narrowed, after the loopback accept, or for another mark.
 		{"own-port rule for UDP 53 removed", func(d map[string]any) { removeRules(d, "input", `"protocol":"udp"`) }, "udp dport == 53"},
 		{"own-port rule for TCP 53 and 8000 removed", func(d map[string]any) { removeRules(d, "input", `{"set":[53,8000]}`) }, `tcp dport == {"set":[53,8000]}`},

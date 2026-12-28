@@ -278,8 +278,7 @@ func TestPlainWithoutServers(t *testing.T) {
 }
 
 // A redirect is never followed, to http:// above all, which would send the
-// query in clear text: it counts as a failed upstream (found by the
-// security validation, V-02).
+// query in clear text: it counts as a failed upstream.
 func TestDoHNeverFollowsRedirects(t *testing.T) {
 	var followed atomic.Int32
 	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Add(1) }))

@@ -17,8 +17,7 @@ func withoutDocumentation(t *testing.T) {
 	t.Cleanup(func() { documentationIsPublic = true })
 }
 
-// Only internet addresses are accepted: the special-purpose ranges were let
-// through before (found by the security audit, A-009).
+// Only internet addresses are accepted, not the special-purpose ranges.
 func TestIsPublicIPv4(t *testing.T) {
 	withoutDocumentation(t)
 	notPublic := map[string]string{

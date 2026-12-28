@@ -279,10 +279,9 @@ func TestWatchRawFrames(t *testing.T) {
 	}
 }
 
-// A repair that fails is recorded for the health check, which runs in
-// another process, and cleared once a round needs none (found by the
-// security validation, B-004: a table piavpn cannot replace kept failing
-// while health stayed green).
+// A repair that fails is recorded for the health check, which runs in another
+// process, and cleared once a round needs none: a table piavpn cannot replace
+// must not keep failing while health stays green.
 func TestWatchRoundRecordsFailedRepairs(t *testing.T) {
 	live, err := os.ReadFile("../../internal/firewall/testdata/live-full.json")
 	if err != nil {

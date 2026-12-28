@@ -23,8 +23,8 @@ func (loopbackResolver) LookupIPv4(context.Context, string) ([]netip.Addr, error
 }
 
 // A redirect from the token endpoint must not make piavpn send the login a
-// second time, to wherever the answer points (found by the security
-// validation, V-02). A 307 or 308 asks for exactly that.
+// second time, to wherever the answer points. A 307 or 308 asks for exactly
+// that.
 func TestTokenRequestDoesNotFollowRedirects(t *testing.T) {
 	const user, pass = "p0000000", "not-a-real-password"
 	var mu sync.Mutex

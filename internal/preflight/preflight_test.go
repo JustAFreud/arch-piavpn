@@ -82,10 +82,10 @@ func TestProblems(t *testing.T) {
 		{"host network", func(_ fstest.MapFS, i *[]Interface) {
 			*i = (*i)[:1]
 		}, Error, "network_mode: host"},
-		// Found by the security audit (A-010): without dns:, Docker's resolver
-		// forwards from the host's network when the host's resolver is on
-		// loopback, and no rule in the namespace sees it. The firewall now
-		// keeps queries from it; the setting is a second line, so a warning.
+		// Without dns:, Docker's resolver forwards from the host's network
+		// when the host's resolver is on loopback, and no rule in the
+		// namespace sees it. The firewall keeps queries from it; the setting
+		// is a second line, so a warning.
 		{"no dns setting, host resolver on loopback", func(f fstest.MapFS, _ *[]Interface) {
 			f["etc/resolv.conf"].Data = []byte(dockerResolvConf("[host(127.0.0.53)]"))
 		}, Warning, "forwards to [host(127.0.0.53)], not only to piavpn's forwarder (127.0.0.1); the firewall sends every query to the forwarder, but without it lookups could leave through the host; set dns: [127.0.0.1]"},

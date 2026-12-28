@@ -272,11 +272,11 @@ func echo(t *testing.T, network, addr string, mark int) {
 	}()
 }
 
-// Found by the security audit (F-01): any program in the namespace may bind
-// piavpn's ports on 127.0.0.1 while they are free, and then answers its DNS
-// and receives the control API's password. Loopback traffic for them must
-// reach only sockets with piavpn's listener mark, whatever address the other
-// socket is bound to; accepted TCP connections keep the listener's mark.
+// Any program in the namespace may bind piavpn's ports on 127.0.0.1 while
+// they are free, and then answers its DNS and receives the control API's
+// password. Loopback traffic for them must reach only sockets with piavpn's
+// listener mark, whatever address the other socket is bound to; accepted TCP
+// connections keep the listener's mark.
 func TestLiveOwnPortsReachOnlyPiavpnsSockets(t *testing.T) {
 	setup(t)
 	answered := map[string]func(*testing.T, string) bool{"udp4": udpAnswered, "tcp4": tcpAnswered}
@@ -345,10 +345,10 @@ func TestLiveDNSRedirect(t *testing.T) {
 	}
 }
 
-// Found by the security audit (A-010): queries to Docker's resolver
-// (127.0.0.11) were left alone, and without a dns: setting it answers from
-// the host's network. Docker's own redirect of 127.0.0.11:53 runs after ours
-// (nat output at -100), so a socket on 127.0.0.11:53 stands for it here.
+// Queries to Docker's resolver (127.0.0.11) must reach the forwarder too:
+// without a dns: setting, Docker's answers from the host's network. Docker's
+// own redirect of 127.0.0.11:53 runs after ours (nat output at -100), so a
+// socket on 127.0.0.11:53 stands for it here.
 func TestLiveQueriesToDockersResolverReachTheForwarder(t *testing.T) {
 	setup(t)
 	sh(t, "ip addr add 127.0.0.11/8 dev lo")
@@ -451,8 +451,7 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 }
 
 // Accepts in a verdict map are invariant violations, not only drift: the
-// health check, which has no record of what was applied, must see them
-// (found by the security validation, B-004).
+// health check, which has no record of what was applied, must see them.
 func TestLiveVerdictMapFailsVerify(t *testing.T) {
 	setup(t)
 	sh(t, "nft insert rule inet piavpn output meta l4proto vmap '{ udp : accept }'")
@@ -592,10 +591,10 @@ func sendFrame(t *testing.T, bypass bool, etherType uint16) error {
 	return syscall.Sendto(fd, frame, 0, ll)
 }
 
-// Found by the security audit (A-002): frames a container with NET_RAW
-// writes to eth0 through a packet socket pass no hook of table inet piavpn.
-// The egress filter drops them, queued or not, and lets through what the IP
-// stack routed (here, WireGuard to its endpoint) and ARP.
+// Frames a container with NET_RAW writes to eth0 through a packet socket pass
+// no hook of table inet piavpn. The egress filter drops them, queued or not,
+// and lets through what the IP stack routed (here, WireGuard to its endpoint)
+// and ARP.
 func TestLiveEgressFilterDropsRawFrames(t *testing.T) {
 	setup(t)
 	ctx := context.Background()
@@ -654,10 +653,10 @@ func TestLiveEgressFilterDropsRawFrames(t *testing.T) {
 	}
 }
 
-// Found by a security validation (V-01): with table inet piavpn gone, a socket
-// bound to eth0, which needs no privilege, sends to any address as if it were
-// on the Docker network. The egress filter must drop it, and everything else
-// without one of piavpn's marks, on its own.
+// With table inet piavpn gone, a socket bound to eth0, which needs no
+// privilege, sends to any address as if it were on the Docker network. The
+// egress filter must drop it, and everything else without one of piavpn's
+// marks, on its own.
 func TestLiveEgressFilterNeedsPiavpnsMarks(t *testing.T) {
 	setup(t)
 	ctx := context.Background()

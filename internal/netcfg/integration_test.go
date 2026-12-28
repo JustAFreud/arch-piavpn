@@ -222,11 +222,10 @@ func TestLiveTamperIsRepaired(t *testing.T) {
 	}
 }
 
-// Changes that piavpn did not make but that take unmarked traffic around
-// the tunnel table: each must route 8.8.8.8 out of eth0 (so the case is
-// real), be reported by Check, and be undone by Ensure, without touching
-// the kernel's local rule or Docker's routes (found by the security
-// validations, A-007 and B-001). An on-link route needs only a neighbour
+// Changes that piavpn did not make but that take unmarked traffic around the
+// tunnel table: each must route 8.8.8.8 out of eth0 (so the case is real), be
+// reported by Check, and be undone by Ensure, without touching the kernel's
+// local rule or Docker's routes. An on-link route needs only a neighbour
 // entry for the gateway's MAC to reach the internet; the kernel's route
 // decision, checked here, is the same with or without one.
 func TestLiveBypassesAreDetectedAndRepaired(t *testing.T) {
