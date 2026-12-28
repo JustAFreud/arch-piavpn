@@ -28,6 +28,7 @@ type world struct {
 	waits    []time.Duration
 	specs    []firewall.Spec
 	peers    []netcfg.Peer
+	tooEarly bool // a peer was configured while the firewall was closed to it
 	deconfig int
 	// The tunnel: with a peer it handshakes continuously (LastHandshake is
 	// always "now"), unless noHandshake (never) or silent (stopped at the
@@ -77,6 +78,7 @@ func (w *world) Configure(p netcfg.Peer) error {
 		return errors.New("Link not found")
 	}
 	w.peers = append(w.peers, p)
+	w.tooEarly = w.tooEarly || len(w.specs) == 0 || w.specs[len(w.specs)-1].WGEndpoint != p.Endpoint
 	w.hasPeer = true
 	return nil
 }
@@ -232,6 +234,11 @@ func TestConnectsToTheFirstRegion(t *testing.T) {
 	defer w.mu.Unlock()
 	if len(w.peers) != 1 || w.peers[0].Endpoint != st.Endpoint || w.peers[0].PrivateKey == w.peers[0].PublicKey {
 		t.Errorf("configured peers = %+v", w.peers)
+	}
+	// WireGuard sends its first handshake when the peer is configured, and the
+	// next one only 5 s later.
+	if w.tooEarly {
+		t.Error("the peer was configured before the firewall opened to it: its first handshake is dropped")
 	}
 	// The firewall: the attempt starts closed, with an empty bootstrap set
 	// (the bootstrap dialler adds each address it dials), and once connected
