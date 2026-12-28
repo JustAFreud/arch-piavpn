@@ -89,7 +89,8 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
   one.
 - **Start** (after Stop) and **Reconnect** connect again, to *another* server of the region: a
   reconnect is asked for when something is wrong with the current one. The forwarded port
-  then changes. (A container restart, by contrast, returns to the same server and port.)
+  then changes. (A container restart, by contrast, starts with the first region again, and
+  returns to the same server and port if the saved port is from that region.)
 - Requested connections are at least a minute apart, so a client looping stop/start cannot
   churn through PIA's servers. A request that comes while one waits joins it: the wait does
   not grow. They never cut short the wait after refused credentials, even when they arrive
@@ -175,8 +176,8 @@ certificate is checked as for addKey.
   port.
 
 **Why the port survives a restart:** the lease is saved in `/state` with its server's name and
-address, and the supervisor reconnects to that server first. It does so even when the current
-server list does not name it: PIA's list names a different subset of each region's servers on
+address, and the supervisor picks that server when it tries its region. It does so even when the
+current server list does not name it: PIA's list names a different subset of each region's servers on
 each fetch. addKey still checks the server's name against PIA's pinned CA, and if the server is
 gone, the next attempt uses one from the list. A reconnect to another server gets a new port;
 the firewall closes the old one before each new connection.

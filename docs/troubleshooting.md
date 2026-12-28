@@ -355,7 +355,8 @@ line while it fails. Port-forwarding failures never take the tunnel down; they a
 ### The port changed
 - Expected after reconnecting to another server (PIA ports belong to a server), about a week
   before a lease expires (every ~2 months), or after PIA refused the old lease.
-- A restart reconnects to the same server when it can, and keeps the port.
+- A restart reconnects to the same server when it can, and keeps the port. After a failover to a
+  later region in `PIA_REGIONS`, it tries the first region again, which gives a new port.
 - To start over with a new port, `piavpn reconnect` (another server, so a new port).
 
 ## DNS
