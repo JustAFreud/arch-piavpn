@@ -74,7 +74,7 @@ the check by hand with `docker compose run --rm vpn piavpn check`. Once the gate
 | `DNS_PROVIDER` | `quad9` | `quad9`, `cloudflare`, `mullvad` or `custom`. |
 | `DNS_UPSTREAMS` | *(none)* | With `custom` only. DoH: `https://IP/path#tls-name`, e.g. `https://9.9.9.9/dns-query#dns.quad9.net`, with internet addresses only (piavpn also uses them outside the tunnel to find PIA). Plain: IP addresses, on the internet or PIA's own (`10.0.0.0/8`): nothing on your LAN can be reached through the tunnel. At most 4. |
 | `CONTROL_API_USERNAME` | *(off)* | Turns on basic auth for the local control API (see below). Letters and digits. |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. `debug` adds only the control API's connection errors. |
 | `LOG_FORMAT` | `text` | `text` or `json`. |
 
 | Secret file (default path) | Variable to change the path | Needed |
@@ -289,7 +289,7 @@ to `wg0`. Log in to the WebUI with your usual password.
 | `VPN_OUTPUT_PORTS` | No equivalent. |
 | `ENABLE_PRIVOXY`, `ENABLE_SOCKS`, `SOCKS_USER`, `SOCKS_PASS` | No equivalent. |
 | `WEBUI_PORT`, `PUID`, `PGID`, `UMASK` | The same names and values in `.env` |
-| `DEBUG=true` | `LOG_LEVEL=debug` |
+| `DEBUG=true` | Not needed: the default `LOG_LEVEL` logs what fails, and why. |
 | `HEALTHCHECK_COMMAND`, `HEALTHCHECK_ACTION`, `HEALTHCHECK_HOSTNAME` | Not needed: piavpn checks the tunnel and reconnects by itself. |
 | `ENABLE_STARTUP_SCRIPTS`, `STARTUP_SCRIPTS_MODE` | Not passed by `compose.yaml`: add them to the qbittorrent service's `environment` in `compose.override.yaml`. |
 | Ports 8118, 9118 and 58946 | Remove them: peers reach qBittorrent on the forwarded port, through the tunnel. |
@@ -317,7 +317,8 @@ docker compose exec vpn piavpn regions     # PIA's regions: which forward ports,
 
 Requested reconnects are at most once a minute. A stop lasts until `start`, or until the
 container restarts, or piavpn's worker process in it (after a crash): both connect again, to
-the same server and forwarded port.
+the first region in `PIA_REGIONS` that works. If that is the region in use before, the server and
+the forwarded port stay the same.
 
 piavpn looks after itself: a lost tunnel is reconnected, a server whose port forwarding or DNS
 keeps failing is left for another one, and a changed firewall or routing table is put back.
@@ -348,7 +349,8 @@ docker compose up -d              # recreates what changed, qBittorrent with the
   (security updates included).
 
 - piavpn returns to the same server and forwarded port after an upgrade: they are kept in the
-  `state` volume.
+  `state` volume. Only if it had moved to a later region in `PIA_REGIONS`, and an earlier one
+  works again, does it go back to that one, with a new port.
 - qBittorrent's network belongs to the vpn container, so it must restart whenever that
   container does. `docker compose up -d` (the whole project) and `docker compose restart vpn`
   see to it. Restarting or recreating the vpn container alone does not: `docker restart`,
