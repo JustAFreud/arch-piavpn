@@ -96,8 +96,11 @@ func TestRequestedConnectionsAreSpaced(t *testing.T) {
 		t.Errorf("the first request waits until %s, want now (%s)", s.requestedAt, w.now)
 	}
 	s.spaceRequests()
+	for range 3 { // more requests during the wait do not make it longer
+		s.spaceRequests()
+	}
 	if want := w.now.Add(requestGap); !s.requestedAt.Equal(want) {
-		t.Errorf("the second request waits until %s, want %s", s.requestedAt, want)
+		t.Errorf("the later requests wait until %s, want %s", s.requestedAt, want)
 	}
 
 	start(t, s)

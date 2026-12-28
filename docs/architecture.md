@@ -91,9 +91,10 @@ STOPPED: on request, until started.    CONFIG_ERROR: set by the core; the superv
   reconnect is asked for when something is wrong with the current one. The forwarded port
   then changes. (A container restart, by contrast, returns to the same server and port.)
 - Requested connections are at least a minute apart, so a client looping stop/start cannot
-  churn through PIA's servers. They never cut short the wait after refused credentials, even
-  when they arrive during the refused login itself: a stop then stops, and a start or a
-  restart stays in `AUTH_FAILED` until the wait is over.
+  churn through PIA's servers. A request that comes while one waits joins it: the wait does
+  not grow. They never cut short the wait after refused credentials, even when they arrive
+  during the refused login itself: a stop then stops, and a start or a restart stays in
+  `AUTH_FAILED` until the wait is over.
 - Only the latest wanted state counts, but a reconnect is never lost: qBittorrent's image
   restarts the VPN with a stop and, 5 s later, a start, and that must reconnect even if the
   supervisor was busy in between (in a port-forwarding call, for example).
