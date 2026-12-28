@@ -57,7 +57,7 @@ func checkSetup() setupReport {
 		}
 	}
 	if cfg != nil {
-		if errs := bootstrapProblems(cfg); len(errs) > 0 {
+		if errs := upstreamProblems(cfg); len(errs) > 0 {
 			r.cfgErrs, cfg = append(r.cfgErrs, errs...), nil
 		}
 	}
@@ -66,16 +66,21 @@ func checkSetup() setupReport {
 	return r
 }
 
-// bootstrapProblems refuses DoH servers that are not on the internet. In doh
-// mode the configured servers are also piavpn's own resolvers while the
-// tunnel is down, reached outside it through a firewall exception; that
-// exception opens only to internet addresses (docs/security.md, T35), and a
-// server on the LAN could not be reached through the tunnel either.
-func bootstrapProblems(cfg *config.Config) []error {
+// upstreamProblems refuses DNS servers that cannot work. The servers are
+// reached through the tunnel, so they must be on the internet or, in plain
+// mode, in PIA's own network; one on the LAN or on loopback never answers. In
+// doh mode they are also piavpn's own resolvers while the tunnel is down,
+// reached outside it through a firewall exception that opens only to internet
+// addresses (docs/security.md, T35).
+func upstreamProblems(cfg *config.Config) []error {
 	var errs []error
-	for _, u := range cfg.DNS.BootstrapUpstreams() {
-		if !pia.IsPublicIPv4(u.Addr) {
+	for _, u := range cfg.DNS.Upstreams {
+		switch {
+		case pia.IsPublicIPv4(u.Addr):
+		case cfg.DNS.Mode == config.DNSModeDoH:
 			errs = append(errs, fmt.Errorf("DNS_UPSTREAMS: %s is not an internet address; in doh mode piavpn also uses these servers outside the tunnel, which only internet addresses may be", u.Addr))
+		case !pia.InTunnel(u.Addr):
+			errs = append(errs, fmt.Errorf("DNS_UPSTREAMS: %s cannot be reached through the tunnel; use an internet address, or one of PIA's resolvers in 10.0.0.0/8", u.Addr))
 		}
 	}
 	return errs

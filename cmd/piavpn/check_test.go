@@ -58,9 +58,12 @@ func TestCheck(t *testing.T) {
 		{"DoH server on the LAN", map[string]string{"PIA_REGIONS": "uk", "DNS_PROVIDER": "custom",
 			"DNS_UPSTREAMS": "https://9.9.9.9/dns-query#dns.quad9.net,https://192.168.1.53/dns-query#dns.lan"}, "0000000000001000", 1,
 			[]string{"error: DNS_UPSTREAMS: 192.168.1.53 is not an internet address", "Fix the errors above"}},
-		{"plain servers may be private", map[string]string{"PIA_REGIONS": "uk", "DNS_MODE": "plain", "DNS_PROVIDER": "custom",
+		{"plain servers may be PIA's own", map[string]string{"PIA_REGIONS": "uk", "DNS_MODE": "plain", "DNS_PROVIDER": "custom",
 			"DNS_UPSTREAMS": "10.0.0.242"}, "0000000000001000", 0,
 			[]string{"ok: regions [uk]"}},
+		{"plain servers the tunnel cannot reach", map[string]string{"PIA_REGIONS": "uk", "DNS_MODE": "plain", "DNS_PROVIDER": "custom",
+			"DNS_UPSTREAMS": "9.9.9.9,192.168.1.53,127.0.0.1,0.0.0.0"}, "0000000000001000", 1,
+			[]string{"error: DNS_UPSTREAMS: 192.168.1.53 cannot be reached", "error: DNS_UPSTREAMS: 127.0.0.1 cannot be reached", "error: DNS_UPSTREAMS: 0.0.0.0 cannot be reached"}},
 	}
 	defer func(c func() config.Source, s func() preflight.System) { configSource, liveSystem = c, s }(configSource, liveSystem)
 	for _, tt := range tests {
