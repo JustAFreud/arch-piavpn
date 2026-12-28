@@ -182,11 +182,14 @@ type Supervisor struct {
 
 	req    requests
 	failed int // consecutive rounds in which every region failed
-	next   int // index into the usable regions for the next attempt
+	next   int // index into the usable regions for the next attempt (it wraps)
+	tried  int // regions that failed in this round
 	staleN int // consecutive stale handshake checks
-	// avoid is a server not to pick next: the one the last attempt failed
-	// on, or the one a requested reconnect left.
-	avoid       string
+	// Servers not to pick, until a connection is up: avoid, by region, is the
+	// one its last attempt failed on; left is the one a request or recover
+	// left.
+	avoid       map[string]string
+	left        string
 	requestedAt time.Time              // when the last requested connection may start
 	recoveredAt time.Time              // the last move away from a failing server (see recover)
 	authRetryAt time.Time              // after refused credentials, no attempt before this
@@ -212,6 +215,7 @@ func New(cfg *config.Config, base firewall.Spec, fw Firewall, tun Tunnel, p PIA,
 		req:    requests{wake: make(chan struct{}, 1)},
 		spec:   base,
 		status: Status{State: Init, PortForwarding: pf != nil},
+		avoid:  map[string]string{},
 	}
 }
 
@@ -394,13 +398,14 @@ func (s *Supervisor) connect(ctx context.Context) {
 		// stop and a start, the next attempt avoids this server.
 		s.applyRequests()
 		if attempt.server.CN != "" {
-			s.avoid = attempt.server.CN
+			s.avoid[attempt.region.ID] = attempt.server.CN
 		}
 		return
 	}
 	switch {
 	case err == nil:
-		s.failed, s.staleN, s.avoid = 0, 0, ""
+		s.failed, s.tried, s.staleN, s.left = 0, 0, 0, ""
+		clear(s.avoid)
 		s.status.Region, s.status.Server, s.status.Endpoint = attempt.region.ID, attempt.server.CN, attempt.peer.Endpoint
 		s.status.PeerIP, s.status.ServerVIP = attempt.peer.PeerIP, attempt.peer.ServerVIP
 		s.status.DNS = attempt.peer.DNS
@@ -413,20 +418,22 @@ func (s *Supervisor) connect(ctx context.Context) {
 	case ctx.Err() != nil:
 	default:
 		s.log.Warn("connection attempt failed", "region", attempt.region.ID, "err", err)
-		s.avoid = attempt.server.CN
+		s.avoid[attempt.region.ID] = attempt.server.CN
 		s.set(Connecting, err)
 		s.afterFailure(ctx, attempt.regions)
 	}
 }
 
 // afterFailure moves to the next region, and backs off once every region
-// has failed in this round.
+// has failed in this round. A round starts with the region of the lost
+// connection, which need not be the first, so the regions are counted.
 func (s *Supervisor) afterFailure(ctx context.Context, regions int) {
 	s.next++
-	if regions > 0 && s.next < regions {
+	s.tried++
+	if s.tried < regions {
 		return // try the next region straight away
 	}
-	s.next = 0
+	s.next, s.tried = 0, 0
 	d := backoff(s.failed)
 	s.failed++
 	s.log.Warn("every region failed; waiting before the next round", "wait", d.Round(time.Second).String())
@@ -486,23 +493,26 @@ func (s *Supervisor) pickServer(ctx context.Context) (attemptResult, error) {
 	if server, ok := s.lastServer(res.region); ok {
 		res.server = server
 	} else {
-		res.server = pickServer(res.region.Servers.WireGuard, s.avoid)
+		res.server = pickServer(res.region.Servers.WireGuard, s.avoid[res.region.ID], s.left)
 	}
 	return res, nil
 }
 
-// pickServer picks one of servers at random, but not avoid unless it is
-// the only one.
-func pickServer(servers []pia.Server, avoid string) pia.Server {
-	others := slices.DeleteFunc(slices.Clone(servers), func(sv pia.Server) bool { return sv.CN == avoid })
-	if len(others) == 0 {
-		others = servers
+// pickServer picks one of servers at random, but none of avoid. If that
+// leaves none (PIA's list names two servers for many regions), it gives up
+// avoiding them one at a time, the first of avoid first.
+func pickServer(servers []pia.Server, avoid ...string) pia.Server {
+	for {
+		others := slices.DeleteFunc(slices.Clone(servers), func(sv pia.Server) bool { return slices.Contains(avoid, sv.CN) })
+		if len(others) > 0 || len(avoid) == 0 {
+			return others[randomIndex(len(others))]
+		}
+		avoid = avoid[1:]
 	}
-	return others[randomIndex(len(others))]
 }
 
 // lastServer is the server of the saved forwarded port, if it belongs to
-// region r and is not to be avoided (see Supervisor.avoid).
+// region r and is not to be avoided (see Supervisor.avoid and left).
 //
 // It need not be in the current list: PIA's list names a rotating subset of
 // each region's servers, so it usually is not. It came from a verified list,
@@ -513,7 +523,7 @@ func (s *Supervisor) lastServer(r pia.Region) (pia.Server, bool) {
 		return pia.Server{}, false
 	}
 	region, server := s.pf.LastServer()
-	if region != r.ID || server.CN == "" || !server.IP.IsValid() || server.CN == s.avoid {
+	if region != r.ID || server.CN == "" || !server.IP.IsValid() || server.CN == s.avoid[r.ID] || server.CN == s.left {
 		return pia.Server{}, false
 	}
 	return server, true
@@ -766,10 +776,10 @@ func (s *Supervisor) applyRequests() bool {
 	return true
 }
 
-// leave marks the current server as the one not to pick next.
+// leave marks the current server as one not to go back to (see left).
 func (s *Supervisor) leave() {
 	if s.status.Server != "" {
-		s.avoid = s.status.Server
+		s.left = s.status.Server
 	}
 }
 
