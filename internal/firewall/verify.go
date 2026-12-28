@@ -19,12 +19,14 @@ import (
 //     bootstrap HTTPS to its allowed addresses); extra conditions are fine;
 //   - every input accept has at least the conditions of an allowed shape;
 //   - forward accepts nothing;
-//   - in input and output, IPv6 is dropped before anything but loopback is accepted;
+//   - in input and output, IPv6 is dropped (all of it: that rule has no other
+//     condition) before anything but loopback is accepted;
 //   - in input, before anything is accepted, loopback traffic for piavpn's
 //     own ports is dropped unless the receiving socket carries
 //     MarkListener (ownPortRules, exactly: a drop rule with more conditions
 //     would drop less);
-//   - the DNS redirect exists, and postrouting drops what is addressed to
+//   - the first rule of the DNS redirect chain is the redirect, exactly, and
+//     postrouting drops what is addressed to
 //     loopback but leaves by another interface (a redirected query from a
 //     socket bound to one);
 //   - no rule jumps elsewhere, or decides by a verdict map, which would hide
@@ -175,6 +177,9 @@ func parseRule(exprs []json.RawMessage) rule {
 				r.conds = append(r.conds, describeMatch(val))
 			case verdicts[key]:
 				r.verdict = key
+				if key == "redirect" { // where to is part of what the rule does
+					r.conds = append(r.conds, "redirect to "+compact(val))
+				}
 			}
 		}
 	}
@@ -319,14 +324,14 @@ func checkAccepts(rs ruleset, chain string, shapes [][]string) []string {
 // loopback one, so no accept rule can let IPv6 through.
 func checkIPv6First(rs ruleset, chain, loopback string) []string {
 	for _, r := range rs.rules[chain] {
-		if r.verdict == "drop" && r.has([]string{`meta nfproto == "ipv6"`}) {
+		if r.verdict == "drop" && r.hasExactly([]string{`meta nfproto == "ipv6"`}) {
 			return nil
 		}
 		if r.verdict == "accept" && !r.has([]string{loopback}) {
 			return []string{fmt.Sprintf("chain %s: an accept rule comes before the IPv6 drop: %s", chain, r.text)}
 		}
 	}
-	return []string{fmt.Sprintf("chain %s: no rule drops IPv6", chain)}
+	return []string{fmt.Sprintf("chain %s: no rule drops all IPv6", chain)}
 }
 
 // ownPortRules are the input rules that keep piavpn's own ports on
@@ -364,17 +369,25 @@ func (r rule) hasExactly(conds []string) bool {
 	return len(r.conds) == len(conds) && r.has(conds)
 }
 
+// dnsRedirect is the rule that sends every query to the forwarder, except the
+// forwarder's own and those already going to it.
+var dnsRedirect = []string{
+	fmt.Sprintf(`meta mark != %d`, MarkDNS), `ip daddr != "127.0.0.1"`, `meta l4proto == {"set":["tcp","udp"]}`,
+	fmt.Sprintf(`th dport == %d`, DNSPort), fmt.Sprintf(`redirect to {"port":%d}`, DNSPort),
+}
+
+// checkDNSRedirect makes sure the redirect comes first in its chain, with
+// exactly its conditions: a rule before it could let queries past, and one
+// with more conditions would redirect fewer.
 func checkDNSRedirect(rs ruleset) []string {
 	c, ok := rs.chains["dns_redirect"]
 	if !ok || c.Type != "nat" || c.Hook != "output" {
 		return []string{"the DNS redirect chain (nat, output hook) is missing"}
 	}
-	for _, r := range rs.rules["dns_redirect"] {
-		if r.verdict == "redirect" && r.has([]string{`th dport == 53`}) {
-			return nil
-		}
+	if rules := rs.rules["dns_redirect"]; len(rules) == 0 || !rules[0].hasExactly(dnsRedirect) {
+		return []string{"the DNS redirect rule (port 53 to the local forwarder) is missing, changed, or not the first of its chain"}
 	}
-	return []string{"the DNS redirect rule (port 53 to the local forwarder) is missing"}
+	return nil
 }
 
 // checkLoopbackStays makes sure postrouting, which sees the interface a packet
